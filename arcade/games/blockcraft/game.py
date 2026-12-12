@@ -3,7 +3,9 @@ generated from a seed around the player and saved as a compact diff; the graphic
 
 The game widget is put together from mixins: screens.py (menus, the HUD, the container screens), book.py (recipes,
 advancements), life.py (growth, farming, beds, hamlets, the other realms), extras.py (chests, breeding, riding,
-weather, the rune bench, signals) and play.py (the world session and its tick)."""
+weather, the rune bench, signals), more.py (machines, portals), foes.py (creatures, bosses), play.py (the world
+session and its tick), online.py (a world opened to friends, a friend's world joined) and lobby.py (the screens and
+the chat of that)."""
 
 from __future__ import annotations
 
@@ -23,10 +25,16 @@ from app.arcade.games.blockcraft import sounds
 from app.arcade.games.blockcraft.chunkpool import ChunkPool
 from app.arcade.games.blockcraft.book import BookMixin
 from app.arcade.games.blockcraft.extras import ExtrasMixin
+from app.arcade.games.blockcraft.foes import FoesMixin
 from app.arcade.games.blockcraft.life import LifeMixin
+from app.arcade.games.blockcraft.lobby import LobbyMixin
+from app.arcade.games.blockcraft.more import MoreMixin
+from app.arcade.games.blockcraft.online import OnlineMixin
+from app.arcade.games.blockcraft.phase2 import Phase2Mixin
 from app.arcade.games.blockcraft.play import PlayMixin
 from app.arcade.games.blockcraft.render import Env, Renderer, layers
 from app.arcade.games.blockcraft.screens import MAX_CHUNKS, MIN_CHUNKS, PANO_CHUNKS, SPLASHES, ScreensMixin
+from app.arcade.games.blockcraft.worldtype import RulesMixin
 from app.arcade.games.blockcraft.world import World
 
 PANO_SEED = 20261119  # the world turning behind the title screen
@@ -40,7 +48,7 @@ _thumb_cache: dict = {}
 log = logging.getLogger(__name__)
 
 
-class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin, ArcadeGame):
+class BlockCraftGame(RulesMixin, OnlineMixin, LobbyMixin, Phase2Mixin, ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, MoreMixin, FoesMixin, PlayMixin, ArcadeGame):
     """The game widget: menus, a world being played, and its saved worlds."""
 
     game_id = "blockcraft"
@@ -52,7 +60,11 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
                 ("Ctrl / WW", "Sprint"), ("Mouse", "Look"), ("Left click", "Break / attack"),
                 ("Right click", "Place / use / eat / trade / feed / ride"), ("Middle click", "Pick block"),
                 ("1-9 / wheel", "Hotbar"),
-                ("E", "Inventory"), ("R / L", "Recipes / goals"), ("Q", "Drop item"), ("F3 / F1", "Debug / hide HUD"), ("Esc", "Game menu"))
+                ("E", "Inventory"), ("R / L", "Recipes / goals"), ("Q", "Drop item"), ("F3 / F1", "Debug / hide HUD"),
+                ("Esc", "Game menu"),
+                # (the menu shows these in two narrow columns: short lines only; the goals under L say the rest)
+                ("Use a repeater", "Delay: 1 to 4 steps"), ("Lit stone ring", "Portal: stand in it 3 s"),
+                ("Meat on a hound", "Tame; use: sit / follow"), ("L: goals", "Machines, portals, bosses"))
     accent = "#6aa83c"
     uses_mouse_look = False
     # the keys the arcade's Controls panel may rebind (the game always sees these default keys)
@@ -76,6 +88,7 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
         self.new_name = "New World"
         self.new_seed = ""
         self.new_mode = "survival"
+        self.new_grief = False  # may a bursting blastcap break blocks in the new world?
         self.focus_field: str | None = None
         self.mouse_gui = (0.0, 0.0)
         self.mouse_buttons = 0
@@ -100,6 +113,7 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
         self.splash = SPLASHES[0]
         self._last_click = (0.0, None)
         self._loader = self._loading()
+        self._init_net()
         self._reset_session()
         self.env = Env(0.2, 0.0)
 
@@ -108,7 +122,7 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
     def save_state(self) -> dict:
         if self.screen == "game":
             self.store_world()
-        return {"v": 1, "opts": dict(self.opts), "worlds": [dict(r) for r in self.worlds]}
+        return {"v": 1, "opts": dict(self.opts), "worlds": [dict(r) for r in self.worlds], "net": self.net_prefs()}
 
     def load_state(self, data: dict) -> None:
         data = data if isinstance(data, dict) else {}
@@ -128,8 +142,11 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
             if rec is not None:
                 self.worlds.append(rec)
         self.worlds.sort(key=lambda r: -int(r.get("last", 0)))
+        self.load_net_prefs(data.get("net"))
 
     def handle_escape(self) -> bool:
+        if self.net_escape():
+            return True
         if self.screen == "game":
             if self.overlay in CONTAINERS or self.overlay in ("recipes", "advancements"):
                 self.close_container()
@@ -165,6 +182,8 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
             self.pool = ChunkPool(processes=None if PARALLEL else False)
 
     def stop(self) -> None:
+        self.net_close()
+        self._bye_poll(True)  # (a game being closed to friends: the last of its lines go now)
         super().stop()
         self.title_world = None
         self.renderer.close()
@@ -207,6 +226,7 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
     # --- the loop -----------------------------------------------------------------------------------------------
 
     def tick(self, dt: float) -> None:
+        self.net_tick(dt)
         if self.screen == "splash":
             self.step_loading()
         elif self.screen == "generating":
@@ -215,6 +235,7 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
             self.update_world(dt)
         elif self.screen == "title" and self.title_world is not None:
             self.title_world.pump(self.title_spawn[0], self.title_spawn[2], PANO_CHUNKS)
+        self.net_after(dt)
 
     def step_loading(self) -> None:
         try:
@@ -273,6 +294,8 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
         self.set_mouse_captured(False)
 
     def open_overlay(self, name: str) -> None:
+        if self.net_overlay(name):  # (online: a joined player's chest or furnace opens on their own screen)
+            return
         self.overlay = name
         self.grid = [None] * 9
         self.cursor = None
@@ -296,6 +319,8 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
     # --- input --------------------------------------------------------------------------------------------------
 
     def key_pressed(self, key: int, event) -> None:  # noqa: ANN001
+        if self.net_key(key, event):
+            return
         if self.screen == "create" and self.focus_field:
             self._type(key, event)
             return
@@ -336,7 +361,7 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
                 return
             self.inv.selected = n
             return
-        if self.overlay is not None:
+        if self.overlay is not None or self.key2(key, event):
             return
         now = self.time
         if key == Qt.Key.Key_Space and self.creative:
@@ -357,6 +382,8 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
         """Typing in a text field takes the typed characters as they are (rebinding a key must not stop a letter
         being typed); everything else goes through the arcade's (rebindable) key handling."""
         ch = event.text()
+        if self.net_typed(ch):
+            return
         if self.screen == "create" and self.focus_field and not self.paused and ch and ch.isprintable():
             self._type_text(ch)
             return
@@ -463,6 +490,8 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
     # --- menu actions -------------------------------------------------------------------------------------------
 
     def on_widget(self, wid: str) -> None:
+        if self.net_widget(wid):
+            return
         if wid == "single":
             self.screen = "select"
             self.sel_world = 0 if self.worlds else -1
@@ -491,6 +520,7 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
             self.new_name = "New World" if n == 1 else f"New World ({n})"
             self.new_seed = ""
             self.new_mode = "survival"
+            self.new_grief = False
             self.focus_field = "name"
             self.screen = "create"
         elif wid == "delete":
@@ -499,6 +529,8 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
             self.screen = "title"
         elif wid == "mode":
             self.new_mode = "creative" if self.new_mode == "survival" else "survival"
+        elif wid == "grief":
+            self.new_grief = not self.new_grief
         elif wid == "do_create":
             self.create_world()
         elif wid == "cancel_create":
@@ -562,7 +594,8 @@ class BlockCraftGame(ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, PlayMixin,
             except ValueError:
                 seed = _java_hash(text)
         rec = {"name": name[:32], "seed": seed, "mode": self.new_mode, "fmt": SAVE_FORMAT,
-               "created": int(time.time()), "last": int(time.time()), "time": 0.0}
+               "created": int(time.time()), "last": int(time.time()), "time": 0.0, "grief": bool(self.new_grief),
+               "rules": self.new_world_rules()}
         self.focus_field = None
         self.start_world(rec)
 

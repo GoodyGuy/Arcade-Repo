@@ -37,24 +37,24 @@ def _start_quietly(proc) -> None:  # noqa: ANN001 - a Process
                 setattr(main, k, v)
 
 
-def _generator(seed: int, dim: str):  # noqa: ANN202
+def _generator(seed: int, dim: str, rules: str = ""):  # noqa: ANN202
     from app.arcade.games.blockcraft.worldgen import make_generator
 
     with _lock:
-        gen = _generators.get((seed, dim))
+        gen = _generators.get((seed, dim, rules))
         if gen is None:
             if len(_generators) > 4:
                 _generators.clear()
-            gen = _generators[seed, dim] = make_generator(seed, dim)
+            gen = _generators[seed, dim, rules] = make_generator(seed, dim, rules)
     return gen
 
 
 def run_job(job: tuple) -> tuple:
-    """Do one job: ("gen", world id, seed, rx, rz, realm) or ("mesh", world id, cx, cz, version, blocks, smooth)."""
+    """Do one job: ("gen", world id, seed, rx, rz, realm, rules) or ("mesh", world id, cx, cz, version, blocks, smooth)."""
     try:
         if job[0] == "gen":
-            _, wid, seed, rx, rz, dim = job
-            blk, biome = _generator(seed, dim).region(rx, rz)
+            _, wid, seed, rx, rz, dim, rules = job
+            blk, biome = _generator(seed, dim, rules).region(rx, rz)
             return "gen", wid, rx, rz, blk, biome
         from app.arcade.games.blockcraft.mesher import light_and_mesh
 

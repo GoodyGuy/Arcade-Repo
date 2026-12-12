@@ -51,8 +51,31 @@ RIMESTONE, FROSTLIGHT, TARSTONE, AMBER, ROSEMOSS, DAWN_LEAVES, STARDUST, WINDSTO
 DOORS = tuple(range(DOOR, DOOR + 8))
 # signal dust laid on the ground, by how strong the signal in it is: none (DUST), 1 (DUST_ON) .. 15
 DUST_LEVELS = (DUST, DUST_ON, *range(186, 200))
+# machines (appended again): what a signal can do. A facing 0..5 is the face it looks out of (+x, -x, up, down, +z, -z)
+SIGNAL_TORCH, SIGNAL_TORCH_OFF, POWER_BLOCK, PLATE, PLATE_ON, WOOD_PLATE, WOOD_PLATE_ON, SLIME_BLOCK = range(200, 208)
+PISTON = 208  # 208 + facing
+STICKY_PISTON = 214  # 214 + facing
+PISTON_HEAD = 220  # 220 + facing: the arm of a piston that is out (a piston is out when its head stands before it)
+OBSERVER = 226  # 226 + facing (the face that watches), + 6 while it gives its pulse (out of its back)
+REPEATER = 238  # 238 + direction (0 +x, 1 -x, 2 +z, 3 -z: the way the signal runs), + 4 while it is on
+DEEP_PORTAL = 246  # 246: the pane lies along x, 247: along z
+SKY_PORTAL = 248  # 248, 249 likewise
+EMBER_ALTAR, HEARTSEED = 250, 251  # where the Cinder King is called up; what the Thornwarden grows from
+PISTONS = tuple(range(PISTON, PISTON + 6))
+STICKY_PISTONS = tuple(range(STICKY_PISTON, STICKY_PISTON + 6))
+PISTON_HEADS = tuple(range(PISTON_HEAD, PISTON_HEAD + 6))
+OBSERVERS = tuple(range(OBSERVER, OBSERVER + 12))
+REPEATERS = tuple(range(REPEATER, REPEATER + 8))
+PLATES = (PLATE, PLATE_ON, WOOD_PLATE, WOOD_PLATE_ON)
+PORTALS = (DEEP_PORTAL, DEEP_PORTAL + 1, SKY_PORTAL, SKY_PORTAL + 1)
+FACING = ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))  # (dx, dy, dz) of a facing
+REPEATER_DIRS = ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1))
 SIGNAL_BLOCKS = (LEVER, LEVER_ON, BUTTON, BUTTON_ON, *DUST_LEVELS, LAMP, LAMP_ON, *DOORS)
+MACHINE_BLOCKS = (SIGNAL_TORCH, SIGNAL_TORCH_OFF, *PLATES, *PISTONS, *STICKY_PISTONS, *PISTON_HEADS, *OBSERVERS,
+                  *REPEATERS, TNT)  # ... and what signals.py looks at beside those
 BORDER = 255  # not loaded yet / outside the world (never placed)
+NB = 1024  # block numbers: 0..255, and a second page 512..1023 (256..511 are things that are not blocks)
+PAGE2 = 512
 
 # --- item ids (not blocks) ---------------------------------------------------------------------------------------
 STICK, COAL, IRON_INGOT, GOLD_INGOT, DIAMOND, REDSTONE, APPLE = range(256, 263)
@@ -67,6 +90,7 @@ ARMOR_POINTS = ((2, 6, 5, 2), (2, 5, 3, 1), (3, 8, 6, 3))  # of 20: each takes 4
 ARMOR_USES = ((165, 240, 225, 195), (77, 112, 105, 91), (363, 528, 495, 429))
 RAW_RABBIT, COOKED_RABBIT, RABBIT_HIDE, LEATHER = range(323, 327)
 SADDLE = 327
+WYRM_PLUME, EMBER_HEART, WARDEN_BOUGH = 328, 329, 330  # what the three great foes leave: one of each kind of power
 TOOL0 = 272  # 272 + material * 4 + kind
 TOOL_KINDS = ("pickaxe", "axe", "shovel", "sword")
 MATERIALS = ("wooden", "stone", "iron", "golden", "diamond")
@@ -222,17 +246,27 @@ for _i in range(4):
     NAMES[WHEAT + _i] = "Wheat Crop"
 for _i in range(1, 8):
     NAMES[FLOW + _i] = "Water"
+NAMES.update({SIGNAL_TORCH: "Signal Torch", SIGNAL_TORCH_OFF: "Signal Torch", POWER_BLOCK: "Power Block",
+              PLATE: "Stone Pressure Plate", PLATE_ON: "Stone Pressure Plate", WOOD_PLATE: "Wooden Pressure Plate",
+              WOOD_PLATE_ON: "Wooden Pressure Plate", SLIME_BLOCK: "Slime Block", EMBER_ALTAR: "Ember Altar",
+              HEARTSEED: "Heartseed", WYRM_PLUME: "Wyrm Plume", EMBER_HEART: "Ember Heart",
+              WARDEN_BOUGH: "Warden's Bough"})
+for _b, _n in ((PISTONS, "Piston"), (STICKY_PISTONS, "Sticky Piston"), (PISTON_HEADS, "Piston Arm"),
+               (OBSERVERS, "Observer"), (REPEATERS, "Repeater"), (PORTALS[:2], "Deep Portal"),
+               (PORTALS[2:], "Sky Portal")):
+    for _i in _b:
+        NAMES[_i] = _n
 
 FOOD = {APPLE: (4, 2.4), PORK: (3, 1.8), COOKED_PORK: (8, 12.8), BEEF: (3, 1.8), STEAK: (8, 12.8),
         ROTTEN_FLESH: (4, 0.8), BREAD: (5, 6.0), FISH: (2, 0.4), COOKED_FISH: (5, 6.0), CHICKEN: (2, 1.2),
         COOKED_CHICKEN: (6, 7.2), RAW_RABBIT: (3, 1.8), COOKED_RABBIT: (5, 6.0)}
 
 # --- block properties --------------------------------------------------------------------------------------------
-KIND = np.zeros(256, np.uint8)
-HARDNESS = np.zeros(256, np.float32)
-TOOL = np.full(256, -1, np.int8)  # preferred tool kind (0 pickaxe, 1 axe, 2 shovel)
-TIER = np.zeros(256, np.int8)  # harvest level needed for a drop (0: anything, 1: wooden pickaxe ...)
-EMIT = np.zeros(256, np.uint8)  # block light
+KIND = np.zeros(NB, np.uint8)
+HARDNESS = np.zeros(NB, np.float32)
+TOOL = np.full(NB, -1, np.int8)  # preferred tool kind (0 pickaxe, 1 axe, 2 shovel)
+TIER = np.zeros(NB, np.int8)  # harvest level needed for a drop (0: anything, 1: wooden pickaxe ...)
+EMIT = np.zeros(NB, np.uint8)  # block light
 MATERIAL: dict[int, str] = {}  # sound material
 
 _SOLID = {STONE: (1.5, 0, 1, "stone"), GRASS: (0.6, 2, 0, "grass"), DIRT: (0.5, 2, 0, "gravel"),
@@ -306,13 +340,13 @@ MATERIAL[SULFUR_CRYSTAL] = "glass"
 for _i in range(1, 8):
     KIND[FLOW + _i], HARDNESS[FLOW + _i] = K_WATER, -1
 # water in all its forms: the still block, the running levels, and the plants that grow inside it
-FLUID = np.zeros(256, bool)  # still or running water
+FLUID = np.zeros(NB, bool)  # still or running water
 FLUID[WATER] = True
 FLUID[FLOW + 1:FLOW + 8] = True
 WATERY = FLUID.copy()  # ... and what is under water with it (swimming, drowning, the view from inside)
 WATERY[[SEAGRASS, KELP]] = True
 WATERY_SET = frozenset(int(v) for v in np.flatnonzero(WATERY))
-LEVEL = np.zeros(256, np.int8)  # how much water: 8 a still block, 7..1 running
+LEVEL = np.zeros(NB, np.int8)  # how much water: 8 a still block, 7..1 running
 LEVEL[WATER] = 8
 LEVEL[FLOW + 1:FLOW + 8] = np.arange(1, 8)
 MATERIAL[TORCH] = "wood"
@@ -323,13 +357,33 @@ EMIT[[LANTERN_VINE, WISP_BLOOM, GLOOM_LICHEN, SULFUR_CRYSTAL]] = 10, 8, 5, 3
 EMIT[FURNACE_LIT:FURNACE_LIT + 4] = 13
 EMIT[[LAMP_ON, RUNE_BENCH, FROSTLIGHT, AMBER, DAWN_LEAVES]] = 15, 6, 13, 12, 3
 GLOWING += (FROSTLIGHT, LAMP_ON, AMBER)
+# the machines: whole blocks (pistons, observers, the power block, slime) and thin things with shapes of their own
+for _b in (*PISTONS, *STICKY_PISTONS, *OBSERVERS):
+    KIND[_b], HARDNESS[_b], TOOL[_b], MATERIAL[_b] = K_OPAQUE, 1.5, 0, "stone"
+KIND[POWER_BLOCK], HARDNESS[POWER_BLOCK], TOOL[POWER_BLOCK], MATERIAL[POWER_BLOCK] = K_OPAQUE, 3.0, 0, "metal"
+KIND[SLIME_BLOCK], HARDNESS[SLIME_BLOCK], MATERIAL[SLIME_BLOCK] = K_OPAQUE, 0.1, "cloth"
+KIND[EMBER_ALTAR], HARDNESS[EMBER_ALTAR], TOOL[EMBER_ALTAR], TIER[EMBER_ALTAR] = K_OPAQUE, 6.0, 0, 2
+MATERIAL[EMBER_ALTAR] = "stone"
+for _b, _m in ((SIGNAL_TORCH, "wood"), (SIGNAL_TORCH_OFF, "wood"), (PLATE, "stone"), (PLATE_ON, "stone"),
+               (WOOD_PLATE, "wood"), (WOOD_PLATE_ON, "wood"), (HEARTSEED, "grass"), *((_r, "stone") for _r in REPEATERS)):
+    KIND[_b], HARDNESS[_b], MATERIAL[_b] = K_CROSS, 0.0, _m
+for _b in PISTON_HEADS:  # (broken with its piston; never dropped)
+    KIND[_b], HARDNESS[_b], TOOL[_b], MATERIAL[_b] = K_CROSS, 1.5, 0, "wood"
+for _b in PORTALS:  # a portal is walked through and goes out with its frame: it cannot be dug
+    KIND[_b], HARDNESS[_b], MATERIAL[_b] = K_CROSS, -1.0, "glass"
+STIFF += (SIGNAL_TORCH, SIGNAL_TORCH_OFF, *PLATES, *PISTON_HEADS, *REPEATERS, *PORTALS)
+GLOW_PLANTS += (SIGNAL_TORCH, *REPEATERS[4:], *PORTALS)
+EMIT[[SIGNAL_TORCH, EMBER_ALTAR]] = 7, 9
+EMIT[list(REPEATERS[4:])] = 4
+EMIT[list(PORTALS)] = 11
 KIND[BORDER] = K_OPAQUE
 
 OPAQUE = KIND == K_OPAQUE  # blocks light and the player's view
 SOLID = (KIND == K_OPAQUE) | (KIND == K_CUTOUT)  # collides
 SOLID[LAVA] = False
 SOLID[[DOOR, DOOR + 1, DOOR + 4, DOOR + 5]] = True  # a shut door stops what walks into it
-LIGHT_ATT = np.zeros(256, np.uint8)  # extra light loss passing through
+SOLID[list(PISTON_HEADS)] = True  # ... and so does the arm of a piston
+LIGHT_ATT = np.zeros(NB, np.uint8)  # extra light loss passing through
 LIGHT_ATT[[OAK_LEAVES, BIRCH_LEAVES, SPRUCE_LEAVES, PALE_LEAVES, ACACIA_LEAVES, MANGROVE_LEAVES, DAWN_LEAVES]] = 1
 LIGHT_ATT[list(DENSE_LEAVES)] = 1
 LIGHT_ATT[WATERY] = 2
@@ -337,6 +391,8 @@ GRAVITY = {SAND, GRAVEL, RED_SAND}
 SOILS = (GRASS, DIRT, SNOWY_GRASS, FARMLAND, DRY_GRASS, MARSH_GRASS, MUD, MOSS)  # what a plant may stand on
 PLACEABLE = set(NAMES) - {WATER, LAVA, *CROPS, SUNFLOWER_TOP} - set(range(FLOW, FLOW + 8)) - set(range(256, 512))
 PLACEABLE -= {CHEST + 1, CHEST + 2, CHEST + 3, OLD_CHEST, LEVER_ON, BUTTON_ON, *DUST_LEVELS, LAMP_ON, *DOORS[1:]}
+PLACEABLE -= {SIGNAL_TORCH_OFF, PLATE_ON, WOOD_PLATE_ON, *PISTONS[1:], *STICKY_PISTONS[1:], *PISTON_HEADS,
+              *OBSERVERS[1:], *REPEATERS[1:], *PORTALS}
 CREATIVE_ITEMS = ([GRASS, DIRT, STONE, COBBLE, MOSSY_COBBLE, STONE_BRICKS, BRICKS, OAK_LOG, OAK_PLANKS, BIRCH_LOG,
                    BIRCH_PLANKS, SPRUCE_LOG, SPRUCE_PLANKS, OAK_LEAVES, BIRCH_LEAVES, SPRUCE_LEAVES, SAND, SANDSTONE,
                    GRAVEL, CLAY, GLASS, SNOW, SNOWY_GRASS, ICE, CACTUS, BEDROCK, OBSIDIAN,
@@ -352,23 +408,27 @@ CREATIVE_ITEMS = ([GRASS, DIRT, STONE, COBBLE, MOSSY_COBBLE, STONE_BRICKS, BRICK
                    SUNFLOWER, DRY_TUFT, VINE, LILY_PAD, DRIPSTONE, STALACTITE, STALAGMITE, LANTERN_VINE, GLOOMSTONE,
                    GLOOM_LICHEN, WISP_BLOOM, SULFUR, SULFUR_CRYSTAL,
                    CHEST, RUNE_BENCH, DOOR, LEVER, BUTTON, LAMP, RIMESTONE, FROSTLIGHT, TARSTONE, AMBER, ROSEMOSS,
-                   DAWN_LEAVES, STARDUST, WINDSTONE]
+                   DAWN_LEAVES, STARDUST, WINDSTONE,
+                   SIGNAL_TORCH, REPEATER, POWER_BLOCK, PLATE, WOOD_PLATE, OBSERVER, PISTON, STICKY_PISTON,
+                   SLIME_BLOCK, EMBER_ALTAR, HEARTSEED]
                   + [WOOL + i for i in range(16)]
                   + [tool_id(m, k) for m in range(5) for k in range(4)]
                   + [HOE0 + m for m in range(5)] + [ARMOR0 + i for i in range(12)]
                   + [BUCKET, WATER_BUCKET, STICK, COAL, IRON_INGOT, GOLD_INGOT, DIAMOND, REDSTONE, GEM, FLINT,
                      FLINT_STEEL, STRING, FEATHER, SLIME_BALL, WHEAT_SEEDS, WHEAT_ITEM, SUGAR, APPLE, BREAD, PORK,
                      COOKED_PORK, BEEF, STEAK, CHICKEN, COOKED_CHICKEN, FISH, COOKED_FISH, ROTTEN_FLESH,
-                     RAW_RABBIT, COOKED_RABBIT, RABBIT_HIDE, LEATHER, SADDLE])
+                     RAW_RABBIT, COOKED_RABBIT, RABBIT_HIDE, LEATHER, SADDLE, WYRM_PLUME, EMBER_HEART,
+                     WARDEN_BOUGH])
 
 
 def is_block(item: int) -> bool:
-    return 0 < item < 256
+    return 0 < item < 256 or PAGE2 <= item < NB
 
 
 def max_stack(item: int) -> int:
     if tool_info(item) is not None or hoe_material(item) is not None or armor_info(item) is not None or \
-            item in (FLINT_STEEL, WATER_BUCKET, BED, SADDLE):
+            item in (FLINT_STEEL, WATER_BUCKET, BED, SADDLE, WYRM_PLUME, EMBER_HEART, WARDEN_BOUGH) or \
+            item in UNSTACKED2:
         return 1
     return 16 if item == BUCKET else 64
 
@@ -383,12 +443,14 @@ def max_damage(item: int) -> int:
     arm = armor_info(item)
     if arm is not None:
         return ARMOR_USES[arm[0]][arm[1]]
-    return 64 if item == FLINT_STEEL else 0
+    return 64 if item in (FLINT_STEEL, WARDEN_BOUGH) else WEAR2.get(item, 0)
 
 
 _BASE = {**{FURNACE + _i: FURNACE for _i in range(8)}, **{CHEST + _i: CHEST for _i in range(4)}, OLD_CHEST: CHEST,
          LEVER_ON: LEVER, BUTTON_ON: BUTTON, **{_b: REDSTONE for _b in DUST_LEVELS}, LAMP_ON: LAMP,
-         **{_b: DOOR for _b in DOORS}}
+         **{_b: DOOR for _b in DOORS}, SIGNAL_TORCH_OFF: SIGNAL_TORCH, PLATE_ON: PLATE, WOOD_PLATE_ON: WOOD_PLATE,
+         **{_b: PISTON for _b in PISTONS}, **{_b: STICKY_PISTON for _b in STICKY_PISTONS},
+         **{_b: OBSERVER for _b in OBSERVERS}, **{_b: REPEATER for _b in REPEATERS}}
 
 
 def base_block(b: int) -> int:
@@ -413,12 +475,16 @@ def drops(b: int, tool: int, rng: np.random.Generator) -> list[tuple[int, int]]:
             return []
     if b in DOORS and (b - DOOR) & 1:
         return []  # the upper half of a door: the lower one is the door
+    if PISTON_HEAD <= b < PISTON_HEAD + 6 or b in PORTALS:
+        return []  # (a piston's arm goes with its piston)
+    if b in DROPS2:  # (the second page: blocks2.py)
+        return list(DROPS2[b])
     b = base_block(b)
-    if b >= 256:
+    if 256 <= b < PAGE2:
         return [(b, 1)]  # signal dust laid on the ground
     table = {STONE: COBBLE, GRASS: DIRT, COAL_ORE: COAL, DIAMOND_ORE: DIAMOND, GLOWSTONE: GLOWSTONE,
              BOOKSHELF: OAK_PLANKS, SNOWY_GRASS: DIRT, FARMLAND: DIRT, DRY_GRASS: DIRT, MARSH_GRASS: DIRT}
-    if FLUID[b] or b == SEAGRASS:
+    if FLUID[b] or b == SEAGRASS or b in SEA_FANS and tool != SHEARS:
         return []
     if b in (TALL_GRASS, FERN, DRY_TUFT):
         return [(WHEAT_SEEDS, 1)] if rng.random() < 0.14 else []
@@ -1376,9 +1442,132 @@ def _build_made() -> None:
 
 _build_textures()
 _build_more()
+def _portal(frame: int, dark: str, mid: str, bright: str, seed: int) -> np.ndarray:
+    """One of 8 frames of a portal's pane: bands of light that turn about its middle, with sparks; the eighth frame
+    runs into the first."""
+    yy, xx = np.mgrid[0:16, 0:16]
+    ph = frame / 8 * 2 * np.pi
+    ang = np.arctan2(yy - 7.5, xx - 7.5)
+    rad = np.hypot(yy - 7.5, xx - 7.5)
+    w = np.sin(ang * 2 + rad * 0.7 - ph) + 0.6 * np.sin((xx + yy) * 2 * np.pi / 16 + ph) + \
+        0.4 * np.sin((xx - 2 * yy) * 2 * np.pi / 16 - 2 * ph)
+    w = np.round(np.clip((w + 2.0) / 4.0, 0, 1) * 5) / 5
+    lo, md, hi = (np.array(_hex(c), np.float32) for c in (dark, mid, bright))
+    rgb = np.where(w[..., None] < 0.5, lo + (md - lo) * (w[..., None] / 0.5), md + (hi - md) * ((w[..., None] - 0.5) / 0.5))
+    rng = np.random.default_rng(seed)
+    sy, sx = rng.integers(0, 16, 6), rng.integers(0, 16, 6)
+    for k in range(6):  # sparks that drift up through the eight frames
+        rgb[(sy[k] - frame * 2) % 16, sx[k]] = (255, 255, 255)
+    return rgb
+
+
+def _build_machines() -> None:
+    """The signal machines, the two portals, and what the great foes are called with."""
+    def r(seed: int) -> np.random.Generator:
+        return np.random.default_rng(seed)
+
+    for name, head, glow in (("signal_torch", "ff3a2a", "ff8a6a"), ("signal_torch_off", "5a1a14", "4a140e")):
+        img = _torch()
+        img[4:8, 7:9, :3] = _hex(head)
+        img[5, 7:9, :3] = _hex(glow)
+        _add(name, img)
+    pb = _pick(r(501), ["c81e12", "d82a1a", "b01408", "e84030"], [4, 3, 3, 1])
+    pb[0, :] = pb[:, 0] = _hex("f06a54")
+    pb[15, :] = pb[:, 15] = _hex("7a0c04")
+    _add("power_block", pb)
+    sl = _pick(r(502), ["7cd060", "8adc6e", "6cc052"], [3, 2, 2])
+    sl[0, :] = sl[15, :] = sl[:, 0] = sl[:, 15] = _hex("4a9a3a")
+    sl[4:12, 4:12] = _pick(r(503), ["5ab446", "64be50"], shape=(8, 8))
+    _add("slime_block", sl)
+    wood = _planks(r(504), "b8946a", "a8844f", "8f743d", "6e5227")
+    top = wood.copy()
+    top[0, :] = top[15, :] = top[:, 0] = top[:, 15] = _hex("5c4424")
+    top[6:10, 6:10] = _hex("7a5c30")
+    _add("piston_top", top)
+    sticky = top.copy()
+    sticky[3:13, 3:13] = _pick(r(505), ["7cd060", "8adc6e", "5ab446"], shape=(10, 10))
+    _add("piston_top_sticky", sticky)
+    cob = _cobble(r(506))
+    bottom = cob.copy()
+    bottom[5:11, 5:11] = _hex("4a4a4a")
+    _add("piston_bottom", bottom)
+    side = cob.copy()
+    side[0:4, :] = wood[0:4, :]  # the arm's plate, at the end it pushes with
+    side[4, :] = _hex("3a3a3a")
+    side[9:12, 6:10] = _hex("8a1a10")
+    _add("piston_side", side)
+    for s in ("_r", "_d", "_l"):  # (turned copies, made once the pictures are final: see _finish_machines)
+        _add("piston_side" + s, side)
+    front = cob.copy()  # an observer: a face that watches, an arrow along its sides, a lamp at its back
+    front[4:12, 2:14] = _hex("2a2a2a")
+    front[6:9, 4:7] = front[6:9, 9:12] = _hex("d8d8d8")
+    front[7, 5] = front[7, 10] = _hex("202020")
+    _add("observer_front", front)
+    for name, lamp in (("observer_back", "5a1410"), ("observer_back_on", "ff3a2a")):
+        back = cob.copy()
+        back[6:10, 6:10] = _hex(lamp)
+        back[5, 6:10] = back[10, 6:10] = back[6:10, 5] = back[6:10, 10] = _hex("3a3a3a")
+        _add(name, back)
+    arrow = cob.copy()
+    for k in range(4):  # the arrow shows the way the pulse goes: away from the face
+        arrow[11 - k, 4 + k:12 - k] = _hex("d8d8d8")
+    arrow[3:8, 7:9] = _hex("d8d8d8")
+    arrow = arrow[::-1].copy()
+    _add("observer_side", arrow)
+    for s in ("_r", "_d", "_l"):
+        _add("observer_side" + s, arrow)
+    for name, line, stud in (("repeater", "5a1410", "5a1a14"), ("repeater_on", "ff3a2a", "ff5a48")):
+        rp = _stone(r(507)) * 1.08 + 12
+        rp[0, :] = rp[15, :] = rp[:, 0] = rp[:, 15] = _hex("6a6a6a")
+        rp[2:14, 7:9] = _hex(line)
+        for k in range(3):  # the arrow head, at the end the signal leaves by
+            rp[2 + k, 7 - k:9 + k] = _hex(line)
+        rp[10:13, 3:6] = rp[10:13, 10:13] = _hex(stud)
+        _add(name, rp)
+    for f in range(8):  # (frame by frame, one portal after the other: the renderer steps two pictures per frame)
+        _add(f"deep_portal{f}", _portal(f, "3a0a1c", "c8321e", "ffc24a", 510))
+        _add(f"sky_portal{f}", _portal(f, "24406e", "6ec8f0", "f4fdff", 511))
+    at = _pick(r(512), ["2a2228", "342a30", "221c22"], [3, 2, 2])
+    at[0, :] = at[15, :] = at[:, 0] = at[:, 15] = _hex("6a3a1e")
+    yy, xx = np.mgrid[0:16, 0:16]
+    ring = np.hypot(yy - 7.5, xx - 7.5)
+    at[(ring > 3.2) & (ring < 5.2)] = _hex("ff7a1e")
+    at[ring < 2.0] = _hex("ffd060")
+    _add("ember_altar_top", at)
+    sd = _pick(r(513), ["2a2228", "342a30", "221c22"], [3, 2, 2])
+    sd[0:2, :] = _hex("6a3a1e")
+    for x in (3, 8, 12):
+        sd[4:13, x] = _hex("ff7a1e")
+        sd[6:9, x] = _hex("ffd060")
+    _add("ember_altar_side", sd)
+    seed = np.zeros((16, 16, 4), np.uint8)
+    for y, x0, x1, col in ((15, 6, 10, "5a3a1e"), (14, 5, 11, "6e4a26"), (13, 5, 11, "7a5430"), (12, 6, 10, "6e4a26"),
+                           (11, 7, 9, "3a8a2a"), (10, 7, 9, "4aa83a"), (9, 6, 8, "4aa83a"), (8, 5, 8, "5cc04a"),
+                           (9, 9, 12, "4aa83a"), (8, 10, 12, "5cc04a")):
+        seed[y, x0:x1, :3] = _hex(col)
+        seed[y, x0:x1, 3] = 255
+    seed[13, 7:9, :3] = _hex("ff5a48")  # the heart in it
+    _add("heartseed", seed)
+
+
+def _finish_machines() -> None:
+    """The pictures of a piston's and an observer's sides, turned the three other ways (after the pack is read)."""
+    for base in ("piston_side", "observer_side"):
+        for k, s in ((-1, "_r"), (2, "_d"), (1, "_l")):
+            _TEX[base + s] = np.ascontiguousarray(np.rot90(_TEX[base], k))
+    for name, tip in (("repeater", (96, 16, 16)), ("repeater_on", (255, 84, 56))):  # which way the signal runs: an
+        t = _TEX[name] = _TEX[name].copy()  # arrow head at the top of the picture, bright while it is on
+        for row, half in ((1, 1), (2, 2), (3, 3)):
+            t[row, 8 - half:8 + half, :3] = tip
+        if name == "repeater_on":
+            red = (t[..., 0].astype(np.int32) > t[..., 1].astype(np.int32) + 40) & (t[..., 3] > 0)
+            t[red, :3] = np.maximum(t[red, :3], (232, 60, 40))
+
+
 _build_realms()
 _build_biomes()
 _build_made()
+_build_machines()
 
 # --- the texture pack ------------------------------------------------------------------------------------------------
 log = logging.getLogger(__name__)
@@ -1391,7 +1580,8 @@ _CUTOUT_TEX = {"oak_leaves", "birch_leaves", "spruce_leaves", "glass", "torch", 
                "dead_bush", "fern", "sugar_cane", "seagrass", "kelp", "wheat0", "wheat1", "wheat2", "wheat3",
                "oak_sapling", "cornflower", "allium", "daisy", "red_mushroom", "brown_mushroom",
                "acacia_leaves", "mangrove_leaves", "lily_pad", "vine", "sunflower", "sunflower_top", "dry_tuft",
-               "lantern_vine", "sulfur_crystal", "stalactite", "stalagmite", "wisp_bloom", "door_top"}
+               "lantern_vine", "sulfur_crystal", "stalactite", "stalagmite", "wisp_bloom", "door_top",
+               "signal_torch", "signal_torch_off"}
 _FILLED_TEX = {"kapok_leaves", "blackwood_leaves"}  # leaves drawn without holes: the gaps show the dark inside
 # our texture -> the pack's block picture (most have the same name)
 _PACK_BLOCKS = {n: n for n in (
@@ -1427,6 +1617,12 @@ _PACK_BLOCKS.update({  # (the pack has no chest among its block pictures: its ba
 _PACK_BLOCKS.update({f"wool{i}": f"{c}_wool" for i, c in enumerate(
     ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple",
      "blue", "brown", "green", "red", "black"))})
+_PACK_BLOCKS.update({  # the machines (the portals and the altar stay as drawn here: they are this game's own)
+    "signal_torch": "redstone_torch", "signal_torch_off": "redstone_torch_off", "power_block": "redstone_block",
+    "slime_block": "slime_block", "piston_top": "piston_top", "piston_top_sticky": "piston_top_sticky",
+    "piston_bottom": "piston_bottom", "piston_side": "piston_side", "observer_front": "observer_front",
+    "observer_back": "observer_back", "observer_back_on": "observer_back_on", "observer_side": "observer_top",
+    "repeater": "repeater", "repeater_on": "repeater_on"})
 _PACK_ITEM_FILES = {STICK: "stick", COAL: "coal", IRON_INGOT: "iron_ingot", GOLD_INGOT: "gold_ingot",
                     DIAMOND: "diamond", REDSTONE: "redstone", APPLE: "apple", PORK: "porkchop",
                     COOKED_PORK: "cooked_porkchop", BEEF: "beef", STEAK: "cooked_beef", FLINT: "flint",
@@ -1578,6 +1774,7 @@ if multiprocessing.parent_process() is None:  # (the helper processes never draw
     except Exception:  # noqa: BLE001 - then the game looks as drawn by code
         log.warning("BlockCraft texture pack not used", exc_info=True)
 
+_finish_machines()
 TEX_INDEX = {name: i for i, name in enumerate(TEXTURES)}
 ATLAS = np.stack([_TEX[n] for n in TEXTURES])  # (T, 16, 16, 4)
 ATLAS_RGB = ATLAS[..., :3].astype(np.float32)
@@ -1586,7 +1783,7 @@ WATER_TEX = [TEX_INDEX[f"water{f}"] for f in range(8)]
 LAVA_TEX = [TEX_INDEX[f"lava{f}"] for f in range(8)]
 
 # per block and face (0 +x east, 1 -x west, 2 top, 3 bottom, 4 +z south, 5 -z north) -> texture index
-FACE_TEX = np.full((256, 6), TEX_INDEX["missing"], np.int16)
+FACE_TEX = np.full((NB, 6), TEX_INDEX["missing"], np.int16)
 
 
 def _faces(b: int, side: str, top: str | None = None, bottom: str | None = None) -> None:
@@ -1676,10 +1873,39 @@ for _i, _face in enumerate((5, 0, 4, 1)):  # the furnace front faces north / eas
         _b = FURNACE + _i + 4 * _lit
         _faces(_b, "furnace_side", "furnace_top")
         FACE_TEX[_b, _face] = TEX_INDEX["furnace_front_lit" if _lit else "furnace_front"]
+# the machines. A piston's and an observer's sides are turned so that their picture's top is at the end they face
+_FACE_UV = (((0, 0, -1), (0, 1, 0)), ((0, 0, 1), (0, 1, 0)), ((1, 0, 0), (0, 0, -1)), ((1, 0, 0), (0, 0, 1)),
+            ((1, 0, 0), (0, 1, 0)), ((-1, 0, 0), (0, 1, 0)))  # the (U, V) edges of a cube's six faces (mesher.SHAPES)
+
+
+def _turned(b: int, facing: int, side: str, front: str, back: str) -> None:
+    d = FACING[facing]
+    for face, (u, v) in enumerate(_FACE_UV):
+        du, dv = sum(a * c for a, c in zip(d, u, strict=True)), sum(a * c for a, c in zip(d, v, strict=True))
+        FACE_TEX[b, face] = TEX_INDEX[side + ("" if dv > 0 else "_d" if dv < 0 else "_r" if du > 0 else "_l")]
+    FACE_TEX[b, facing] = TEX_INDEX[front]
+    FACE_TEX[b, facing ^ 1] = TEX_INDEX[back]
+
+
+for _f in range(6):
+    _turned(PISTON + _f, _f, "piston_side", "piston_top", "piston_bottom")
+    _turned(STICKY_PISTON + _f, _f, "piston_side", "piston_top_sticky", "piston_bottom")
+    _turned(OBSERVER + _f, _f, "observer_side", "observer_front", "observer_back")
+    _turned(OBSERVER + 6 + _f, _f, "observer_side", "observer_front", "observer_back_on")
+    FACE_TEX[PISTON_HEAD + _f, :] = TEX_INDEX["piston_side"]  # (the arm's own shapes pick from these: mesher.py)
+    FACE_TEX[PISTON_HEAD + _f, 2] = TEX_INDEX["piston_top"]
+for _b, _n in ((SIGNAL_TORCH, "signal_torch"), (SIGNAL_TORCH_OFF, "signal_torch_off"), (POWER_BLOCK, "power_block"),
+               (SLIME_BLOCK, "slime_block"), (PLATE, "stone"), (PLATE_ON, "stone"), (WOOD_PLATE, "oak_planks"),
+               (WOOD_PLATE_ON, "oak_planks"), (HEARTSEED, "heartseed"), (DEEP_PORTAL, "deep_portal0"),
+               (DEEP_PORTAL + 1, "deep_portal0"), (SKY_PORTAL, "sky_portal0"), (SKY_PORTAL + 1, "sky_portal0")):
+    _faces(_b, _n)
+for _i in range(8):
+    _faces(REPEATER + _i, "repeater_on" if _i >= 4 else "repeater")
+_faces(EMBER_ALTAR, "ember_altar_side", "ember_altar_top", "basalt_top")
 
 # the colour a block shows on a map / in particles (average texture colour)
-AVG_COLOUR = np.zeros((256, 3), np.float32)
-for _b in range(256):
+AVG_COLOUR = np.zeros((NB, 3), np.float32)
+for _b in range(NB):
     _t = FACE_TEX[_b, 4]
     _a = ATLAS_ALPHA[_t]
     AVG_COLOUR[_b] = ATLAS_RGB[_t][_a].mean(0) if _a.any() else (128, 128, 128)
@@ -1850,6 +2076,12 @@ def _item_sprite(item: int) -> np.ndarray:
                        ".ff......."], {"s": ("c8c8c8", "6a6a6a"), "f": ("4a4a4a", "1e1e1e")}),
         ROTTEN_FLESH: (["..rrr.....", ".rgrrr....", ".rrrgrr...", "..rrrrrr..", "...rrgrr..", "....rrr..."],
                        {"r": ("a86a3a", "6a3a1a"), "g": ("6a8a3a", "3a5a1a")}),
+        WYRM_PLUME: (["......bbb.", "....bbwbb.", "...bbwbbb.", "..bbwbbb..", ".bbwbbb...", ".bwbbb....", ".sbb......",
+                      "s........."], {"b": ("5a96d8", "2a4a8a"), "w": ("c8ecf8", "8ac0e0"), "s": ("e8f4fa", "9ab0c0")}),
+        EMBER_HEART: ([".oo...oo..", "ooyo.oooo.", "oyyoooooo.", "oyooooooo.", ".ooooooo..", "..ooooo...", "...ooo....",
+                       "....o....."], {"o": ("ff7a1e", "8a2a08"), "y": ("ffe08a", "ffb040")}),
+        WARDEN_BOUGH: ([".....gg.gg", "....gggggg", ".....gghg.", "......h.g.", ".....h....", "....h.....", "...h......",
+                        "..h.......", ".h........"], {"g": ("5cc04a", "2a6a1e"), "h": ("7a5430", "3a2812")}),
     }
     meat = {PORK: ("f0a0a0", "b06060"), COOKED_PORK: ("c88a5a", "7a4a2a"), BEEF: ("d8403a", "8a1a1a"),
             STEAK: ("8a5030", "4a2a12")}
@@ -1881,3 +2113,13 @@ def item_sprite(item: int) -> np.ndarray:
 def flat_item(item: int) -> bool:
     """True when the item is drawn as a flat sprite (items, plants, torches) rather than a little cube."""
     return not is_block(item) or KIND[item] == K_CROSS
+
+
+WATER_PLANTS = WATERY & ~FLUID  # the plants that grow inside water (broken, they leave water)
+# the second page of blocks, and the items that came with it (blocks2.py adds its names to this module)
+import sys  # noqa: E402
+
+from app.arcade.games.blockcraft import blocks2 as _page2  # noqa: E402 - when everything above is in place
+
+_page2.register(sys.modules[__name__])
+WATER_PLANTS = WATERY & ~FLUID

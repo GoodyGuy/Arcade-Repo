@@ -73,6 +73,8 @@ class Actor:
         self.brain = None  # bots.Brain
         self.slow = 1.0
         self.spectating = False
+        self.out = False  # online with the bots off: a seat nobody sits in (never spawns, never drawn)
+        self.hidden = False  # online, joined side: an enemy the host has not told this player about
 
     # --- what it holds ------------------------------------------------------------------------------------------
 
@@ -157,6 +159,55 @@ class Actor:
         return self.ult >= ab.points if slot == "X" else self.charges[slot] > 0
 
 
+ROUND_SUBS = ("BUY PHASE", "MATCH POINT", "LAST ROUND OF THE HALF")
+END_TEXT = {"elimination": "TEAM ELIMINATED", "detonation": "CHARGE DETONATED", "defuse": "CHARGE DEFUSED",
+            "time": "TIME RAN OUT"}
+NOTE_SOUND = {"round": "round_start", "go": "go"}
+
+
+def note_text(note: tuple, squad: int, idx: int) -> tuple | None:
+    """A match note as the banner (text, small text, colour, seconds) of the player in ``squad`` (the host's
+    numbering) whose actor is ``idx``; None when it is not for them."""
+    kind = note[0]
+    if kind == "round":
+        return f"ROUND {note[1]}", ROUND_SUBS[note[2]], "accent", 3.0
+    if kind == "go":
+        return "GO", "PLANT THE CHARGE" if note[1] == squad else "HOLD THE SITES", "accent", 2.0
+    if kind == "end":
+        mine = note[1] == squad
+        return "ROUND WON" if mine else "ROUND LOST", END_TEXT.get(note[2], ""), "ally" if mine else "enemy", C.END_TIME
+    if kind == "over":
+        mine = note[1] == squad
+        sc = (note[2], note[3]) if squad == 0 else (note[3], note[2])
+        return "VICTORY" if mine else "DEFEAT", f"{sc[0]} - {sc[1]}", "ally" if mine else "enemy", 99.0
+    if kind == "swap":
+        return "SIDES SWAPPED", f"YOU NOW {'ATTACK' if note[1] == squad else 'DEFEND'}", "accent", 3.5
+    if kind == "pickup":
+        if note[3] != squad:
+            return None
+        return "", "You have the charge" if note[1] == idx else f"{note[2]} has the charge", "ally", 1.6
+    if kind == "planted":
+        return "CHARGE PLANTED", f"SITE {note[1]}  ·  {note[2]}", "accent", 2.6
+    if kind == "ult":
+        mine = note[3] == squad
+        return note[1], f"{note[2]}  ·  {'ALLY' if mine else 'ENEMY'} ULTIMATE", "ally" if mine else "enemy", 2.2
+    if kind == "call":
+        if note[4] != squad:
+            return None
+        return "", ("YOU" if note[1] == idx else note[2].upper()) + f" CALLED SITE {note[3]}", "ally", 1.6
+    return None
+
+
+def note_sound(note: tuple, squad: int) -> str | None:
+    """The sting that goes with a note, for the player in ``squad``."""
+    kind = note[0]
+    if kind == "end":
+        return "round_win" if note[1] == squad else "round_loss"
+    if kind == "over":
+        return "match_win" if note[1] == squad else "match_loss"
+    return NOTE_SOUND.get(kind)
+
+
 def view_dir(yaw: float, pitch: float) -> tuple:
     cp = math.cos(pitch)
     return cp * math.cos(yaw), cp * math.sin(yaw), math.sin(pitch)
@@ -167,7 +218,9 @@ class Match:
 
     def __init__(self, gmap: GameMap, agent: str, difficulty: str = "normal", win_rounds: int = C.WIN_ROUNDS,
                  player_side: str = "atk", seed: int | None = None, player_name: str = "YOU",
-                 autopilot: bool = False, buy_time: float = C.BUY_TIME) -> None:
+                 autopilot: bool = False, buy_time: float = C.BUY_TIME, roster: dict | None = None) -> None:
+        """``roster`` (online): actor index -> (agent id, name or None for a bot, out) for the seats that differ
+        from a single-player match."""
         self.map = gmap
         self.rng = random.Random(seed)
         self.difficulty = difficulty
@@ -182,7 +235,16 @@ class Match:
             self.actors.append(Actor(i, 0, ag, player_name if i == 0 else names.pop(), human=(i == 0)))
         for i, ag in enumerate(C.AGENT_ORDER):
             self.actors.append(Actor(5 + i, 1, ag, names.pop()))
+        self.bot_names = [a.name for a in self.actors]
+        for i, (ag, name, out) in (roster or {}).items():
+            a = self.actors[i]
+            a.agent = AGENTS[ag]
+            a.out = out
+            if name is not None:
+                a.name, a.human = name, True
         self.player = self.actors[0]
+        self.notes: list = []  # (kind, ...) what happened that every player is told in their own words
+        self.spawn_n = 0  # goes up with every round: a joined player takes the host's view angles when it does
         self.score = [0, 0]
         self.streak = [0, 0]  # losses in a row
         self.round = 0  # rounds played
@@ -198,7 +260,7 @@ class Match:
         self.blasts: list = []  # pending [delay, x, y, z, r, dmg, owner]
         self.barricades: list = []  # [time left, old cells, cells, age]
         self.drops: list = []  # [x, y, weapon id, mag, reserve]
-        self.tracers: list = []  # [x0, y0, z0, x1, y1, z1, age, squad]
+        self.tracers: list = []  # [x0, y0, z0, x1, y1, z1, age, actor index, it hit somebody]
         self.puffs: list = []  # [x, y, z, age, kind]
         self.sounds: list = []  # (name, x, y, loudness) for the widget
         self.noises: list = []  # (x, y, radius, squad, kind, actor) made this tick
@@ -206,7 +268,8 @@ class Match:
         self.used_abilities: dict[str, int] = {}
         self.feed: list = []  # dict, newest last
         self.banner: list | None = None  # [text, sub, colour key, time left]
-        self.fx: list = []  # things for the HUD of the watched actor: ("hit", head, kill) ...
+        self.fx: list = []  # for a player's HUD, the actor's index last: ("hit", head, kill, idx),
+        # ("hurt", damage, angle it came from or None, idx), ("kill", name, head, kills this round, idx)
         self.winner: int | None = None  # squad of the round just ended
         self.win_how = ""
         self.match_winner: int | None = None
@@ -238,6 +301,18 @@ class Match:
     def say(self, text: str, sub: str = "", colour: str = "accent", t: float = 2.6) -> None:
         self.banner = [text, sub, colour, t]
 
+    def note(self, *note) -> None:  # noqa: ANN002
+        """Something every player is told about, each in their own words (``note_text``): the local player's banner
+        now, the joined players' when the host passes ``notes`` on."""
+        self.notes.append(note)
+        b = note_text(note, self.player.squad, self.player.idx)
+        if b is not None:
+            self.banner = list(b)
+
+    def person(self, a: Actor) -> bool:
+        """A player drives this actor (not a bot, and not the test autopilot)."""
+        return a.human and not (self.autopilot and a is self.player)
+
     # --- rounds -------------------------------------------------------------------------------------------------
 
     def _new_round(self, first: bool = False) -> None:
@@ -251,10 +326,14 @@ class Match:
                     self.tracers, self.puffs):
             lst.clear()
         order = {0: list(range(5)), 1: list(range(5))}
+        self.spawn_n += 1
         for a in self.actors:
             a.side = self.sides[a.squad]
             sp = m.spawns[a.side][order[a.squad].pop(0)]
             a.x, a.y = sp
+            if a.out:
+                a.alive, a.hp, a.has_charge, a.dead_t = False, 0, False, 99.0
+                continue
             a.z = m.ground(a.x, a.y, 0.0)
             a.vx = a.vy = a.vz = 0.0
             a.yaw, a.pitch = m.spawn_yaw[a.side], 0.0
@@ -288,9 +367,11 @@ class Match:
             if decider:
                 a.credits = max(a.credits, C.CREDITS_DECIDER)
         atk = self.team(self.squad_of("atk"))
-        carrier = self.rng.choice(atk)
-        carrier.has_charge = True
-        self.charge = {"state": "carried", "by": carrier}
+        self.charge = {"state": "none"}
+        if atk:
+            carrier = self.rng.choice(atk)
+            carrier.has_charge = True
+            self.charge = {"state": "carried", "by": carrier}
         self.phase, self.t, self.ready = "buy", self.buy_time, False
         self.winner, self.win_how = None, ""
         from . import bots
@@ -298,14 +379,12 @@ class Match:
         for sq in (0, 1):
             self.team_ai[sq] = bots.TeamAI(self, sq)
         for a in self.actors:
-            if not a.human or self.autopilot:
+            if not self.person(a):
                 if a.brain is None:
                     a.brain = bots.Brain(self, a)
                 a.brain.new_round()
-        n = self.round + 1
-        self.say(f"ROUND {n}", "MATCH POINT" if max(self.score) == self.win_rounds - 1 else
-                 ("LAST ROUND OF THE HALF" if self.round == self.win_rounds - 2 else "BUY PHASE"), "accent", 3.0)
-        self.sound("round_start", self.player.x, self.player.y, 9.0)
+        self.note("round", self.round + 1, 1 if max(self.score) == self.win_rounds - 1 else
+                  (2 if self.round == self.win_rounds - 2 else 0))
 
     def set_ready(self) -> None:
         if self.phase == "buy" and self.t > 3.0:
@@ -333,19 +412,13 @@ class Match:
             a.credits = min(a.credits + gain, C.CREDITS_CAP)
         self.round += 1
         self.phase, self.t = "end", C.END_TIME
-        mine = squad == 0
-        text = {"elimination": "TEAM ELIMINATED", "detonation": "CHARGE DETONATED", "defuse": "CHARGE DEFUSED",
-                "time": "TIME RAN OUT"}[how]
-        self.say("ROUND WON" if mine else "ROUND LOST", text, "ally" if mine else "enemy", C.END_TIME)
-        self.sound("round_win" if mine else "round_loss", self.player.x, self.player.y, 9.0)
+        self.note("end", squad, how)
 
     def _after_round(self) -> None:
         if max(self.score) >= self.win_rounds:
             self.match_winner = 0 if self.score[0] > self.score[1] else 1
             self.phase, self.t = "over", 0.0
-            self.say("VICTORY" if self.match_winner == 0 else "DEFEAT", f"{self.score[0]} - {self.score[1]}",
-                     "ally" if self.match_winner == 0 else "enemy", 99.0)
-            self.sound("match_win" if self.match_winner == 0 else "match_loss", self.player.x, self.player.y, 9.0)
+            self.note("over", self.match_winner, self.score[0], self.score[1])
             return
         if not self.half_swapped and self.round >= self.win_rounds - 1:
             self.half_swapped = True
@@ -356,7 +429,7 @@ class Match:
                 a.credits = C.CREDITS_START
                 a.charges["C"] = a.charges["Q"] = 0
             self._new_round(first=True)
-            self.say("SIDES SWAPPED", f"YOU NOW {'ATTACK' if self.sides[0] == 'atk' else 'DEFEND'}", "accent", 3.5)
+            self.note("swap", self.squad_of("atk"))
             return
         self._new_round()
 
@@ -503,8 +576,9 @@ class Match:
 
     # --- the tick -----------------------------------------------------------------------------------------------
 
-    def update(self, dt: float, cmd: Cmd | None) -> None:
-        """Advance by ``dt``. ``cmd``: the player's command (its view angles already set on the actor)."""
+    def update(self, dt: float, cmd: Cmd | None, cmds: dict | None = None) -> None:
+        """Advance by ``dt``. ``cmd``: the player's command (its view angles already set on the actor); ``cmds``
+        (online): actor index -> the command of the joined player in that seat."""
         self.time += dt
         self.map.budget = 2
         self.heard, self.noises = self.noises, []
@@ -518,8 +592,7 @@ class Match:
         self.t -= dt
         if self.phase == "buy" and self.t <= 0:
             self.phase, self.t = "live", C.ROUND_TIME
-            self.say("GO", "PLANT THE CHARGE" if self.player.side == "atk" else "HOLD THE SITES", "accent", 2.0)
-            self.sound("go", self.player.x, self.player.y, 9.0)
+            self.note("go", self.squad_of("atk"))
         elif self.phase == "live" and self.t <= 0:
             self._end_round(self.squad_of("def"), "time")
         elif self.phase == "end" and self.t <= 0:
@@ -533,8 +606,8 @@ class Match:
             if not a.alive:
                 a.dead_t += dt
                 continue
-            if a.human and not self.autopilot:
-                c = cmd or Cmd()
+            if self.person(a):
+                c = (cmd if a is self.player else (cmds or {}).get(a.idx)) or Cmd()
             else:
                 if a.brain is None:
                     a.brain = bots.Brain(self, a)
@@ -594,12 +667,8 @@ class Match:
             a.rec_y *= k
             if a.rec_p < 0.25 and a.bloom < 0.12:
                 a.shots = 0
-        # stance
-        a.crouch += ((1.0 if c.crouch else 0.0) - a.crouch) * min(dt * 11.0, 1.0)
         busy = a.plant_t > 0 or a.defusing
-        want_ads = c.ads and w.zoom > 1.0 and a.reload_t <= 0 and a.equip_t <= 0 and not busy
-        a.ads += ((1.0 if want_ads else 0.0) - a.ads) * min(dt * (9.0 if w.scoped else 14.0), 1.0)
-        self._move(a, c, dt, busy)
+        self.walk(a, c, dt)
         # weapons
         if c.slot and c.slot != a.cur and not busy and (c.slot != "main" or a.main):
             a.cur = c.slot
@@ -624,6 +693,16 @@ class Match:
         a.held = c.fire
         # the charge and what lies on the floor
         self._objective(a, c, dt)
+
+    def walk(self, a: Actor, c: Cmd, dt: float) -> None:
+        """Stance, sights and movement for one command: what a joined player's own game also runs for its own actor
+        ahead of the host, so both get the same result from the same code."""
+        w = a.weapon
+        a.crouch += ((1.0 if c.crouch else 0.0) - a.crouch) * min(dt * 11.0, 1.0)
+        busy = a.plant_t > 0 or a.defusing
+        want_ads = c.ads and w.zoom > 1.0 and a.reload_t <= 0 and a.equip_t <= 0 and not busy
+        a.ads += ((1.0 if want_ads else 0.0) - a.ads) * min(dt * (9.0 if w.scoped else 14.0), 1.0)
+        self._move(a, c, dt, busy)
 
     def start_reload(self, a: Actor) -> bool:
         w = a.weapon
@@ -894,7 +973,7 @@ class Match:
             for t0, _t1, _r in solids:
                 if t0 < tend:
                     self.puffs.append([ox + dx * t0, oy + dy * t0, oz + dz * t0, 0.0, "dust"])
-        self.tracers.append([ox, oy, oz, ox + dx * tend, oy + dy * tend, oz + dz * tend, 0.0, a.idx])
+        self.tracers.append([ox, oy, oz, ox + dx * tend, oy + dy * tend, oz + dz * tend, 0.0, a.idx, hit])
         return hit
 
     def _melee(self, a: Actor) -> None:
@@ -921,22 +1000,21 @@ class Match:
             b.armour = 0.0
         b.hp -= dmg - soak
         b.tag = C.TAG_TIME
+        ang = None
         if src is not None and src is not b:
             b.hurt_by[src.idx] = self.time
             src.stats["damage"] += int(dmg)
-            b.hit_dirs.append([math.atan2(src.y - b.y, src.x - b.x), 1.2])
-            if src.human or src is self.view_actor():
-                self.fx.append(("hit", head, b.hp <= 0))
+            ang = math.atan2(src.y - b.y, src.x - b.x)
+            b.hit_dirs.append([ang, 1.2])
+            if src.human:
+                self.fx.append(("hit", head, b.hp <= 0, src.idx))
             if b.brain is not None:
                 b.brain.hurt(src)
         if b.human:
-            self.fx.append(("hurt", dmg))
+            self.fx.append(("hurt", dmg, ang, b.idx))
         self.sound("hurt", b.x, b.y, 0.7)
         if b.hp <= 0:
             self._kill(b, src, how, head, wall)
-
-    def view_actor(self) -> Actor:
-        return self.player
 
     def _kill(self, b: Actor, src: Actor | None, how: str, head: bool, wall: bool) -> None:
         b.alive, b.hp, b.dead_t = False, 0, 0.0
@@ -962,7 +1040,7 @@ class Match:
                 if ext:
                     src.buffs[key][0] = min(src.buffs[key][0] + ext, 12.0)
             if src.human:
-                self.fx.append(("kill", b.name, head, src.round_kills))
+                self.fx.append(("kill", b.name, head, src.round_kills, src.idx))
         for i, t in b.hurt_by.items():
             if (src is None or i != src.idx) and self.time - t < 8.0:
                 self.actors[i].assists += 1
@@ -984,8 +1062,7 @@ class Match:
                 self.charge = {"state": "carried", "by": a}
                 a.has_charge = True
                 self.sound("pickup", a.x, a.y, 0.6)
-                if a.squad == 0:
-                    self.say("", "You have the charge" if a.human else f"{a.name} has the charge", "ally", 1.6)
+                self.note("pickup", a.idx, a.name, a.squad)
             if (a.has_charge and c.use and self.phase == "live" and a.on_ground
                     and self.map.site_at(a.x, a.y) and self.map.height(a.x, a.y) == 0.0):
                 planting = True
@@ -1024,7 +1101,7 @@ class Match:
         elif a.defusing:
             a.defusing = False
         # a better gun on the floor
-        if c.use and a.plant_t <= 0 and not a.defusing and self.drops and a.human and not self.autopilot:
+        if c.use and a.plant_t <= 0 and not a.defusing and self.drops and self.person(a):
             self.pick_up(a)
 
     def pick_up(self, a: Actor, only_better: bool = False) -> bool:
@@ -1057,7 +1134,7 @@ class Match:
         for b in self.team(a.squad, alive=False):
             b.credits = min(b.credits + C.CREDIT_PLANT, C.CREDITS_CAP)
         a.ult = min(a.ult + C.ULT_OBJECTIVE, a.agent.ability("X").points)
-        self.say("CHARGE PLANTED", f"SITE {site}  ·  {self.map.sites[site].name.upper()}", "accent", 2.6)
+        self.note("planted", site, self.map.sites[site].name.upper())
         self.sound("planted", a.x, a.y, 9.0)
         for ai in self.team_ai.values():
             ai.on_plant(site)
@@ -1148,8 +1225,7 @@ class Match:
         if slot == "X":
             a.ult = 0
             self.sound("ult", a.x, a.y, 4.0)
-            mine = a.squad == 0
-            self.say(ab.name, f"{a.name}  ·  {'ALLY' if mine else 'ENEMY'} ULTIMATE", "ally" if mine else "enemy", 2.2)
+            self.note("ult", ab.name, a.name, a.squad)
         else:
             a.charges[slot] -= 1
         a.stats["abilities"] += 1
@@ -1367,6 +1443,10 @@ class Match:
                 self.barricades.remove(b)
                 self.geometry_dirty = True
                 self.sound("barricade_down", b[2][0][0], b[2][0][1], 1.2)
+        self._age(dt)
+
+    def _age(self, dt: float) -> None:
+        """Tracers, puffs and the blast grow old (a joined game runs this for its own copies too)."""
         for t in self.tracers:
             t[6] += dt
         if self.tracers and self.tracers[0][6] > 0.12:
@@ -1378,6 +1458,38 @@ class Match:
         if self.charge["state"] == "boom":
             self.charge["boom_t"] += dt
 
+    # --- seats (online) -----------------------------------------------------------------------------------------
+
+    def bring_in(self, a: Actor) -> None:
+        """A seat nobody sat in gets its actor, at its spawn (the buy phase, bots off)."""
+        a.out = False
+        a.alive, a.hp, a.dead_t = True, C.HP, 0.0
+        a.main, a.sidearm, a.armour, a.armour_max, a.ammo = None, "tack", 0.0, 0.0, {}
+        a.give("tack")
+        a.cur = "side"
+        a.side = self.sides[a.squad]
+        a.x, a.y = self.map.spawns[a.side][a.idx % 5]
+        a.z = self.map.ground(a.x, a.y, 0.0)
+        a.vx = a.vy = a.vz = 0.0
+        a.yaw, a.pitch, a.on_ground = self.map.spawn_yaw[a.side], 0.0, True
+        if self.charge["state"] == "none" and a.side == "atk":
+            a.has_charge = True
+            self.charge = {"state": "carried", "by": a}
+
+    def take_out(self, a: Actor) -> None:
+        """A seat is left empty (its player went, bots off): what it carried falls where it stood."""
+        if a.alive and self.phase in ("live", "planted"):
+            a.hp = 0
+            self._kill(a, None, "left", False, False)
+        elif a.alive and a.has_charge:
+            mates = [b for b in self.team(a.squad) if b is not a]
+            a.has_charge = False
+            self.charge = {"state": "none"}
+            if mates:
+                mates[0].has_charge = True
+                self.charge = {"state": "carried", "by": mates[0]}
+        a.alive, a.out, a.dead_t = False, True, 99.0
+
     def _burn(self, a: Actor, dmg: float, owner: Actor) -> None:
         if self.phase == "buy":
             return
@@ -1385,7 +1497,7 @@ class Match:
         a.armour -= soak
         a.hp -= dmg - soak
         if a.human and self.rng.random() < 0.1:
-            self.fx.append(("hurt", dmg))
+            self.fx.append(("hurt", dmg, None, a.idx))
         if a.hp <= 0 and a.alive:
             self._kill(a, owner if owner is not a else None, "fire", False, False)
 

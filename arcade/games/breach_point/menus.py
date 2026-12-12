@@ -10,7 +10,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPolygonF
 
 from . import config as C
-from .hud import ACCENT, ALLY, CROSS_COLOURS, DIM, ENEMY, INK, PAPER, ability_pix, minimap_pix, rgba, text, weapon_pix
+from .hud import (ACCENT, ALLY, CROSS_COLOURS, DIM, ENEMY, INK, PAPER, ability_pix, draw_chat, minimap_pix, rgba, snap,
+                  text, weapon_pix)
 from .maps import MAP_INFO, MAP_ORDER
 
 AL = Qt.AlignmentFlag
@@ -114,15 +115,17 @@ def paint_main(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
     text(p, QRectF(60 * s, 204 * s, w, 96 * s), "POINT", 92 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
     text(p, QRectF(64 * s, 300 * s, w, 24 * s), "FIVE AGAINST FIVE  ·  ONE LIFE A ROUND  ·  PLANT IT OR STOP IT", 13 * s,
          DIM, AL.AlignLeft | AL.AlignVCenter)
-    rows = (("PLAY", ("page", "play"), "Pick a map, an agent and a side"),
+    rows = (("PLAY", ("page", "play"), "Against bots: pick a map, an agent and a side"),
+            ("HOST A GAME", ("net_page", "host"), "Online: others join your match"),
+            ("JOIN A GAME", ("net_page", "join"), "Online: by the list, an address or a join code"),
             ("AGENTS", ("page", "agents"), "Five kits, explained"),
             ("OPTIONS", ("page", "options"), "View, crosshair, controls"),
             ("RECORD", ("page", "stats"), "What you have done so far"),
             ("BACK TO THE ARCADE", ("exit",), ""))
-    y = 356 * s
+    y = 336 * s
     for label, action, sub in rows:
-        _button(p, ui, QRectF(60 * s, y, 360 * s, 58 * s), label, action, s, True, sub=sub)
-        y += 68 * s
+        _button(p, ui, QRectF(60 * s, y, 360 * s, 52 * s), label, action, s, True, sub=sub)
+        y += 59 * s
     st = g.stats
     if st["matches"]:
         text(p, QRectF(w - 420 * s, h - 60 * s, 380 * s, 20 * s),
@@ -138,28 +141,22 @@ def paint_play(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
     x = 60 * s
     y = 134 * s
     text(p, QRectF(x, y, 300 * s, 20 * s), "MAP", 12 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
-    cw = 330 * s
-    for i, key in enumerate(MAP_ORDER):
-        r = QRectF(x + i * (cw + 14 * s), y + 24 * s, cw, 150 * s)
+    n = len(MAP_ORDER)
+    cw = min((w - 2 * x - (n - 1) * 12 * s) / n, 330 * s)
+    for i, key in enumerate(MAP_ORDER):  # a card each: the map from above, its name; the chosen one's words beneath
+        r = QRectF(x + i * (cw + 12 * s), y + 24 * s, cw, 132 * s)
         on = ch["map"] == key
         hov = ui.button(r, ("set", "map", key))
         p.fillRect(r, QColor(60, 54, 92, 235) if on else (QColor(44, 40, 66, 235) if hov else QColor(30, 27, 48, 225)))
         if on:
             p.fillRect(QRectF(r.x(), r.y(), r.width(), 4 * s), ACCENT)
-        pm = g.map_preview(key)
+        pm = g.map_preview(key, 92 * s)
         if pm is not None:
-            ph = r.height() - 20 * s
-            pw = ph * pm.width() / pm.height()
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            p.drawPixmap(QRectF(r.x() + 10 * s, r.y() + 12 * s, pw, ph), pm, QRectF(pm.rect()))
-            tx = r.x() + pw + 22 * s
-        else:
-            tx = r.x() + 16 * s
-        name, blurb = MAP_INFO[key]
-        text(p, QRectF(tx, r.y() + 14 * s, r.right() - tx - 8 * s, 24 * s), name, 17 * s, PAPER,
-             AL.AlignLeft | AL.AlignVCenter)
-        text(p, QRectF(tx, r.y() + 42 * s, r.right() - tx - 10 * s, 96 * s), blurb, 10.5 * s, DIM,
-             AL.AlignLeft | AL.AlignTop | Qt.TextFlag.TextWordWrap, False)
+            pw = pm.width() / pm.devicePixelRatio()
+            p.drawPixmap(QPointF(snap(r.center().x() - pw / 2), snap(r.y() + 10 * s)), pm)
+        text(p, QRectF(r.x(), r.y() + 104 * s, cw, 24 * s), MAP_INFO[key][0], 14 * s, PAPER if on or hov else DIM)
+    text(p, QRectF(x, y + 160 * s, w - 2 * x, 20 * s), MAP_INFO[ch["map"]][1], 11.5 * s, PAPER,
+         AL.AlignLeft | AL.AlignVCenter, False)
     y += 190 * s
     text(p, QRectF(x, y, 300 * s, 20 * s), "AGENT", 12 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
     aw = 200 * s
@@ -254,7 +251,8 @@ def option_rows(g) -> list:  # noqa: ANN001
             ("CROSSHAIR SHOWS SPREAD", "ON" if st["cross_dynamic"] else "OFF", "cross_dynamic"),
             ("AIM DOWN SIGHTS", "TOGGLE" if st["ads_toggle"] else "HOLD", "ads_toggle"),
             ("CROUCH", "TOGGLE" if st["crouch_toggle"] else "HOLD", "crouch_toggle"),
-            ("BUY PHASE", f"{st['buy_time']} S", "buy_time")]
+            ("BUY PHASE", f"{st['buy_time']} S", "buy_time"),
+            ("GRAPHICS", ("LOW", "MEDIUM", "HIGH")[st["quality"]], "quality")]
 
 
 def paint_options(p: QPainter, w: int, h: int, g, back: tuple) -> None:  # noqa: ANN001
@@ -263,14 +261,16 @@ def paint_options(p: QPainter, w: int, h: int, g, back: tuple) -> None:  # noqa:
     _title(p, w, s, "OPTIONS", "Mouse speed and key bindings are in the arcade's Controls panel.")
     x, y = 60 * s, 136 * s
     for label, value, key in option_rows(g):
-        r = QRectF(x, y, 560 * s, 42 * s)
+        r = QRectF(x, y, 560 * s, 40 * s)
         p.fillRect(r, QColor(30, 27, 48, 225))
-        text(p, QRectF(x + 16 * s, y, 300 * s, 42 * s), label, 13 * s, PAPER, AL.AlignLeft | AL.AlignVCenter)
-        _button(p, ui, QRectF(x + 330 * s, y + 5 * s, 36 * s, 32 * s), "‹", ("opt", key, -1), s)
-        text(p, QRectF(x + 370 * s, y, 130 * s, 42 * s), value, 13 * s, ACCENT)
-        _button(p, ui, QRectF(x + 504 * s, y + 5 * s, 36 * s, 32 * s), "›", ("opt", key, 1), s)
-        y += 48 * s
-    y += 10 * s
+        text(p, QRectF(x + 16 * s, y, 300 * s, 40 * s), label, 13 * s, PAPER, AL.AlignLeft | AL.AlignVCenter)
+        _button(p, ui, QRectF(x + 330 * s, y + 4 * s, 36 * s, 32 * s), "‹", ("opt", key, -1), s)
+        text(p, QRectF(x + 370 * s, y, 130 * s, 40 * s), value, 13 * s, ACCENT)
+        _button(p, ui, QRectF(x + 504 * s, y + 4 * s, 36 * s, 32 * s), "›", ("opt", key, 1), s)
+        y += 46 * s
+    text(p, QRectF(x, y, 560 * s, 30 * s), "Graphics: LOW is for old or built-in graphics chips (smaller, harder "
+         "shadows, no smoothing of edges, no bloom).", 9.5 * s, DIM, AL.AlignLeft | AL.AlignVCenter, False)
+    y += 34 * s
     _button(p, ui, QRectF(x, y, 270 * s, 50 * s), "CONTROLS…", ("controls",), s, True)
     _button(p, ui, QRectF(x + 290 * s, y, 270 * s, 50 * s), "BACK", back, s, True)
     # a crosshair to look at
@@ -346,8 +346,12 @@ def paint_pause(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
     text(p, QRectF(0, 150 * s, w, 60 * s), "PAUSED", 46 * s, PAPER)
     m = g.match
     text(p, QRectF(0, 210 * s, w, 24 * s), f"{m.map.name}  ·  {m.score[0]} - {m.score[1]}", 14 * s, DIM)
+    leave = "LEAVE THE MATCH" if g.net is None else ("CLOSE THE GAME FOR EVERYBODY" if g.net.role == "host"
+                                                      else "LEAVE THE GAME")
     rows = (("RESUME", ("resume",)), ("OPTIONS", ("overlay", "options")), ("CONTROLS…", ("controls",)),
-            ("LEAVE THE MATCH", ("leave",)))
+            (leave, ("leave",)))
+    if g.net is not None:
+        text(p, QRectF(0, 236 * s, w, 20 * s), "ONLINE: THE MATCH GOES ON WHILE THIS MENU IS OPEN", 11 * s, ACCENT)
     y = 270 * s
     for label, action in rows:
         _button(p, ui, QRectF(w / 2 - 170 * s, y, 340 * s, 54 * s), label, action, s, True)
@@ -362,9 +366,10 @@ def paint_pause(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
 def paint_loading(p: QPainter, w: int, h: int, g, ready: bool) -> None:  # noqa: ANN001
     s = h / 780
     backdrop(p, w, h, g.time)
-    key = g.choice["map"]
+    ch = g.loading or g.choice  # (joined: what the host started)
+    key = ch["map"]
     name, blurb = MAP_INFO[key]
-    ag = C.AGENTS[g.choice["agent"]]
+    ag = C.AGENTS[ch["agent"]]
     text(p, QRectF(60 * s, 150 * s, w, 80 * s), name, 72 * s, PAPER, AL.AlignLeft | AL.AlignVCenter)
     text(p, QRectF(64 * s, 236 * s, w * 0.5, 50 * s), blurb, 14 * s, DIM,
          AL.AlignLeft | AL.AlignTop | Qt.TextFlag.TextWordWrap, False)
@@ -373,7 +378,7 @@ def paint_loading(p: QPainter, w: int, h: int, g, ready: bool) -> None:  # noqa:
     lines = ("Attackers carry the charge to site A or B, plant it and keep it alive until it goes off.",
              "Defenders stop the plant, or defuse the charge in time.",
              "One life a round. Credits buy guns, armour and abilities before each round.",
-             f"First to {g.choice['rounds']} rounds. Sides swap after round {g.choice['rounds'] - 1}.")
+             f"First to {ch['rounds']} rounds. Sides swap after round {ch['rounds'] - 1}.")
     for i, ln in enumerate(lines):
         text(p, QRectF(64 * s, (380 + i * 26) * s, w, 22 * s), "·  " + ln, 12.5 * s, PAPER,
              AL.AlignLeft | AL.AlignVCenter, False)
@@ -381,3 +386,265 @@ def paint_loading(p: QPainter, w: int, h: int, g, ready: bool) -> None:  # noqa:
     text(p, QRectF(64 * s, h - 110 * s, w, 30 * s), "READY" if ready else f"BUILDING THE MAP{dots}", 16 * s, ACCENT,
          AL.AlignLeft | AL.AlignVCenter)
     _ = (ALLY, ENEMY, math, minimap_pix, weapon_pix)
+
+
+# --- online: host, join, the lobby -----------------------------------------------------------------------------------
+
+def _field(p: QPainter, g, r: QRectF, label: str, key: str, s: float, hint: str = "") -> None:  # noqa: ANN001
+    """A line of text the player types into (click it; Enter or a click elsewhere ends it; Ctrl+V pastes)."""
+    on = g.typing == key
+    hov = g.ui.button(r, ("net_field", key))
+    text(p, QRectF(r.x(), r.y() - 20 * s, r.width(), 18 * s), label, 11 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+    p.fillRect(r, QColor(52, 47, 80, 240) if on else (QColor(44, 40, 66, 235) if hov else QColor(30, 27, 48, 225)))
+    p.fillRect(QRectF(r.x(), r.bottom() - 2 * s, r.width(), 2 * s), ACCENT if on else QColor(90, 86, 110))
+    val = g.net_pass if key == "password" else g.net_cfg[key]
+    shown = "•" * len(val) if key == "password" else val
+    if on and int(g.time * 2.4) % 2 == 0:
+        shown += "|"
+    if shown:
+        text(p, QRectF(r.x() + 14 * s, r.y(), r.width() - 20 * s, r.height()), shown, 16 * s, PAPER,
+             AL.AlignLeft | AL.AlignVCenter)
+    elif hint:
+        text(p, QRectF(r.x() + 14 * s, r.y(), r.width() - 20 * s, r.height()), hint, 12 * s, DIM,
+             AL.AlignLeft | AL.AlignVCenter, False)
+
+
+def _error(p: QPainter, g, x: float, y: float, w: float, s: float) -> None:  # noqa: ANN001
+    if g.net_error:
+        p.fillRect(QRectF(x, y, w, 36 * s), QColor(90, 24, 50, 235))
+        p.fillRect(QRectF(x, y, 4 * s, 36 * s), ENEMY)
+        text(p, QRectF(x + 16 * s, y, w - 24 * s, 36 * s), g.net_error, 12.5 * s, PAPER, AL.AlignLeft | AL.AlignVCenter)
+
+
+def paint_host(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
+    s = h / 780
+    ui = g.ui
+    _title(p, w, s, "HOST A GAME", "Your game runs the match and is its judge. The others join you; bots fill the rest.")
+    x, y = 60 * s, 160 * s
+    _field(p, g, QRectF(x, y, 420 * s, 46 * s), "YOUR NAME", "name", s)
+    _field(p, g, QRectF(x, y + 84 * s, 420 * s, 46 * s), "PASSWORD  (leave empty for none)", "password", s,
+           "no password")
+    y += 168 * s
+    text(p, QRectF(x, y - 20 * s, 400 * s, 18 * s), "WHO CAN JOIN", 11 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+    net = g.net_cfg["internet"]
+    _button(p, ui, QRectF(x, y, 204 * s, 46 * s), "LOCAL NETWORK", ("net_toggle", "internet", False), s, on=not net)
+    _button(p, ui, QRectF(x + 216 * s, y, 204 * s, 46 * s), "OPEN TO THE INTERNET", ("net_toggle", "internet", True), s,
+            on=net)
+    port = g.net_port()
+    lines = (("Players on the same network (the same house or office) see the game in their list, or type this "
+              "computer's address.", "Nothing outside that network can reach it.") if not net else
+             (f"Also reachable from other houses: uses the arcade's relay when one is set up, otherwise asks your "
+              f"router to open port {port}.", "The lobby then shows what friends on the internet type to join."))
+    for i, ln in enumerate(lines):
+        text(p, QRectF(x, y + (56 + i * 20) * s, 760 * s, 18 * s), ln, 11.5 * s, DIM, AL.AlignLeft | AL.AlignVCenter,
+             False)
+    y += 124 * s
+    _button(p, ui, QRectF(x, y, 300 * s, 60 * s), "OPEN THE LOBBY", ("net_open",), s, True)
+    _button(p, ui, QRectF(x + 316 * s, y, 160 * s, 60 * s), "BACK", ("net_leave",), s, True)
+    _error(p, g, x, y + 76 * s, 760 * s, s)
+
+
+def paint_join(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
+    s = h / 780
+    ui = g.ui
+    _title(p, w, s, "JOIN A GAME", "Pick a game on your network, or type what the host gave you.")
+    x, y = 60 * s, 160 * s
+    _field(p, g, QRectF(x, y, 420 * s, 46 * s), "YOUR NAME", "name", s)
+    _field(p, g, QRectF(x, y + 84 * s, 420 * s, 46 * s), "ADDRESS OR JOIN CODE", "address", s,
+           "address or join code  ·  Ctrl+V pastes")
+    _field(p, g, QRectF(x, y + 168 * s, 420 * s, 46 * s), "PASSWORD  (only when the game has one)", "password", s,
+           "no password")
+    y += 238 * s
+    net = g.net
+    if net is not None and net.state == "connecting":
+        dots = "." * (1 + int(g.time * 3) % 3)
+        text(p, QRectF(x, y, 420 * s, 60 * s), f"CONNECTING{dots}", 18 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+    else:
+        _button(p, ui, QRectF(x, y, 244 * s, 60 * s), "JOIN", ("net_join",), s, True)
+    _button(p, ui, QRectF(x + 260 * s, y, 160 * s, 60 * s), "BACK", ("net_leave",), s, True)
+    _error(p, g, x, y + 76 * s, 600 * s, s)
+    # the games found on this network (asked for again every second)
+    lx = x + 480 * s
+    lw = w - lx - 60 * s
+    text(p, QRectF(lx, 140 * s, lw, 18 * s), "GAMES ON THIS NETWORK", 11 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+    yy = 160 * s
+    if not g.found:
+        p.fillRect(QRectF(lx, yy, lw, 64 * s), QColor(30, 27, 48, 160))
+        dots = "." * (1 + int(g.time * 2) % 3)
+        text(p, QRectF(lx + 16 * s, yy, lw, 64 * s), f"LOOKING{dots}   none found yet", 12 * s, DIM,
+             AL.AlignLeft | AL.AlignVCenter, False)
+    for card in g.found[:7]:
+        r = QRectF(lx, yy, lw, 64 * s)
+        info = card.get("info") if isinstance(card.get("info"), dict) else {}
+        name = "".join(c for c in str(card.get("name", "")) if c.isprintable())[:24]
+        key = info.get("map")
+        where = MAP_INFO[key][0] if key in MAP_INFO else "?"
+        state = "MATCH RUNNING · JOIN AT THE NEXT ROUND" if info.get("state") == "match" else "IN THE LOBBY"
+        lock = "  ·  PASSWORD" if card.get("locked") else ""
+        hov = ui.button(r, ("net_join", str(card.get("address", ""))))
+        p.fillRect(r, ACCENT if hov else QColor(30, 27, 48, 225))
+        text(p, QRectF(r.x() + 16 * s, r.y() + 6 * s, lw - 150 * s, 28 * s), name, 17 * s, INK if hov else PAPER,
+             AL.AlignLeft | AL.AlignVCenter)
+        text(p, QRectF(r.x() + 16 * s, r.y() + 34 * s, lw - 30 * s, 22 * s),
+             f"{where}  ·  {state}{lock}  ·  {card.get('address', '')}", 10.5 * s, INK if hov else DIM,
+             AL.AlignLeft | AL.AlignVCenter, False)
+        text(p, QRectF(r.x(), r.y(), lw - 16 * s, 64 * s), f"{card.get('players', '?')} / {card.get('max', '?')}",
+             18 * s, INK if hov else ACCENT, AL.AlignRight | AL.AlignVCenter)
+        yy += 72 * s
+
+
+def paint_lobby(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
+    """The lobby, the host's and a joined player's: who is here, the match as the host set it, your side and agent."""
+    s = h / 780
+    ui = g.ui
+    net = g.net
+    host = net.role == "host"
+    ch = g.choice
+    lob = net.lobby_state(ch) if host else net.lobby
+    _title(p, w, s, "LOBBY", "You are the host: set the match and start it." if host else
+           f"Joined to {net.client.host_name or 'the host'}. The host sets the match and starts it.")
+    x, y = 60 * s, 134 * s
+    lw = 470 * s
+    if host:
+        from app.arcade import net as arcade_net
+
+        addr = arcade_net.local_ip() + ("" if net.host.port == arcade_net.default_port("breach_point")
+                                        else f":{net.host.port}")
+        p.fillRect(QRectF(x, y, lw, 78 * s), QColor(24, 22, 40, 235))
+        text(p, QRectF(x + 14 * s, y + 6 * s, lw, 18 * s), "FRIENDS ON THIS NETWORK TYPE THIS TO JOIN", 10 * s, DIM,
+             AL.AlignLeft | AL.AlignVCenter)
+        text(p, QRectF(x + 14 * s, y + 24 * s, lw - 20 * s, 48 * s), addr, 34 * s, ACCENT,
+             AL.AlignLeft | AL.AlignVCenter)
+        y += 86 * s
+        if net.internet:
+            p.fillRect(QRectF(x, y, lw, 98 * s), QColor(24, 22, 40, 235))
+            text(p, QRectF(x + 14 * s, y + 6 * s, lw, 18 * s), "FRIENDS ON THE INTERNET TYPE THIS TO JOIN", 10 * s, DIM,
+                 AL.AlignLeft | AL.AlignVCenter)
+            text(p, QRectF(x + 14 * s, y + 24 * s, lw - 20 * s, 46 * s), net.host.public or "· · ·",
+                 (34 if len(net.host.public) < 18 else 24) * s, ACCENT if net.host.public else DIM,
+                 AL.AlignLeft | AL.AlignVCenter)
+            text(p, QRectF(x + 14 * s, y + 72 * s, lw - 20 * s, 20 * s), net.host.upnp, 10.5 * s, PAPER,
+                 AL.AlignLeft | AL.AlignVCenter, False)
+            y += 106 * s
+    if lob is None:
+        text(p, QRectF(x, y, lw, 40 * s), "WAITING FOR THE HOST...", 14 * s, DIM, AL.AlignLeft | AL.AlignVCenter)
+        _button(p, ui, QRectF(x, h - 96 * s, 200 * s, 56 * s), "LEAVE", ("net_leave",), s, True)
+        return
+    people = lob["p"]
+    text(p, QRectF(x, y, lw, 20 * s), f"PLAYERS  ·  {len(people)} OF 10", 12 * s, ACCENT,
+         AL.AlignLeft | AL.AlignVCenter)
+    yy = y + 24 * s
+    me = 0 if host else net.client.pid
+    side_name = {"atk": "ATTACK", "def": "DEFENCE", "auto": "ANY SIDE"}
+    for pid, name, side, agent, ping in people:
+        r = QRectF(x, yy, lw, 34 * s)
+        ag = C.AGENTS[agent]
+        p.fillRect(r, QColor(52, 47, 80, 235) if pid == me else QColor(30, 27, 48, 225))
+        p.fillRect(QRectF(r.x(), r.y(), 4 * s, r.height()), rgba(ag.color))
+        tag = "  · HOST" if pid == 0 else ""
+        text(p, QRectF(r.x() + 14 * s, yy, 200 * s, 34 * s), name + tag, 13 * s, PAPER, AL.AlignLeft | AL.AlignVCenter)
+        text(p, QRectF(r.x() + 214 * s, yy, 90 * s, 34 * s), ag.name, 12 * s, rgba(ag.color),
+             AL.AlignLeft | AL.AlignVCenter)
+        text(p, QRectF(r.x() + 300 * s, yy, 96 * s, 34 * s), side_name[side], 10.5 * s, DIM,
+             AL.AlignLeft | AL.AlignVCenter)
+        text(p, QRectF(r.x(), yy, lw - 12 * s, 34 * s), "" if pid == 0 else f"{ping} ms", 10.5 * s, ACCENT,
+             AL.AlignRight | AL.AlignVCenter, False)
+        yy += 38 * s
+    # chat: under the players, down to the foot of the column (shortcut: with nine or ten players and the internet
+    # card above them it covers the last rows; give the list a second column if lobbies get that full)
+    foot = h - 122 * s
+    rows = max(int((foot - 30 * s - yy - 8 * s) / (19 * s)), 3)
+    box = draw_chat(p, g, s, x, foot, lw, min(rows, 9), True)
+    if g.chat_on is None:
+        ui.button(box, ("chat",))
+    # the match, on the right
+    rx = x + lw + 40 * s
+    rw = w - rx - 60 * s
+    ry = 134 * s
+    text(p, QRectF(rx, ry, 300 * s, 20 * s), "MAP", 12 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+    key = lob["map"]
+    n = len(MAP_ORDER)
+    bw = (rw - (n - 1) * 6 * s) / n
+    for i, k in enumerate(MAP_ORDER):
+        r = QRectF(rx + i * (bw + 6 * s), ry + 24 * s, bw, 38 * s)
+        if host:
+            _button(p, ui, r, MAP_INFO[k][0], ("set", "map", k), s, on=k == key)
+        else:
+            p.fillRect(r, QColor(60, 54, 92, 235) if k == key else QColor(30, 27, 48, 140))
+            text(p, r, MAP_INFO[k][0], 11.5 * s, PAPER if k == key else DIM)
+    ph = 124 * s
+    pm = g.map_preview(key, ph)
+    pw = pm.width() / pm.devicePixelRatio()
+    p.drawPixmap(QPointF(snap(rx), snap(ry + 72 * s)), pm)
+    text(p, QRectF(rx + pw + 16 * s, ry + 72 * s, rw - pw - 16 * s, 26 * s), MAP_INFO[key][0], 20 * s, PAPER,
+         AL.AlignLeft | AL.AlignVCenter)
+    text(p, QRectF(rx + pw + 16 * s, ry + 102 * s, rw - pw - 20 * s, 92 * s), MAP_INFO[key][1], 10.5 * s, DIM,
+         AL.AlignLeft | AL.AlignTop | Qt.TextFlag.TextWordWrap, False)
+    ry += 212 * s
+    groups = [("FIRST TO", "rounds", [(k, f"{k} ROUNDS") for k in C.MATCH_LENGTHS], lob["rounds"]),
+              ("BOTS", "difficulty", [(k, v["label"]) for k, v in C.DIFFICULTY.items()], lob["diff"])]
+    gx = rx
+    for label, gkey, opts, cur in groups:
+        text(p, QRectF(gx, ry, 300 * s, 20 * s), label, 12 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+        b2 = 96 * s
+        for i, (val, name) in enumerate(opts):
+            r = QRectF(gx + i * (b2 + 6 * s), ry + 24 * s, b2, 38 * s)
+            if host:
+                _button(p, ui, r, name, ("set", gkey, val), s, on=cur == val)
+            else:
+                p.fillRect(r, QColor(60, 54, 92, 235) if cur == val else QColor(30, 27, 48, 140))
+                text(p, r, name, 11 * s, PAPER if cur == val else DIM)
+        gx += len(opts) * (b2 + 6 * s) + 22 * s
+    r = QRectF(gx, ry + 24 * s, 150 * s, 38 * s)
+    text(p, QRectF(gx, ry, 300 * s, 20 * s), "EMPTY SEATS", 12 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+    label = "FILLED BY BOTS" if lob["bots"] else "LEFT EMPTY"
+    if host:
+        _button(p, ui, r, label, ("net_toggle", "bots", not lob["bots"]), s, on=lob["bots"])
+    else:
+        p.fillRect(r, QColor(60, 54, 92, 235))
+        text(p, r, label, 11 * s, PAPER)
+    ry += 82 * s
+    text(p, QRectF(rx, ry, 300 * s, 20 * s), "YOUR SIDE", 12 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+    mine = ch["side"] if host else g.net_side
+    opts = [("atk", "ATTACK FIRST"), ("def", "DEFEND FIRST")] + ([] if host else [("auto", "ANY SIDE")])
+    for i, (val, name) in enumerate(opts):
+        _button(p, ui, QRectF(rx + i * 150 * s, ry + 24 * s, 144 * s, 38 * s), name,
+                ("set", "side", val) if host else ("net_side", val), s, on=mine == val)
+    ry += 82 * s
+    text(p, QRectF(rx, ry, 300 * s, 20 * s), "YOUR AGENT", 12 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+    aw = (rw - 4 * 6 * s) / 5
+    for i, k in enumerate(C.AGENT_ORDER):
+        ag = C.AGENTS[k]
+        r = QRectF(rx + i * (aw + 6 * s), ry + 24 * s, aw, 64 * s)
+        on = ch["agent"] == k
+        hov = ui.button(r, ("set", "agent", k))
+        p.fillRect(r, QColor(60, 54, 92, 235) if on else (QColor(44, 40, 66, 235) if hov else QColor(30, 27, 48, 225)))
+        p.fillRect(QRectF(r.x(), r.y(), r.width(), 4 * s), rgba(ag.color, 255 if on else 150))
+        text(p, QRectF(r.x() + 10 * s, r.y() + 8 * s, aw, 24 * s), ag.name, 16 * s, rgba(ag.color),
+             AL.AlignLeft | AL.AlignVCenter)
+        text(p, QRectF(r.x() + 10 * s, r.y() + 34 * s, aw, 18 * s), ag.role.upper(), 9.5 * s, PAPER if on else DIM,
+             AL.AlignLeft | AL.AlignVCenter)
+    by = h - 96 * s
+    if host:
+        _button(p, ui, QRectF(rx, by, 300 * s, 56 * s), "START THE MATCH", ("start",), s, True)
+        _button(p, ui, QRectF(rx + 316 * s, by, 220 * s, 56 * s), "CLOSE THE GAME", ("net_leave",), s, True)
+    else:
+        if lob["run"]:
+            _button(p, ui, QRectF(rx, by, 300 * s, 56 * s), "JOIN THE MATCH", ("net_go",), s, True,
+                    sub="A match is running: you play from its next round")
+        else:
+            text(p, QRectF(rx, by, 300 * s, 56 * s), "WAITING FOR THE HOST TO START" + "." * (1 + int(g.time * 2) % 3),
+                 13 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+        _button(p, ui, QRectF(rx + 316 * s, by, 160 * s, 56 * s), "LEAVE", ("net_leave",), s, True)
+        text(p, QRectF(x, by + 18 * s, lw, 20 * s), f"PING  {int(net.client.ping * 1000)} MS", 11 * s, DIM,
+             AL.AlignLeft | AL.AlignVCenter)
+
+
+def paint_net_error(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
+    s = h / 780
+    _title(p, w, s, "DISCONNECTED")
+    text(p, QRectF(60 * s, 150 * s, w - 120 * s, 60 * s), g.net_error or "The connection was lost", 20 * s, PAPER,
+         AL.AlignLeft | AL.AlignVCenter | Qt.TextFlag.TextWordWrap)
+    text(p, QRectF(60 * s, 214 * s, w - 120 * s, 24 * s), "The match went on without you, or ended with its host.",
+         12 * s, DIM, AL.AlignLeft | AL.AlignVCenter, False)
+    _button(p, g.ui, QRectF(60 * s, 270 * s, 300 * s, 58 * s), "BACK TO THE MENU", ("net_leave",), s, True)

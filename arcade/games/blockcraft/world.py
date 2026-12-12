@@ -36,7 +36,7 @@ class Chunk:
 
     def __init__(self, blk: np.ndarray, biome: np.ndarray) -> None:
         self.blk = blk
-        self.raw = memoryview(blk).cast("B")  # the same bytes, quick to read one at a time
+        self.raw = memoryview(blk).cast("B").cast("H")  # the same numbers, quick to read one at a time
         self.biome = biome
         self.sky: np.ndarray | None = None
         self.bl: np.ndarray | None = None
@@ -61,13 +61,14 @@ class World:
     """An endless world of one seed (x, z horizontal; y up, 0..127)."""
 
     def __init__(self, seed: int, pool, edits: str = "", smooth: bool = True,  # noqa: ANN001 - a ChunkPool
-                 dim: str = "over") -> None:
+                 dim: str = "over", rules: str = "") -> None:
         self.seed = int(seed)
+        self.rules = rules  # the world's rules as the generator takes them (flatgen.rules_text)
         self.dim = dim  # the realm: "over", "deep" or "isles"
         self.height = HEIGHT
         self.pool = pool
         self.wid = next(_ids)
-        self.gen = make_generator(self.seed, dim)
+        self.gen = make_generator(self.seed, dim, rules)
         self.sea = self.gen.sea
         self.smooth = smooth
         self.chunks: dict[tuple[int, int], Chunk] = {}
@@ -80,7 +81,16 @@ class World:
         self.radius = 0
         self._order: list[tuple[int, int]] = []
         self._idle = False  # nothing left to ask for until something changes
+        self._late: dict = {}  # blocks machines changed, by neighbourhood: their light is still to follow
+        self._late_mesh: dict = {}  # chunks whose mesh is still to follow that light (in order)
+        self._hold = False
         self.ready = True
+        # online (online.py): the helpers' results handed over by the game when it runs several worlds at once, the
+        # other players the land must stand around as (x, z, chunks), and the changes made (None: not listed)
+        self.inbox: list | None = None
+        self.more: list = []
+        self.changed: list | None = None
+        self._spirals: dict = {}
         if edits:
             self.apply_edits(edits)
 
@@ -89,7 +99,10 @@ class World:
     def pump(self, x: float, z: float, radius: int) -> None:
         """Once a frame: take finished chunks, ask for the nearest missing ones around (x, z), drop the far ones."""
         pool = self.pool
-        results = pool.poll()
+        if self.inbox is None:
+            results = pool.poll()
+        else:
+            results, self.inbox = self.inbox, []
         if pool.lost:
             pool.lost = False
             self.regions_asked.clear()
@@ -117,21 +130,52 @@ class World:
             self._idle = False
         if not self._idle and pool.free > 0:
             self._request()
+        for mx, mz, mr in self.more:  # (the land around the other players of an online game)
+            if pool.free > 0:
+                self._request((math.floor(mx) >> 4, math.floor(mz) >> 4), int(mr))
+        if self._late or self._late_mesh:
+            self._settle()
 
-    def _request(self) -> None:
+    def _settle(self) -> None:
+        """What machines changed (``set_many(..., late=True)``): the light of one neighbourhood and the meshes of
+        two chunks each frame, so that a field of pistons costs a frame a few milliseconds and never a whole step's
+        work at once."""
+        if self._hold:  # (not in the frame in which the machines themselves took their step)
+            self._hold = False
+            return
+        if self._late:  # light in one frame, meshes in the next ones
+            key = next(iter(self._late))
+            self._relight(self._late.pop(key), mesh=False)
+            return
+        for _ in range(2):
+            if not self._late_mesh:
+                break
+            key = next(iter(self._late_mesh))
+            del self._late_mesh[key]
+            self.mesh_now(key)
+
+    def _request(self, centre: tuple | None = None, radius: int = 0) -> None:
         pool, chunks = self.pool, self.chunks
-        cx0, cz0 = self.centre
-        r2 = (self.radius + 0.5) ** 2
+        order = self._order
+        if centre is None:
+            cx0, cz0 = self.centre
+            radius = self.radius
+        else:  # around another player
+            cx0, cz0 = centre
+            order = self._spirals.get(radius)
+            if order is None:
+                order = self._spirals[radius] = spiral(radius + 1)
+        r2 = (radius + 0.5) ** 2
         free = pool.free
         waiting = False
-        for dx, dz in self._order:
+        for dx, dz in order:
             key = (cx0 + dx, cz0 + dz)
             c = chunks.get(key)
             if c is None:
                 rk = (key[0] >> 2, key[1] >> 2)
                 if rk not in self.regions_asked:
                     self.regions_asked.add(rk)
-                    pool.submit(("gen", self.wid, self.seed, rk[0], rk[1], self.dim))
+                    pool.submit(("gen", self.wid, self.seed, rk[0], rk[1], self.dim, self.rules))
                     free -= 1
                 waiting = True
             elif c.mesh_ver != c.ver and dx * dx + dz * dz <= r2:
@@ -148,7 +192,8 @@ class World:
                 waiting = True
             if free <= 0:
                 return
-        self._idle = not waiting
+        if centre is None:
+            self._idle = not waiting
 
     def _volume(self, key: tuple[int, int]) -> np.ndarray | None:
         """The blocks of the 3 x 3 chunks around one (48, 48, as high as anything stands); None until all are in."""
@@ -162,7 +207,7 @@ class World:
                     return None
                 near.append(c)
         top = min(HEIGHT, max(c.top for c in near) + 2)
-        vol = np.empty((48, 48, top), np.uint8)
+        vol = np.empty((48, 48, top), np.uint16)
         i = 0
         for ax in (0, 16, 32):
             for az in (0, 16, 32):
@@ -183,7 +228,7 @@ class World:
                 e = self.edits.get(key)
                 if e:
                     flat = c.blk.reshape(-1)
-                    flat[np.fromiter(e.keys(), np.int64, len(e))] = np.fromiter(e.values(), np.uint8, len(e))
+                    flat[np.fromiter(e.keys(), np.int64, len(e))] = np.fromiter(e.values(), np.uint16, len(e))
                 c.find_top()
                 self.chunks[key] = c
 
@@ -207,9 +252,12 @@ class World:
     def _unload(self) -> None:
         cx0, cz0 = self.centre
         far = self.radius + KEEP
+        more = [(math.floor(mx) >> 4, math.floor(mz) >> 4, int(mr) + KEEP) for mx, mz, mr in self.more]
         for rk in [rk for rk in self.regions if
-                   rk[0] * REGION > cx0 + far or rk[0] * REGION + REGION - 1 < cx0 - far or
-                   rk[1] * REGION > cz0 + far or rk[1] * REGION + REGION - 1 < cz0 - far]:
+                   (rk[0] * REGION > cx0 + far or rk[0] * REGION + REGION - 1 < cx0 - far or
+                    rk[1] * REGION > cz0 + far or rk[1] * REGION + REGION - 1 < cz0 - far) and not any(
+                       rk[0] * REGION <= ax + ar and rk[0] * REGION + REGION - 1 >= ax - ar and
+                       rk[1] * REGION <= az + ar and rk[1] * REGION + REGION - 1 >= az - ar for ax, az, ar in more)]:
             self.regions.discard(rk)
             self.regions_asked.discard(rk)
             for i in range(REGION):
@@ -282,7 +330,8 @@ class World:
         """Change one block (light and meshes follow at once). False where the world is not loaded."""
         return self.set_many([(x, y, z, block)])
 
-    def set_many(self, changes: list[tuple[int, int, int, int]]) -> bool:
+    def set_many(self, changes: list[tuple[int, int, int, int]], late: bool = False) -> bool:
+        """Change blocks. The light and the meshes follow at once, or (``late``) over the next frames."""
         done = []
         for x, y, z, b in changes:
             if not 0 <= y < HEIGHT:
@@ -299,9 +348,16 @@ class World:
             if b != _AIR and y >= c.top:
                 c.top = y + 1
             done.append((x, y, z))
+            if self.changed is not None:
+                self.changed.append((x, y, z, int(b)))
         if not done:
             return False
-        self._relight(done)
+        if late:
+            for x, y, z in done:
+                self._late.setdefault((x >> 5, z >> 5), []).append((x, y, z))
+            self._hold = True
+        else:
+            self._relight(done)
         self.version += 1
         self._idle = False
         return True
@@ -318,7 +374,7 @@ class World:
             c.raw[i] = b
             self.edits.setdefault(key, {})[i] = int(b)
 
-    def _relight(self, done: list[tuple[int, int, int]]) -> None:
+    def _relight(self, done: list[tuple[int, int, int]], mesh: bool = True) -> None:
         """New light around changed blocks, and new meshes for the chunks they are in (and touch)."""
         xs, _ys, zs = zip(*done, strict=True)
         bx0, bx1 = min(xs) - LIGHT_RANGE, max(xs) + LIGHT_RANGE
@@ -327,7 +383,7 @@ class World:
         near = [(k, self.chunks.get(k)) for k in keys]
         top = min(HEIGHT, max((c.top for _, c in near if c is not None), default=1) + 2)
         W, D = bx1 - bx0 + 1, bz1 - bz0 + 1
-        blk = np.full((W, D, top), _BORDER, np.uint8)
+        blk = np.full((W, D, top), _BORDER, np.uint16)
         sky0 = np.zeros((W, D, top), np.uint8)
         bl0 = np.zeros((W, D, top), np.uint8)
         spans = []
@@ -371,7 +427,10 @@ class World:
             if c is not None and (key in now or id(c) in dirty):
                 c.ver += 1
         for key in now:
-            self.mesh_now(key)
+            if mesh:
+                self.mesh_now(key)
+            else:
+                self._late_mesh[key] = None
 
     def mesh_now(self, key: tuple[int, int]) -> bool:
         """Mesh a chunk here and now from the light the world has; False when a helper must light it first."""
@@ -388,7 +447,7 @@ class World:
                     return False
                 near.append(n)
         top = min(HEIGHT, max(n.top for n in near) + 2)
-        blk = np.empty((18, 18, top), np.uint8)
+        blk = np.empty((18, 18, top), np.uint16)
         sky = np.empty((18, 18, top), np.uint8)
         bl = np.zeros((18, 18, top), np.uint8)
         spans = ((slice(0, 1), slice(15, 16)), (slice(1, 17), slice(0, 16)), (slice(17, 18), slice(0, 1)))
@@ -413,11 +472,11 @@ class World:
             if not e:
                 continue
             idx = np.fromiter(e.keys(), np.uint16, len(e))
-            val = np.fromiter(e.values(), np.uint8, len(e))
+            val = np.fromiter(e.values(), np.uint16, len(e))
             parts.append(struct.pack("<iiI", cx, cz, len(e)) + idx.tobytes() + val.tobytes())
         if not parts:
             return ""
-        return base64.b64encode(zlib.compress(b"BC2" + b"".join(parts), 6)).decode("ascii")
+        return base64.b64encode(zlib.compress(b"BC3" + b"".join(parts), 6)).decode("ascii")
 
     def apply_edits(self, text: str) -> int:
         """Take an ``encode_edits`` string (before any chunk is loaded); the number of changed blocks."""
@@ -425,19 +484,20 @@ class World:
             raw = zlib.decompress(base64.b64decode(text.encode("ascii")))
         except (ValueError, TypeError, zlib.error, base64.binascii.Error):
             return 0
-        if raw[:3] != b"BC2":
+        if raw[:3] not in (b"BC2", b"BC3"):
             return 0
+        wide = 2 if raw[:3] == b"BC3" else 1  # (BC2: worlds saved when a block was one byte)
         pos, total, edits = 3, 0, {}
         try:
             while pos < len(raw):
                 cx, cz, n = struct.unpack_from("<iiI", raw, pos)
                 pos += 12
-                if n > CHUNK * CHUNK * HEIGHT or pos + 3 * n > len(raw):
+                if n > CHUNK * CHUNK * HEIGHT or pos + (2 + wide) * n > len(raw):
                     return 0
                 idx = np.frombuffer(raw, np.uint16, n, pos)
-                val = np.frombuffer(raw, np.uint8, n, pos + 2 * n)
-                pos += 3 * n
-                ok = (idx < CHUNK * CHUNK * HEIGHT) & (val != _BORDER)
+                val = np.frombuffer(raw, np.uint16 if wide == 2 else np.uint8, n, pos + 2 * n)
+                pos += (2 + wide) * n
+                ok = (idx < CHUNK * CHUNK * HEIGHT) & (val != _BORDER) & (val < B.NB)
                 edits[(cx, cz)] = dict(zip(idx[ok].tolist(), val[ok].tolist(), strict=True))
                 total += int(ok.sum())
         except struct.error:

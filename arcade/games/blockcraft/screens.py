@@ -19,8 +19,8 @@ from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen, QPoly
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import gui as G
 from app.arcade.games.blockcraft import items as I
-from app.arcade.games.blockcraft.render import (WARM, Env, Renderer, block_box, brightness, item_boxes, mob_boxes,
-                                                set_gamma)
+from app.arcade.games.blockcraft.render import (WARM, Env, Renderer, block_box, brightness, hazard_boxes, item_boxes,
+                                                mob_boxes, set_gamma, shot_box)
 
 log = logging.getLogger(__name__)
 
@@ -111,7 +111,8 @@ class ScreensMixin:
         elif scr == "create":
             out.append(Widget("field", "name", QRect(cx - 100, 60, 200, 20), self.new_name))
             mode = "Creative" if self.new_mode == "creative" else "Survival"
-            button("mode", cx - 75, 100, 150, f"Game Mode: {mode}")
+            button("mode", cx - 155, 100, 150, f"Game Mode: {mode}")
+            button("grief", cx + 5, 100, 150, f"Blastcaps break blocks: {'ON' if self.new_grief else 'OFF'}")
             out.append(Widget("field", "seed", QRect(cx - 100, 160, 200, 20), self.new_seed))
             button("do_create", cx - 155, gh - 28, 150, "Create New World", bool(self.new_name.strip()))
             button("cancel_create", cx + 5, gh - 28, 150, "Cancel")
@@ -224,13 +225,14 @@ class ScreensMixin:
             G.draw_text(p, gw / 2, 20, "Create New World", align="center")
             G.draw_text(p, gw / 2 - 100, 47, "World Name", G.GREY)
             G.draw_text(p, gw / 2 - 100, 85, f"Will be saved as: {self.new_name.strip() or 'World'}", G.GREY)
-            desc = ("Unlimited resources, free flying and", "destroy blocks instantly") if self.new_mode == \
-                "creative" else ("Search for resources, crafting, gain", "levels, health and hunger")
-            G.draw_text(p, gw / 2 - 75, 124, desc[0], G.GREY)
-            G.draw_text(p, gw / 2 - 75, 134, desc[1], G.GREY)
+            desc = ("Endless blocks, flying,", "instant breaking") if self.new_mode == \
+                "creative" else ("Gather, craft, survive:", "health and hunger")
+            G.draw_text(p, gw / 2 - 155, 124, desc[0], G.GREY)
+            G.draw_text(p, gw / 2 - 155, 134, desc[1], G.GREY)
             G.draw_text(p, gw / 2 - 100, 147, "Seed for the World Generator", G.GREY)
-            G.draw_text(p, gw / 2 - 100, 184, "Leave blank for a random seed", G.GREY)
-            G.draw_text(p, gw / 2, 208, "The world has no edge: it grows as you explore", G.GREY, align="center")
+            if self.new_rules.get("type") != "flat":  # (a flat world has a button here: worldtype.py)
+                G.draw_text(p, gw / 2 - 100, 184, "Leave blank for a random seed", G.GREY)
+                G.draw_text(p, gw / 2, 200, "The world has no edge: it grows as you explore", G.GREY, align="center")
         elif self.screen == "delete":
             G.draw_text(p, gw / 2, gh // 6 + 36, "Are you sure you want to delete this world?", align="center")
             name = self.worlds[self.sel_world].get("name", "World") if 0 <= self.sel_world < len(self.worlds) else ""
@@ -502,6 +504,8 @@ class ScreensMixin:
             self._paint_fire(p, w, h)
         if env.underwater:
             p.fillRect(self.rect(), QColor(20, 40, 120, 50))
+        if self.portal_time > 0:
+            self.paint_swirl(p, w, h)  # a portal taking hold (more.py)
 
     def _entity_boxes(self, a: float, eye: tuple, dist: float) -> np.ndarray | None:
         """The boxes of everything that moves (render.BOX_FLOATS numbers each), for the renderer."""
@@ -516,6 +520,10 @@ class ScreensMixin:
                 out.append(item_boxes(d, a, self._light_rgb(d.x, d.y + 0.2, d.z), origin, self.time))
         for f in self.falling:
             out.append(block_box(f, a, self._light_rgb(f.x, f.y + 0.5, f.z), origin))
+        for s in self.shots:
+            out.append(shot_box(s, a, self._light_rgb(s.x, s.y, s.z), origin))
+        if self.waves or self.hazards:
+            out.append(hazard_boxes(self.waves, self.hazards, self.tick_count, origin))
         return np.concatenate(out) if out else None
 
     def _particle_dots(self, eye: tuple) -> np.ndarray | None:
@@ -634,9 +642,12 @@ class ScreensMixin:
         tan = math.tan(math.radians(35))
         aspect = w / max(h, 1)
 
+        mx, sx, sy = getattr(self, "_hand_xf", (1.0, 0.0, 0.0))  # the other hand is this one mirrored (gear.py)
+
         def project(v: np.ndarray) -> QPointF:
             zc = max(v[2], 0.05)
-            return QPointF((v[0] / zc / (tan * aspect) + 1) / 2 * w, (1 - v[1] / zc / tan) / 2 * h)
+            return QPointF((v[0] * mx / zc / (tan * aspect) + 1) / 2 * w + sx * w,
+                           (1 - v[1] / zc / tan) / 2 * h + sy * h)
 
         p.save()
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
@@ -654,15 +665,21 @@ class ScreensMixin:
                     continue  # facing away
                 faces.append((float(np.linalg.norm(centre_f)), face, pts))
             for _, face, pts in sorted(faces, key=lambda f: -f[0]):
-                img = self._hand_texture(kind, held[0] if held else 0, face, lvl)
-                quad = QPolygonF([project(v) for v in pts])
-                src = QPolygonF([QPointF(0, 0), QPointF(img.width(), 0), QPointF(img.width(), img.height()),
-                                 QPointF(0, img.height())])
-                t = QTransform()
-                if QTransform.quadToQuad(src, quad, t):
-                    p.setTransform(t)
-                    p.drawImage(0, 0, img)
-                    p.resetTransform()
+                slices: tuple = (0,)
+                nz = R @ np.array((0.0, 0.0, 0.0085))
+                if kind == "sprite":  # a flat thing has thickness: slices of it, the far ones first (and darker)
+                    slices = tuple(range(3, -4, -1) if float(nz @ pts[0]) > 0 else range(-3, 4))
+                for k in slices:
+                    img = self._hand_texture(kind, held[0] if held else 0,
+                                             face if k == slices[-1] else "side", lvl)
+                    quad = QPolygonF([project(v + nz * k) for v in pts])
+                    src = QPolygonF([QPointF(0, 0), QPointF(img.width(), 0), QPointF(img.width(), img.height()),
+                                     QPointF(0, img.height())])
+                    t = QTransform()
+                    if QTransform.quadToQuad(src, quad, t):
+                        p.setTransform(t)
+                        p.drawImage(0, 0, img)
+                        p.resetTransform()
         p.restore()
 
     def _hand_texture(self, kind: str, item: int, face: str, level: int) -> QImage:
@@ -671,10 +688,10 @@ class ScreensMixin:
         cache = self.__dict__.setdefault("_hand_cache", {})
         img = cache.get(key)
         if img is None:
-            shade = {"+y": 1.0, "-y": 0.5, "+z": 0.8, "-z": 0.8, "+x": 0.6, "-x": 0.6}[face]
+            shade = {"+y": 1.0, "-y": 0.5, "+z": 0.8, "-z": 0.8, "+x": 0.6, "-x": 0.6}.get(face, 0.6)
             if kind == "sprite":
                 rgba = B.item_sprite(item).astype(np.float32)[:, ::-1]
-                shade = 1.0
+                shade = 0.62 if face == "side" else 1.0  # (the inner slices of its thickness)
             elif kind in ("arm", "sleeve"):
                 rng = np.random.default_rng(5)
                 rgba = np.zeros((16, 16, 4), np.float32)
@@ -743,12 +760,14 @@ class ScreensMixin:
             if k > 12:
                 G.draw_text(p, cx, gh - 72 if not self.creative else gh - 48, self.toast, (k, k, min(k, 170)),
                             align="center")
-        boss = next((m for m in self.mobs if m.kind == "wyrm" and not m.dead), None)
-        if boss is not None:  # the Sky Wyrm's strength, across the top
-            G.draw_text(p, cx, 6, "Sky Wyrm", (200, 236, 255), align="center")
+        boss = self.boss_info()
+        if boss is not None:  # the strength of the great one near by, across the top (foes.py)
+            name, frac, colour, phase = boss
+            G.draw_text(p, cx, 6, name + ("" if phase < 2 else "  " + "*" * (phase - 1)),
+                        tuple(min(255, c + 90) for c in colour), align="center")
             p.fillRect(QRect(cx - 91, 16, 182, 5), QColor(0, 0, 0))
             p.fillRect(QRect(cx - 90, 17, 180, 3), QColor(40, 46, 70))
-            p.fillRect(QRect(cx - 90, 17, int(180 * max(boss.health, 0) / 160), 3), QColor(110, 214, 240))
+            p.fillRect(QRect(cx - 90, 17, int(180 * frac), 3), QColor(*colour))
         if self.show_debug:
             self._paint_debug(p, gw, gh)
 

@@ -57,7 +57,7 @@ class TeamAI:
         return [a for a in self.m.actors if a.squad == self.squad and (a.alive or not alive)]
 
     def bots(self) -> list:
-        return [a for a in self.members() if a.brain is not None and (not a.human or self.m.autopilot)]
+        return [a for a in self.members() if a.brain is not None and not self.m.person(a)]
 
     def _plan_round(self) -> None:
         mp = self.m.map
@@ -66,7 +66,7 @@ class TeamAI:
             self._plan_attack()
         else:
             order = ["A", "B", "A", "B", "mid"]
-            bots = [a for a in mem if not a.human or self.m.autopilot]
+            bots = [a for a in mem if not self.m.person(a) and not a.out]
             bots.sort(key=lambda a: (a.agent.role != "Anchor", a.agent.role == "Recon", a.idx))
             used: dict[str, int] = {}
             for a, k in zip(bots, order, strict=False):
@@ -206,7 +206,7 @@ class TeamAI:
         if ch["state"] == "planted":
             return
         # the team follows a human who goes the other way
-        human = next((a for a in mem if a.human and not m.autopilot), None)
+        human = next((a for a in mem if m.person(a)), None)
         if human is not None and m.time - self.call_t > 20.0:
             dists = {k: mp.path_len(human.x, human.y, *s.centre) for k, s in mp.sites.items()}
             other = min(dists, key=dists.get)
@@ -232,6 +232,18 @@ class TeamAI:
         if ch["state"] == "planted":
             bots = self.bots()
             self.defuser = min(bots, key=lambda a: mp.path_len(a.x, a.y, ch["x"], ch["y"])) if bots else None
+            site = mp.sites.get(ch.get("site"))
+            if site is not None:
+                cover = [s for s in site.holds if 3.0 < math.hypot(s.x - ch["x"], s.y - ch["y"]) < 15.0]
+                taken: set = set()
+                self.spots = {}
+                for a in bots:
+                    free = [s for s in cover if id(s) not in taken]
+                    if a is self.defuser or not free:
+                        continue
+                    sp = min(free, key=lambda s: math.hypot(s.x - a.x, s.y - a.y))
+                    taken.add(id(sp))
+                    self.spots[a.idx] = sp
             return
         threat = {k: 0.0 for k in mp.sites}
         for idx, (x, y, t, _seen) in self.intel.items():
@@ -301,10 +313,13 @@ class TeamAI:
                         "walk": self.stealth}
             if a.has_charge:
                 others = [b for b in self.members() if b is not a]
-                ahead = any(site.inside(b.x, b.y) for b in others)
-                hot = any(m.time - t < 2.5 and math.hypot(x - self.plant_spot[0], y - self.plant_spot[1]) < 14
-                          for x, y, t, _s in self.intel.values())
-                if ahead or not others or m.t < 30.0 or (site.inside(a.x, a.y) and not hot):
+                px, py = self.plant_spot
+                near = math.hypot(a.x - px, a.y - py)
+                # somebody went in first: on the site, or nearer the spot than the carrier is
+                ahead = any(site.inside(b.x, b.y) or math.hypot(b.x - px, b.y - py) < near - 1.0 for b in others)
+                hot = any(m.time - t < 2.5 and math.hypot(x - px, y - py) < 14 for x, y, t, _s in self.intel.values())
+                committed = near < 8.0 and not self.sees.get(a.idx)  # nearly there, nobody in sight: do not turn back
+                if ahead or not others or m.t < 30.0 or committed or (site.inside(a.x, a.y) and not hot):
                     return {"goal": self.plant_spot, "watch": None, "act": "plant", "run": True}
                 return {"goal": (way[1], way[2]), "watch": site.centre, "hold": True}
             sp = self.spots.get(a.idx)
@@ -316,6 +331,11 @@ class TeamAI:
             cx, cy = ch["x"], ch["y"]
             if self.defuser is a or not self.m.team(1 - self.squad):
                 return {"goal": (cx, cy), "watch": None, "act": "defuse", "run": True}
+            sp = self.spots.get(a.idx)
+            if sp is not None:  # a guard: behind cover, eyes on where the planters wait
+                post = min(mp.sites[ch["site"]].posts, key=lambda q: math.hypot(q.x - a.x, q.y - a.y), default=None)
+                watch = (post.x, post.y) if post is not None else (sp.wx, sp.wy)
+                return {"goal": (sp.x, sp.y), "watch": watch, "hold": True, "run": True}
             return {"goal": (cx, cy), "watch": (cx, cy), "near": 6.0, "run": True}
         k = self.assign.get(a.idx, "mid")
         if k == "mid":
@@ -388,16 +408,17 @@ class Brain:
             if cr >= full:
                 pick = "kestrel" if r.random() < 0.5 else "mistral"
                 x = r.random()
-                if role == "Anchor" and cr >= 5900 and x < 0.3 and a.side == "def":
-                    pick = "longbow"
-                elif x < 0.1:
+                if cr >= 5600 and x < (0.34 if role == "Anchor" and a.side == "def" else 0.07):
+                    pick = "longbow"  # the long angle is the anchor's
+                elif x < (0.3 if role == "Recon" else 0.14):
                     pick = "sentry"
-                elif x < 0.17 and cr >= 4300:
+                elif x < (0.44 if role == "Anchor" else 0.24) and cr >= 4300:
                     pick = "bastion"
                 get(pick)
                 get("heavy") or get("light")
             elif cr >= 2700 and (m.streak[a.squad] >= 2 or cr + C.CREDIT_LOSS[0] < full or r.random() < 0.3):
-                get(r.choice(("lynx", "lynx", "wasp", "brace", "lancer")))
+                get(r.choice({"Entry": ("wasp", "brace", "lynx"), "Recon": ("lancer", "lynx")}.get(
+                    role, ("lynx", "wasp", "brace", "lancer"))))
                 get("light")
             elif cr <= 900:  # the pistol round
                 if r.random() < 0.5:
@@ -560,7 +581,7 @@ class Brain:
         if ready:
             if self.burst <= 0:
                 if not w.auto:
-                    self.burst = 1 if dist > 14 else 2
+                    self.burst = (1 if dist > 14 else 2) + (1 if w.cls == "marksman" else 0)
                 elif dist < 8:
                     self.burst = 10
                 elif dist < 20:

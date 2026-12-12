@@ -10,7 +10,7 @@ import numpy as np
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft.entities import (BABY_TIME, BREED_REST, COLD_BIOMES, DRY_BIOMES, FOOD_OF, LOVE_TIME,
-                                                  TICK, Mob)
+                                                  RIDEABLE, TICK, Mob)
 from app.arcade.games.blockcraft.life import realm_key
 from app.arcade.games.blockcraft.signals import Signals
 
@@ -24,7 +24,7 @@ DROPS = 1500  # rain drops (or snow flakes) drawn around the camera in a storm
 FALL_REACH = 12.0  # ... within this many blocks of it
 _COVER = B.SOLID | B.FLUID  # what rain does not fall through
 _COVER[B.LAVA] = True
-_LIVE = [b in B.DUST_LEVELS[1:] for b in range(256)]  # signal dust with a signal in it
+_LIVE = [b in B.DUST_LEVELS[1:] for b in range(B.NB)]  # signal dust with a signal in it
 # what an old chest may hold, by realm: (item, fewest, most, chance)
 LOOT = {
     "over": ((B.BREAD, 1, 4, 0.8), (B.WHEAT_ITEM, 2, 8, 0.6), (B.WHEAT_SEEDS, 2, 6, 0.5), (B.APPLE, 1, 3, 0.5),
@@ -87,7 +87,9 @@ class ExtrasMixin:
         self.riding: Mob | None = None  # the horse under the player
         self.rune_slots: list = [None, None]  # on the open rune bench: the thing to mark, and the gems to pay with
         self.signals = Signals()
+        self.signals.full = self.container_full  # (a piston does not move a chest with things in it: more.py)
         self._hoof = 0.0
+        self._reset_more()
         self._fall_maps: tuple | None = None
         self._col_cache: dict = {}
 
@@ -141,6 +143,7 @@ class ExtrasMixin:
         r["riding"] = self.riding is not None and self.dim == "over"
         r[realm_key("chests", self.dim)] = [[*pos, slots_json(slots)] for pos, slots in self.chests.items()
                                             if is_chest(w.get(*pos)) or w.get(*pos) == B.BORDER]
+        self._store_more(r)
 
     def _load_extras(self, r: dict) -> None:
         """What a realm keeps beside its blocks (after its land stands)."""
@@ -154,6 +157,7 @@ class ExtrasMixin:
         else:  # a world from before there was weather (or a new one): fair for a while
             self.weather, self.weather_left = "clear", float(self.rng.uniform(300, 900))
         self.rain = _SKY[self.weather] if self.dim == "over" else 0.0
+        self._load_more(r)
 
     def _load_animals(self, r: dict) -> None:
         """Back in the overworld from another realm: the animals that were left there (a saddled horse, the young
@@ -187,8 +191,10 @@ class ExtrasMixin:
     def extras_tick(self) -> None:
         t = self.tick_count
         self._weather_tick()
-        if t % 2 == 0 and (self.signals.queue or self.signals.timers):
-            self._signal_tick()
+        if t % 2 == 0:
+            self.plates_tick()  # who stands on a pressure plate (more.py)
+            if self.signals.queue or self.signals.timers:
+                self._signal_tick()
         if t % 10 == 6:
             self._breed_tick()
 
@@ -204,9 +210,12 @@ class ExtrasMixin:
                 w.set_alike([c for c, s in zip(changes, same, strict=True) if s])
                 changes = [c for c, s in zip(changes, same, strict=True) if not s]
             if changes:
-                w.set_many(changes)
+                self.machine_set(changes)
             self.edit_time = self.world_time
         for ev in events:
+            if ev[0] not in ("drop", "door", "lamp", "click"):
+                self.machine_event(ev, changes)  # pistons, lit TNT, clocks ... (more.py)
+                continue
             x, y, z = ev[1]
             if ev[0] == "drop":
                 if not self.creative:
@@ -425,16 +434,18 @@ class ExtrasMixin:
     def use_mob(self, m: Mob, fresh: bool) -> bool:
         """The use button on an animal: True when that was it."""
         held = self.inv.held
+        if m.kind == "hound" and not m.dead and self.use_hound(m, fresh):
+            return True  # tamed, healed, told to sit or to follow (foes.py)
         if held is not None and not m.dead and held[0] in FOOD_OF.get(m.kind, ()):
             if fresh:
                 self._feed(m)
             return True
-        if m.kind != "horse" or m.dead:
+        if m.kind not in RIDEABLE or m.dead:
             return False
         if held is not None and held[0] == B.SADDLE and not m.saddled:
             if fresh:
                 if m.baby > 0:
-                    self.say("This horse is too young for a saddle")
+                    self.say(f"This {m.kind} is too young for a saddle")
                     return True
                 m.saddled = True
                 m.home, m.leash = (m.x, m.y, m.z, -1), 6.0  # a saddled horse waits where it is left
@@ -442,7 +453,7 @@ class ExtrasMixin:
                     self.inv.take_held(1)
                 self.sfx.play("place_cloth")
                 self.swing = 1.0
-                self.say("Saddled. Use the horse again to mount it")
+                self.say(f"Saddled. Use the {m.kind} again to mount it")
             return True
         if m.saddled and self.riding is None:
             if fresh:
@@ -450,7 +461,7 @@ class ExtrasMixin:
             return True
         if not m.saddled and held is None:
             if fresh:
-                self.say("A horse needs a saddle to be ridden")
+                self.say(f"A {m.kind} needs a saddle to be ridden")
             return True
         return False
 
@@ -587,7 +598,7 @@ class ExtrasMixin:
             elif horse.on_ground and horse.hit_wall and fwd > 0:
                 horse.vy = 0.42  # a step of one block is taken in stride
             slip = 0.546 if horse.on_ground else 0.91
-            horse.move_relative(strafe * 0.4, fwd, 0.2 if horse.on_ground else 0.035)
+            horse.move_relative(strafe * 0.4, fwd, (0.2 if horse.on_ground else 0.035) * horse.pace)
             horse.move(w, horse.vx, horse.vy, horse.vz)
             if horse.on_ground:
                 if horse.fall > 5:

@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft.entities import Mob
+from app.arcade.games.blockcraft.flatgen import rules_text
 from app.arcade.games.blockcraft.sounds import material_of
 from app.arcade.games.blockcraft.worldgen import HEIGHT, SEA, TREES
 
@@ -251,7 +252,7 @@ class LifeMixin:
         if block == B.DEAD_BUSH:
             return below in (B.SAND, B.DIRT, B.GRASS, B.RED_SAND, B.DRY_GRASS, *B.TERRACOTTAS)
         if block in (B.RED_MUSHROOM, B.BROWN_MUSHROOM, B.STALAGMITE, B.SULFUR_CRYSTAL, B.WISP_BLOOM, B.LEVER,
-                     B.BUTTON):
+                     B.BUTTON, B.SIGNAL_TORCH, B.PLATE, B.WOOD_PLATE, *B.REPEATERS):
             return bool(B.SOLID[below])
         return below in B.SOILS
 
@@ -310,7 +311,7 @@ class LifeMixin:
         self.mouse_buttons = 0
         self.particles.items.clear()
         self.world = World(int(r.get("seed", 0)), self.pool, str(r.get(realm_key("edits", dim), "") or ""),
-                           bool(self.opts.get("smooth", True)), dim)
+                           bool(self.opts.get("smooth", True)), dim, rules_text(r.get("rules")))
         self.gen_spawn = self.world.gen.find_spawn()
         pos = r.get(f"pos_{dim}")
         if _vec(pos):
@@ -332,7 +333,10 @@ class LifeMixin:
         """The other realm stands: put the player where they were last time there, or at a new gate."""
         p, r = self.player, self.record
         pos = r.get(f"pos_{self.dim}")
-        if _vec(pos):
+        via = self.portal_landing()  # through a portal: out of the matching one (more.py)
+        if via is not None:
+            p.x, p.y, p.z = via
+        elif _vec(pos):
             p.x, p.y, p.z = float(pos[0]), float(pos[1]), float(pos[2])
         else:
             x, y, z = self._landing(math.floor(p.x), math.floor(p.z))
@@ -357,7 +361,8 @@ class LifeMixin:
         self.progress_changed.emit()
         self.say(f"You enter {REALM_NAMES[self.dim]}", 4.5)
         if self.dim != "over":
-            self.say("Way home: the gate under your feet, or Esc > Return to the Overworld", 9.0)
+            self.say(("Way home: back through the portal" if via else "Way home: the gate under your feet") +
+                     ", or Esc > Return to the Overworld", 9.0)
         self.award("deep" if self.dim == "deep" else ("isles" if self.dim == "isles" else ""))
 
     def _landing(self, x: int, z: int) -> tuple[int, int, int]:
@@ -386,8 +391,8 @@ class LifeMixin:
                 pos = (int(f[0]), int(f[1]), int(f[2]))
                 fur = I.Furnace()
                 fur.load(f[3:])
-                if B.FURNACE <= self.world.get(*pos) < B.FURNACE + 8:
-                    self.furnaces[pos] = fur
+                if B.FURNACE <= self.world.get(*pos) < B.FURNACE + 8 or self.world.get(*pos) == B.BORDER:
+                    self.furnaces[pos] = fur  # (BORDER: its land is not loaded yet)
             except (TypeError, ValueError, IndexError):
                 continue
 

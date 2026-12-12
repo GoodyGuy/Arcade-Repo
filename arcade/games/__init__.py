@@ -24,14 +24,14 @@ class GameEntry:
 
 GAMES = (
     GameEntry("rail_rush", "RailRushGame"),  # endless runner (Subway Surfers style)
-    GameEntry("blockcraft", "BlockCraftGame"),  # voxel sandbox (Minecraft style)
+    GameEntry("blockcraft", "BlockCraftGame"),  # voxel sandbox (Minecraft style), alone or online co-op
     GameEntry("hellfire", "HellfireGame"),  # 1993 shooter (Doom style)
     GameEntry("case_clash", "CaseClashGame"),  # weapon case opening (CS:GO style)
     GameEntry("shadow_ops", "ShadowOpsGame"),  # zombies and multiplayer shooter (Black Ops II style)
     GameEntry("bo1_web", "Bo1WebGame"),  # Black Ops 1 Zombies website, opened in the browser
     GameEntry("storm_drop", "StormDropGame"),  # battle royale with building, against bots
-    GameEntry("vanguard", "VanguardGame"),  # hero team objective shooter, against bots
-    GameEntry("breach_point", "BreachPointGame"),  # round-based plant-and-defuse tactical shooter, against bots
+    GameEntry("vanguard", "VanguardGame"),  # hero team objective shooter, bots or online
+    GameEntry("breach_point", "BreachPointGame"),  # round-based plant-and-defuse tactical shooter, bots or online
     GameEntry("ashworth_hall", "AshworthHallGame"),  # lawn restoration: one web page, played in Qt's own web view
 )
 

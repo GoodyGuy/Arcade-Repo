@@ -1,0 +1,4 @@
+# The relay this copy of the arcade uses for "open to the internet" (join codes like KXQ-7FM).
+# Put its address on a line of its own, with the shared key after a space when the relay was started with one:
+#   relay.example.net:47610 some-shared-word
+# No address here: hosting on the internet asks the router to open the port instead (see net.py, relay.py).

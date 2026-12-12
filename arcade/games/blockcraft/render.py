@@ -20,6 +20,7 @@ from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFr
                               QOpenGLShader, QOpenGLShaderProgram, QOpenGLTexture, QOpenGLVertexArrayObject)
 
 from app.arcade.games.blockcraft import blocks as B
+from app.arcade.games.blockcraft import entities as E
 from app.arcade.games.blockcraft.entities import BABY_SCALE
 from app.arcade.games.blockcraft.mesher import FACE_BYTES, SHAPES
 from app.arcade.games.blockcraft.worldgen import HEIGHT
@@ -28,6 +29,8 @@ log = logging.getLogger(__name__)
 F32 = np.float32
 WARM = np.array([1.0, 0.88, 0.66], F32)  # torch light tint
 CLOUD_Y = 168.0
+SKIN0 = 4096.0  # a box's texture layer from here on: a face of a creature's skin (four to a layer of the skin texture)
+SKIN_SIZE = 32  # a layer of the skin texture: 2 x 2 faces of 16 x 16
 BOX_FLOATS = 28  # an entity box: base + yaw, pivot + angle, offset + roll, half + whiten, tint, 6 texture layers
 # OpenGL names (Qt gives the functions, not the constants)
 GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_UNSIGNED_BYTE, GL_FLOAT = 0x0004, 0x0005, 0x1401, 0x1406
@@ -73,6 +76,7 @@ class Env:
         self.realm = realm  # "over", "deep" (no sky: a red murk) or "isles" (a starlit dusk that never ends)
         self.rain = 0.0  # 0 a clear sky .. 1 a storm overhead (the game sets it; the overworld only)
         self.flash = 0.0  # lightning: 1 at the stroke, fading
+        self.moon = 2  # the moon's phase: 0 full .. 4 new .. 7 (the game sets it from the day)
         self.set_time(time_of_day)
         self.underwater = False
         self.in_lava = False
@@ -90,7 +94,8 @@ class Env:
         self.sky_top = top_night + (top_day - top_night) * day
         self.fog = fog_night + (fog_day - fog_night) * day
         self.sunset = max(0.0, 1.0 - abs(math.sin(a)) / 0.38)
-        self.stars = max(0.0, 1.0 - day * 2.2)
+        # the stars come out once dusk is all but over, and a full moon outshines the faint ones
+        self.stars = max(0.0, 1.0 - day / 0.12) ** 1.5 * (0.55 + 0.45 * abs(4 - self.moon % 8) / 4.0)
         self.ambient = 0.0  # the least light anything gets
         self.flat_sky = False  # one colour all round instead of a sky
         self.fog_range: tuple | None = None
@@ -153,8 +158,12 @@ class Layers:
                 n += 1
         self.models: dict[str, np.ndarray] = {}  # kind -> box templates (parts, BOX_FLOATS)
         self.part_kinds: dict[str, np.ndarray] = {}
-        seen: dict[int, int] = {}
-        codes = {None: 0, "a": 1, "b": 2, "head": 3, "arm": 4}
+        # the skins of the creatures: their own texture (the atlas has only so many layers), a face a quarter layer;
+        # two faces that look the same are one
+        seen: dict[int, np.ndarray] = {}
+        faces: dict[bytes, int] = {}
+        skins: list[np.ndarray] = []
+        codes = {None: 0, "a": 1, "b": 2, "head": 3, "arm": 4, "fist": 5}
         for kind, parts in E.MODELS.items():
             tmpl = np.zeros((len(parts), BOX_FLOATS), F32)
             for i, (size, pivot, offset, part, tex) in enumerate(parts):
@@ -165,26 +174,37 @@ class Layers:
                     t = np.repeat(np.repeat(t, k, 1), k, 2)
                     rgba = np.full((6, 16, 16, 4), 255, np.uint8)
                     rgba[..., :t.shape[-1]] = t
-                    base = seen[id(tex)] = n
-                    imgs.append(rgba)
-                    n += 6
+                    base = np.zeros(6, F32)
+                    for j in range(6):
+                        key = rgba[j].tobytes()
+                        if key not in faces:
+                            faces[key] = len(skins)
+                            skins.append(rgba[j])
+                        base[j] = SKIN0 + faces[key]
+                    seen[id(tex)] = base
                 tmpl[i, 4:7] = np.array(pivot, F32) / 16
                 tmpl[i, 8:11] = np.array(offset, F32) / 16
                 tmpl[i, 12:15] = np.array(size, F32) / 32
                 tmpl[i, 19] = 1.0
-                tmpl[i, 20:26] = base + np.arange(6)
+                tmpl[i, 20:26] = base
             self.models[kind] = tmpl
             self.part_kinds[kind] = np.array([codes[p[3]] for p in parts], np.intp)
         self.images = np.concatenate(imgs)
         self.count = n
+        self.skin_count = max(1, (len(skins) + 3) // 4)
+        self.skins = np.zeros((self.skin_count, SKIN_SIZE, SKIN_SIZE, 4), np.uint8)
+        for j, face in enumerate(skins):
+            qy, qx = (j % 4) // 2 * 16, (j % 4) % 2 * 16
+            self.skins[j // 4, qy:qy + 16, qx:qx + 16] = face
 
-    def mips(self) -> list[np.ndarray]:
+    def mips(self, images: np.ndarray | None = None, smallest: int = 1) -> list[np.ndarray]:
         """The images at 16, 8, 4, 2 and 1 pixels (colour averaged over the solid texels only)."""
-        a = self.images[..., 3:4].astype(F32) / 255
-        rgb = self.images[..., :3].astype(F32) * a
-        out = [self.images]
-        size = 16
-        while size > 1:
+        images = self.images if images is None else images
+        a = images[..., 3:4].astype(F32) / 255
+        rgb = images[..., :3].astype(F32) * a
+        out = [images]
+        size = images.shape[1]
+        while size > smallest:
             size //= 2
             sh = (len(a), size, 2, size, 2)
             rgb = rgb.reshape(*sh, 3).sum((2, 4))
@@ -208,6 +228,9 @@ def layers() -> Layers:
 
 # --- instances of the moving things ----------------------------------------------------------------------------------
 
+_FIERY = frozenset({"cinder_king", "emberwisp", "stormling"})
+
+
 def mob_boxes(m, a: float, light: np.ndarray, origin: tuple) -> np.ndarray:  # noqa: ANN001 - an entities.Mob
     """The boxes of an animal or zombie at tick fraction ``a``."""
     L = layers()
@@ -220,6 +243,7 @@ def mob_boxes(m, a: float, light: np.ndarray, origin: tuple) -> np.ndarray:  # n
         tint = light * np.array([1.0, 0.45, 0.45]) if (m.hurt > 0 or m.death > 0) else light
         for i, (px, py, pz) in enumerate(pts):
             row = parts[0 if i == 0 else 1].copy()
+            row[15] = m.flash * 0.6
             row[0:3] = (px - origin[0], py, pz - origin[2])
             row[3] = math.radians(m.yaw) if i == 0 else math.atan2(-(pts[i - 1][0] - px), pts[i - 1][2] - pz)
             if i:
@@ -227,31 +251,49 @@ def mob_boxes(m, a: float, light: np.ndarray, origin: tuple) -> np.ndarray:  # n
             row[16:19] = tint
             inst[i] = row
         return inst
-    inst = L.models[m.kind].copy()
+    look = E.look_of(m)
+    inst = L.models[look].copy()
     x, y, z = m.lerp(a)
     inst[:, 0], inst[:, 1], inst[:, 2] = x - origin[0], y, z - origin[2]
     inst[:, 3] = math.radians(m.yaw)
     sw = math.cos(m.swing * 0.6662) * 1.4 * m.swing_amount
     arm = -math.pi / 2 + math.sin(m.swing * 0.3) * 0.05 - m.attack_anim * 0.6
-    inst[:, 7] = np.array([0.0, sw, -sw, m.head_pitch, arm], F32)[L.part_kinds[m.kind]]
+    fist = sw * 0.25 - max(m.attack_anim, m.flash) * 2.5  # a giant's arms hang, and go up before the blow
+    inst[:, 7] = np.array([0.0, sw, -sw, m.head_pitch, arm, fist], F32)[L.part_kinds[look]]
     if m.death > 0:
         inst[:, 11] = min(m.death, 1.0) * math.pi / 2
     if m.baby > 0:  # the young: the same animal, smaller
         inst[:, 4:7] *= BABY_SCALE
         inst[:, 8:11] *= BABY_SCALE
         inst[:, 12:15] *= BABY_SCALE
-    tint = light
+    tint = np.maximum(light, 0.8) if m.kind in _FIERY else light  # the ones of fire and storm light themselves
+    if m.kind in E.GLOWERS:
+        tint = np.maximum(light, 1.0)
     if m.hurt > 0 or m.death > 0:
         tint = tint * np.array([1.0, 0.45, 0.45])
     if m.burning > 0:
         tint = np.maximum(tint, np.array([1.0, 0.7, 0.3]))
     inst[:, 16:19] = tint
+    if m.flash > 0:  # about to strike, to spit, to burst: it whitens
+        inst[:, 15] = m.flash * 0.6
+    if m.swell != 1.0:
+        inst[:, 4:7] *= m.swell
+        inst[:, 8:11] *= m.swell
+        inst[:, 12:15] *= m.swell
+    if m.tame:  # a hound with an owner wears a red collar
+        band = inst[:1].copy()
+        band[0, 7] = 0.0
+        band[0, 4:7] = 0.0
+        band[0, 8:11] = (0.0, 11.5 / 16, 6.6 / 16)
+        band[0, 12:15] = (3.4 / 16, 3.4 / 16, 0.6 / 16)
+        band[0, 16:19] = np.asarray(tint) * np.array([1.0, 0.16, 0.14])
+        inst = np.concatenate([inst, band])
     if m.saddled:  # a saddle on its back: one more box, dark leather
         seat = inst[:1].copy()
         k = BABY_SCALE if m.baby > 0 else 1.0
         seat[0, 7] = 0.0
-        seat[0, 8:11] = (0.0, 10.6 / 16 * k, -0.5 / 16 * k)
-        seat[0, 12:15] = (5.4 / 16 * k, 0.9 / 16 * k, 4.2 / 16 * k)
+        seat[0, 8:11] = (0.0, 10.6 / 16 * k, -0.5 / 16 * k) if m.kind != "bison" else (0.0, 13.5 / 16 * k, -5.5 / 16 * k)
+        seat[0, 12:15] = (5.4 / 16 * k, 0.9 / 16 * k, 4.2 / 16 * k) if m.kind != "bison" else (7.4 / 16, 0.9 / 16, 4.6 / 16)
         seat[0, 16:19] = np.asarray(tint) * np.array([0.42, 0.26, 0.2])
         inst = np.concatenate([inst, seat])
     return inst
@@ -281,6 +323,62 @@ def item_boxes(d, a: float, light: np.ndarray, origin: tuple, t: float) -> np.nd
         inst[:, 20:26] = B.FACE_TEX[item]
         if n == 2:
             inst[1, 0:3] += (0.06, 0.06, -0.06)
+    return inst
+
+
+def shot_box(s, a: float, light: np.ndarray, origin: tuple) -> np.ndarray:  # noqa: ANN001 - a bestiary.Shot
+    """A quill, a fire ball, a shard or a boulder in flight, turned the way it flies."""
+    x, y, z = s.lerp(a)
+    inst = np.zeros((1, BOX_FLOATS), F32)
+    yaw, pitch = s.angles()
+    inst[0, 0:3] = (x - origin[0], y, z - origin[2])
+    inst[0, 3] = yaw
+    inst[0, 7] = pitch
+    inst[0, 12:15] = s.half
+    inst[0, 16:19] = 1.0 if s.glow else light
+    inst[0, 19] = 1.0
+    inst[0, 20:26] = B.FACE_TEX[s.block]
+    return inst
+
+
+# what a boss's ground attack looks like: the block for the picture, the half size of the mark that warns of it,
+# and the pieces (dx, height of the middle, dz, half size) of the thing itself
+_HAZARD_LOOK = {"roots": (B.OAK_LOG, (0.42, 0.03, 0.42), ((0.0, 0.7, 0.0, (0.16, 0.7, 0.16)),)),
+                "vent": (B.LAVA, (0.6, 0.03, 0.6), ((0.0, 0.3, 0.0, (0.4, 0.3, 0.4)), (0.14, 0.95, -0.1, (0.3, 0.3, 0.3)),
+                                                    (-0.12, 1.6, 0.1, (0.23, 0.23, 0.23)), (0.06, 2.15, 0.0, (0.15, 0.15, 0.15)))),
+                "bolt": (B.GLOWSTONE, (0.7, 0.03, 0.7),
+                         # (it ends above the head: whoever stands in it sees the flash, not the inside of a box)
+                         tuple((0.22 * (-1) ** k, 3.3 + 2.0 * k, 0.1 * (-1) ** (k // 2), (0.13, 1.0, 0.13)) for k in range(12)))}
+
+
+def hazard_boxes(waves: list, hazards: list, tick: int, origin: tuple) -> np.ndarray:
+    """The ground attacks of the bosses (foes.py), drawn so that they can be read and dodged: a ring of fire
+    running outwards, and for roots, vents and bolts a blinking mark on the floor, then the thing itself."""
+    rows = []
+    blink = 0.6 if tick % 6 < 3 else 0.0
+    for x, y, z, r, _most, _dmg in waves:
+        for k in range(0, 360, 15):
+            a = math.radians(k)
+            rows.append((x + math.cos(a) * r, y + 0.14, z + math.sin(a) * r, (0.2, 0.14, 0.2), B.LAVA, 0.0, -a))
+    for kind, x, y, z, warn, _live, _dmg, x2, z2 in hazards:
+        block, flat, pieces = _HAZARD_LOOK[kind]
+        flip = 1.0 if tick % 4 < 2 else -1.0  # (fire and lightning flicker)
+        for f in ((0.0, 0.17, 0.33, 0.5, 0.67, 0.83, 1.0) if kind == "roots" else (0.0,)):
+            px, pz = x + (x2 - x) * f, z + (z2 - z) * f
+            if warn > 0:
+                rows.append((px, y + flat[1], pz, flat, block, blink, 0.0))
+                continue
+            for dx, up, dz, half in pieces:
+                rows.append((px + dx * flip, y + up, pz + dz * flip, half, block, 0.4 if kind == "bolt" else 0.0, 0.0))
+    inst = np.zeros((len(rows), BOX_FLOATS), F32)
+    for i, (x, y, z, half, block, white, yaw) in enumerate(rows):
+        inst[i, 0:3] = (x - origin[0], y, z - origin[2])
+        inst[i, 3] = yaw
+        inst[i, 12:15] = half
+        inst[i, 15] = white
+        inst[i, 16:19] = 1.0  # (they glow: a warning must show in the dark)
+        inst[i, 19] = 1.0
+        inst[i, 20:26] = B.FACE_TEX[block]
     return inst
 
 
@@ -366,7 +464,7 @@ void main() {
     gl_Position = u_vp * vec4(p, 1.0);
     vec4 r = UV[t];
     v_uv = vec2(r.x + u * r.z, 1.0 - (r.y + v * r.w));
-    v_layer = D.x;
+    v_layer = D.x + D.w * 256.0;
 }
 """
 
@@ -401,7 +499,7 @@ void main() {
     v_rel = p - u_cam;
     vec4 r = UV[t];
     v_uv = vec2(r.x + u * r.z, 1.0 - (r.y + v * r.w));
-    v_layer = D.x + (((flags & 2) != 0) ? 2.0 * mod(floor(u_time * 5.0), 8.0) : 0.0);
+    v_layer = D.x + D.w * 256.0 + (((flags & 2) != 0) ? 2.0 * mod(floor(u_time * 5.0), 8.0) : 0.0);
     v_sun = vec3(0.0);
     v_sh = vec3(0.5, 0.5, 0.0);
     if ((flags & 8) != 0) {
@@ -513,10 +611,16 @@ void main() {
 
 _BOX_FS = "#version 330 core\n" + _SKY_GLSL + """
 in vec2 v_uv; flat in float v_layer; in vec3 v_light; in vec3 v_rel; flat in float v_white;
-uniform sampler2DArray u_tex;
+uniform sampler2DArray u_tex; uniform sampler2DArray u_skin;
 out vec4 o;
 void main() {
-    vec4 c = texture(u_tex, vec3(v_uv, v_layer));
+    vec4 c;
+    if (v_layer >= 4096.0) {  // a face of a creature's skin: a quarter of a layer of the skin texture
+        float i = v_layer - 4096.0, q = mod(i, 4.0);
+        c = texture(u_skin, vec3((clamp(v_uv, 0.002, 0.998) + vec2(mod(q, 2.0), floor(q * 0.5))) * 0.5, floor(i * 0.25)));
+    } else {
+        c = texture(u_tex, vec3(v_uv, v_layer));
+    }
     if (c.a < 0.35) discard;
     o = vec4(fogged(mix(c.rgb * v_light, vec3(1.0), v_white), v_rel), 1.0);
 }
@@ -552,6 +656,7 @@ _SKY_FS = "#version 330 core\n" + _SKY_GLSL + f"const float CLOUD_Y = {CLOUD_Y};
 in vec2 v_ndc; out vec4 o;
 uniform vec3 u_r; uniform vec3 u_u; uniform vec3 u_f; uniform vec3 u_eye;
 uniform float u_time; uniform float u_stars; uniform float u_dayf; uniform float u_clouds; uniform float u_rain;
+uniform float u_moon;
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float vnoise(vec2 p) {
     vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -561,12 +666,20 @@ void main() {
     vec3 d = normalize(u_f + u_r * v_ndc.x - u_u * v_ndc.y);
     vec3 c = skyColor(d);
     if (u_flat.a < 0.5) {
-        if (u_stars > 0.01 && d.y > -0.02) {
+        if (u_stars > 0.01 && d.y > -0.02) {  // faint points of many sizes that twinkle; a few stand out
             vec3 a = abs(d); float m = max(a.x, max(a.y, a.z));
-            vec2 uv = m == a.y ? d.xz / m : (m == a.x ? d.yz / m : d.xy / m);
-            float h = hash(floor(uv * 110.0) + (m == a.y ? 7.0 : (m == a.x ? 19.0 : 31.0)) * sign(dot(d, vec3(1.0))));
-            if (h > 0.9935) c += vec3(0.9, 0.95, 1.0) * u_stars * (0.55 + 0.45 * sin(u_time * 1.7 + h * 900.0))
-                * clamp(d.y * 6.0 + 0.2, 0.0, 1.0);
+            vec2 uv = (m == a.y ? d.xz / m : (m == a.x ? d.yz / m : d.xy / m)) * 150.0;
+            float h = hash(floor(uv) + (m == a.y ? 7.0 : (m == a.x ? 19.0 : 31.0)) * sign(dot(d, vec3(1.0))));
+            if (h > 0.972) {
+                float h2 = fract(h * 937.13), h3 = fract(h * 5711.7);
+                vec2 f = fract(uv) - 0.5 - (vec2(h2, h3) - 0.5) * 0.4;
+                float size = 0.16 + 0.22 * h2 * h2;
+                float core = step(max(abs(f.x), abs(f.y)), size);
+                float bright = 0.16 + 0.6 * h3 * h3 * h3;
+                float tw = 0.75 + 0.25 * sin(u_time * (1.1 + 2.6 * h2) + h * 700.0);
+                c += mix(vec3(1.0, 0.9, 0.78), vec3(0.78, 0.88, 1.0), h2) * core * bright * tw * u_stars
+                    * clamp(d.y * 5.0 + 0.1, 0.0, 1.0);
+            }
         }
         vec3 tng = vec3(-u_sun.y, u_sun.x, 0.0);
         float sd = dot(d, u_sun);
@@ -576,7 +689,7 @@ void main() {
         if (sd > 0.0) {
             if (r < 5.6) c = mix(c, mix(vec3(1.0, 0.86, 0.5), vec3(1.0, 0.98, 0.86), clamp(1.4 - r * 0.2, 0.0, 1.0)), open);
             else c += vec3(1.0, 0.78, 0.45) * exp(-r * 0.16) * 0.45 * open;
-        } else if (r < 4.6 && length(q - vec2(2.0, 1.0)) > 3.7) {
+        } else if (r < 4.6 && length(q - vec2(u_moon, 0.0)) > 4.4) {  // (the dark of the moon slides over its face)
             c = mix(c, vec3(0.86, 0.9, 1.0), 0.95 * open);
         } else if (r < 4.6) {
             c = mix(c, vec3(0.2, 0.22, 0.3), 0.5 * u_stars);
@@ -716,6 +829,19 @@ class Renderer:
         except Exception:  # noqa: BLE001 - not every driver has it
             pass
         self.tex = tex
+        skin = QOpenGLTexture(QOpenGLTexture.Target.Target2DArray)
+        skin.setFormat(QOpenGLTexture.TextureFormat.RGBA8_UNorm)
+        skin.setSize(SKIN_SIZE, SKIN_SIZE)
+        skin.setLayers(L.skin_count)
+        skin.setMipLevels(5)
+        skin.allocateStorage(QOpenGLTexture.PixelFormat.RGBA, QOpenGLTexture.PixelType.UInt8)
+        for level, images in enumerate(L.mips(L.skins, 2)):  # (down to one texel a face)
+            skin.setData(level, 0, L.skin_count, QOpenGLTexture.CubeMapFace.CubeMapPositiveX,
+                         QOpenGLTexture.PixelFormat.RGBA, QOpenGLTexture.PixelType.UInt8,
+                         np.ascontiguousarray(images).tobytes())
+        skin.setMinMagFilters(QOpenGLTexture.Filter.NearestMipMapLinear, QOpenGLTexture.Filter.Nearest)
+        skin.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
+        self.skin = skin
         # an empty vertex array for the sky, and the instance buffers of the moving things
         self.sky_vao = QOpenGLVertexArrayObject()
         self.sky_vao.create()
@@ -775,11 +901,13 @@ class Renderer:
                     m.destroy()
                 self.sky_vao.destroy()
                 self.tex.destroy()
+                self.skin.destroy()
                 self.fbo = self.resolve = self.final = self.shadow = None
                 self.ctx.doneCurrent()
         except Exception:  # noqa: BLE001 - closing must never fail
             log.debug("BlockCraft renderer close", exc_info=True)
         self.meshes.clear()
+        self._keys = []  # (a late paint after closing finds no chunk to draw)
         self.surface = None
         self.ctx = None
 
@@ -959,6 +1087,8 @@ class Renderer:
         f.glUniform3f(self._u(prog, "u_eye"), float(eye[0] % 12288.0), float(eye[1]), float(eye[2] % 12288.0))
         f.glUniform1f(self._u(prog, "u_time"), float(env.time))
         f.glUniform1f(self._u(prog, "u_stars"), float(env.stars))
+        ph = env.moon % 8  # 0 full .. 4 new: the dark disc is far off, then over the face, then off the other way
+        f.glUniform1f(self._u(prog, "u_moon"), (9.2 - 2.3 * ph) if ph <= 4 else -(2.3 * (ph - 4)))
         f.glUniform1f(self._u(prog, "u_dayf"), day)
         f.glUniform1f(self._u(prog, "u_clouds"), 1.0 if fancy and env.clouds else 0.0)
         f.glUniform1f(self._u(prog, "u_rain"), rain)
@@ -1011,6 +1141,9 @@ class Renderer:
             prog = self.p_box
             common(prog)
             prog.setUniformValue1i(self._u(prog, "u_tex"), 0)
+            self.skin.bind(2)
+            prog.setUniformValue1i(self._u(prog, "u_skin"), 2)
+            f.glActiveTexture(0x84C0)
             self._fill(self.boxes, boxes)
             f.glDisable(GL_CULL_FACE)
             self.boxes.vao.bind()
@@ -1176,7 +1309,8 @@ class Renderer:
         rec = np.zeros((6, FACE_BYTES), np.uint8)
         rec[:, 0], rec[:, 1], rec[:, 2] = x & 15, y, z & 15
         rec[:, 3] = np.arange(6)
-        rec[:, 4] = layers().crack0 + min(max(int(stage), 0), 9)
+        layer = layers().crack0 + min(max(int(stage), 0), 9)
+        rec[:, 4], rec[:, 7] = layer & 255, layer >> 8
         rec[:, 5] = 8
         raw = rec.tobytes()
         self.crack.vbo.bind()

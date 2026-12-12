@@ -16,9 +16,10 @@ def same_kind(a: Stack | None, b: Stack | None) -> bool:
 
 
 class Inventory:
-    """36 slots: 0-8 the hotbar, 9-35 the main inventory; each None or [item, count, damage]."""
+    """36 slots: 0-8 the hotbar, 9-35 the main inventory, and slot 36 the off hand; each None or
+    [item, count, damage]."""
 
-    SIZE = 36
+    SIZE = 37
 
     def __init__(self) -> None:
         self.slots: list[Stack | None] = [None] * self.SIZE
@@ -71,7 +72,7 @@ class Inventory:
                 n = min(limit - s[1], count)
                 s[1] += n
                 count -= n
-        for i in range(self.SIZE):
+        for i in range(36):  # (nothing picked up goes to the off hand by itself)
             if count <= 0:
                 break
             if self.slots[i] is None:
@@ -163,6 +164,19 @@ SHAPED: list[tuple[tuple[str, ...], dict, tuple[int, int]]] = [
     (("LLL", "LSL", "I I"), {"L": B.LEATHER, "S": B.STRING, "I": B.IRON_INGOT}, (B.SADDLE, 1)),
     (("IGI", "SSS", "SSS"), {"I": B.GOLD_INGOT, "G": B.GEM, "S": B.STONE_BRICKS}, (B.RUNE_BENCH, 1)),
     (("S", "D", "C"), {"S": B.STICK, "D": B.REDSTONE, "C": B.COBBLE}, (B.LEVER, 1)),
+    # machines
+    (("D", "S"), {"D": B.REDSTONE, "S": B.STICK}, (B.SIGNAL_TORCH, 1)),
+    (("TDT", "SSS"), {"T": B.SIGNAL_TORCH, "D": B.REDSTONE, "S": B.STONE}, (B.REPEATER, 1)),
+    (("DDD", "DDD", "DDD"), {"D": B.REDSTONE}, (B.POWER_BLOCK, 1)),
+    (("SS",), {"S": B.STONE}, (B.PLATE, 1)),
+    (("PP",), {"P": PLANKS}, (B.WOOD_PLATE, 1)),
+    (("PPP", "CIC", "CDC"), {"P": PLANKS, "C": B.COBBLE, "I": B.IRON_INGOT, "D": B.REDSTONE}, (B.PISTON, 1)),
+    (("S", "P"), {"S": B.SLIME_BALL, "P": B.PISTON}, (B.STICKY_PISTON, 1)),
+    (("CCC", "DDG", "CCC"), {"C": B.COBBLE, "D": B.REDSTONE, "G": B.GLASS}, (B.OBSERVER, 1)),
+    (("SSS", "SSS", "SSS"), {"S": B.SLIME_BALL}, (B.SLIME_BLOCK, 1)),
+    # portals and the great ones
+    (("GGG", "GSG", "GGG"), {"G": B.GLASS, "S": B.STARSTONE}, (B.WINDSTONE, 8)),
+    (("BGB", "BSB", "BBB"), {"B": B.BASALT, "G": B.GOLD_INGOT, "S": B.STARSTONE}, (B.EMBER_ALTAR, 1)),
     (("D", "S"), {"D": B.REDSTONE, "S": B.STONE}, (B.BUTTON, 2)),
     (("GGG", "GDG", "GTG"), {"G": B.GLASS, "D": B.REDSTONE, "T": B.TORCH}, (B.LAMP, 2)),
 ]
@@ -175,6 +189,9 @@ for _m, _mat in enumerate(_MATERIALS):
         SHAPED.append((_shape, {"M": _mat, "S": B.STICK}, (B.tool_id(_m, _k), 1)))
     SHAPED.append((("MM", " S", " S"), {"M": _mat, "S": B.STICK}, (B.HOE0 + _m, 1)))
 SHAPELESS: list[tuple[list, tuple[int, int]]] = [
+    ([B.POWER_BLOCK], (B.REDSTONE, 9)),
+    ([B.SLIME_BLOCK], (B.SLIME_BALL, 9)),
+    ([B.OAK_SAPLING, B.GEM, B.ROTTEN_FLESH, B.BROWN_MUSHROOM], (B.HEARTSEED, 1)),  # wakes the Thornwarden
     ([B.OAK_LOG], (B.OAK_PLANKS, 4)), ([B.BIRCH_LOG], (B.BIRCH_PLANKS, 4)),
     ([B.SPRUCE_LOG], (B.SPRUCE_PLANKS, 4)), ([B.PALE_LOG], (B.BIRCH_PLANKS, 4)), ([B.GLOWSTEM], (B.OAK_PLANKS, 4)),
     ([B.IRON_BLOCK], (B.IRON_INGOT, 9)), ([B.GOLD_BLOCK], (B.GOLD_INGOT, 9)), ([B.DIAMOND_BLOCK], (B.DIAMOND, 9)),

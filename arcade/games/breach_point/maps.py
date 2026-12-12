@@ -1,5 +1,5 @@
-"""The two maps of BREACH POINT, built in code: KILNYARD (a brickworks at sunset) and COLD HARBOR (a fish dock on a
-grey morning). A map is a height field of one-metre cells (0: open floor, up to WALL: a full wall; low values are cover,
+"""The maps of BREACH POINT, built in code: KILNYARD (a brickworks at sunset) and COLD HARBOR (a fish dock on a
+grey morning) here, three more in maps_more.py. A map is a height field of one-metre cells (0: open floor, up to WALL: a full wall; low values are cover,
 steps and decks you stand on), a material per cell, roofs, two sites, spawns, the buy-phase zones, named places, and
 what the bots need: paths (a flood-filled distance field per goal), lines of sight, and the spots to hold."""
 
@@ -14,12 +14,16 @@ from .config import EYE, PEN_POWER, ROOF, STEP, WALL
 
 # floors
 F_CONC, F_TILE, F_WOOD, F_PLATE, F_GRAVEL, F_SITE = 0, 1, 2, 3, 4, 5
+F_SOFT, F_PAVE = 6, 7  # sand, snow or turf (the palette says which); small pavers
 # solids
 M_WALL, M_WALL2, M_PANEL, M_CRATE, M_STEEL, M_TRIM, M_DECK, M_ROOF, M_LOW, M_BARRICADE = 8, 9, 10, 11, 12, 13, 14, 15, \
     16, 17
+# plaster with a painted skirting, dressed stone, ribbed sheet (containers, trams), a hedge or a bank of snow, rock
+M_PLASTER, M_STONE, M_RIB, M_HEDGE, M_ROCK = 18, 19, 20, 21, 22
+N_MATS = 24
 INF = 1e9
 RESIST = {M_WALL: INF, M_WALL2: INF, M_PANEL: 0.55, M_CRATE: 0.65, M_STEEL: 1.7, M_TRIM: INF, M_DECK: 1.2, M_LOW: 1.6,
-          M_BARRICADE: 2.2}
+          M_BARRICADE: 2.2, M_PLASTER: INF, M_STONE: INF, M_RIB: 1.5, M_HEDGE: 0.4, M_ROCK: INF}
 DIRS8 = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
 FAR = 30000
 
@@ -67,6 +71,7 @@ class GameMap:
         self.zones: dict[str, np.ndarray] = {}
         self.places: list = []  # (name, x0, y0, x1, y1)
         self.lamps: list = []  # (x, y, z, (r, g, b), radius)
+        self.props: list = []  # (mesh name, x, y, z, yaw, scale): scenery with no weight in the match
         self.scene: dict = {}
         self.mid: tuple = (0.0, 0.0)  # where a spare defender waits
         self.blurb = ""
@@ -107,7 +112,7 @@ class GameMap:
         h = self.hgt
         h[0, :] = h[-1, :] = h[:, 0] = h[:, -1] = WALL
         rng = np.random.default_rng(len(self.name) * 7 + self.W)
-        tall = (h >= WALL)
+        tall = (h == WALL)  # (a block given its own greater height keeps it: a tower, a mast)
         bump = rng.random((self.H // 4 + 1, self.W // 4 + 1)).repeat(4, 0).repeat(4, 1)[:self.H, :self.W]
         h[tall] = WALL + np.round(bump[tall] * 3.0) * 0.8
         self._sync()
@@ -321,28 +326,38 @@ class GameMap:
         if self._links is None:
             self._links = self._make_links()
         W, H = self.W, self.H
-        dist = np.full((H, W), FAR, np.int16)
-        front = np.zeros((H + 2, W + 2), bool)
-        if self.hl[cy][cx] >= 2.0:  # a goal inside something solid: start from the open cells round it
-            for dx, dy in DIRS8:
-                if self.walkable(cx + dx, cy + dy):
-                    front[cy + dy + 1, cx + dx + 1] = True
-                    dist[cy + dy, cx + dx] = 0
-        else:
-            front[cy + 1, cx + 1] = True
-            dist[cy, cx] = 0
-        step = 0
         links = self._links
-        while True:
-            step += 1
-            new = np.zeros((H, W), bool)
-            for dx, dy, lk in links:  # a cell is reached from its neighbour in the front when the link allows it
-                new |= front[1 + dy:H + 1 + dy, 1 + dx:W + 1 + dx] & lk
-            new &= dist == FAR
-            if not new.any():
-                break
-            dist[new] = step
-            front[1:-1, 1:-1] = new
+
+        def flood(seeds: list) -> tuple:
+            dist = np.full((H, W), FAR, np.int16)
+            front = np.zeros((H + 2, W + 2), bool)
+            for nx, ny in seeds:
+                front[ny + 1, nx + 1] = True
+                dist[ny, nx] = 0
+            step = 0
+            while True:
+                step += 1
+                new = np.zeros((H, W), bool)
+                for dx, dy, lk in links:  # a cell is reached from its neighbour in the front when the link allows it
+                    new |= front[1 + dy:H + 1 + dy, 1 + dx:W + 1 + dx] & lk
+                new &= dist == FAR
+                if not new.any():
+                    return dist, step
+                dist[new] = step
+                front[1:-1, 1:-1] = new
+
+        dist, steps = flood([(cx, cy)]) if self.hl[cy][cx] < 2.0 else (None, 0)
+        if steps < 4:  # a goal inside something solid, or on top of a crate nothing leads to: from the open cells round it
+            lone = set() if dist is None else {(int(x), int(y)) for y, x in np.argwhere(dist < FAR)}
+            for r in range(1, 5):
+                ring = [(cx + dx, cy + dy) for dx in range(-r, r + 1) for dy in range(-r, r + 1)
+                        if max(abs(dx), abs(dy)) == r and self.walkable(cx + dx, cy + dy)
+                        and (cx + dx, cy + dy) not in lone and self.hl[cy + dy][cx + dx] < 0.95]
+                if ring:
+                    dist = flood(ring)[0]
+                    break
+            if dist is None:
+                dist = np.full((H, W), FAR, np.int16)
         if len(self._fields) > 400:
             self._fields.clear()
         self._fields[(cx, cy)] = dist
@@ -564,7 +579,13 @@ def _kilnyard() -> GameMap:
                (30, 9.5, 3.4, (1.0, 0.8, 0.55), 6), (22, 13.5, 3.2, (1.0, 0.7, 0.4), 5),
                (38, 13.5, 3.2, (1.0, 0.7, 0.4), 5), (38, 35, 3.4, (1.0, 0.62, 0.3), 7),
                (43, 27, 3.4, (1.0, 0.62, 0.3), 7), (14, 7, 3.2, (1.0, 0.8, 0.55), 4), (46, 7, 3.2, (1.0, 0.8, 0.55), 4)]
+    # scenery with no weight in the match: all of it up on the roofs, out of every line of fire
+    m.props = [("kiln_stack", 11.5, 30.5, WALL + 1.3, 0.0, 1.0), ("kiln_stack", 48.5, 26.5, WALL + 1.3, 1.57, 0.85),
+               ("water_tower", 5.0, 4.0, WALL + 1.4, 0.0, 1.0), ("tank", 54.5, 4.0, WALL + 1.4, 0.5, 1.0),
+               ("antenna", 23.5, 8.5, WALL + 0.9, 0.0, 1.0), ("tank", 35.5, 8.5, WALL + 0.9, 1.57, 0.8),
+               ("mast", 10.0, 47.5, WALL + 0.7, 0.0, 0.8), ("water_tower", 50.0, 47.5, WALL + 0.7, 0.8, 0.9)]
     m.scene = dict(
+        roof=('slate', (0.3, 0.3, 0.35)),
         sun=(-0.5, -0.74, -0.45), sun_col=(1.0, 0.76, 0.54), sun_k=1.12, amb_sky=(0.6, 0.57, 0.7),
         amb_gnd=(0.46, 0.36, 0.32), amb_in=(0.4, 0.36, 0.36), fog=(0.86, 0.62, 0.5), fog_d=150.0,
         sky_top=(0.3, 0.36, 0.62), sky_low=(0.98, 0.66, 0.44), sun_disc=(1.0, 0.86, 0.62), accent=(1.0, 0.72, 0.2),
@@ -640,6 +661,7 @@ def _cold_harbor() -> GameMap:
     B(46, 37, 48, 38, 1.2, M_CRATE)
     B(50, 40, 51, 42, 1.0, M_CRATE)
     B(24, 38, 25, 40, 1.0, M_CRATE)
+    B(26, 36, 28, 37, 2.6, M_STEEL)  # net racks: they close the one line from Customs down to the ramp
     B(15, 23, 16, 25, 1.0, M_CRATE)
     B(26, 3, 28, 4, 1.2, M_CRATE)
     B(25, 6, 27, 8, 2.6, M_STEEL)
@@ -666,7 +688,13 @@ def _cold_harbor() -> GameMap:
                (48, 22, 3.6, (0.7, 0.9, 1.0), 9), (57, 28, 3.6, (0.7, 0.9, 1.0), 9), (52, 28, 3.6, (0.7, 0.9, 1.0), 8),
                (27, 26, 3.6, (1.0, 0.92, 0.75), 9), (34, 31, 3.6, (1.0, 0.92, 0.75), 9),
                (26.5, 39, 3.4, (1.0, 0.86, 0.6), 7), (41, 27, 3.2, (0.7, 0.9, 1.0), 5)]
+    # scenery with no weight in the match: all of it up on the roofs, out of every line of fire
+    m.props = [("crane", 56.0, 9.0, WALL + 1.4, 3.6, 1.0), ("crane", 15.0, 35.0, WALL + 1.4, 4.4, 0.8),
+               ("tank", 26.5, 14.5, WALL + 1.3, 0.0, 1.0), ("mast", 37.5, 39.0, WALL + 1.4, 0.0, 1.0),
+               ("antenna", 58.0, 41.0, WALL + 1.4, 0.0, 1.0), ("water_tower", 39.0, 12.5, WALL + 1.4, 0.4, 0.9),
+               ("tank", 11.0, 23.5, WALL + 1.0, 1.57, 0.8), ("antenna", 5.0, 48.5, WALL + 0.9, 0.0, 0.9)]
     m.scene = dict(
+        roof=('ribbed', (0.36, 0.42, 0.46)),
         sun=(0.45, -0.72, 0.53), sun_col=(0.92, 0.95, 1.0), sun_k=0.85, amb_sky=(0.56, 0.62, 0.68),
         amb_gnd=(0.3, 0.34, 0.36), amb_in=(0.36, 0.4, 0.44), fog=(0.72, 0.78, 0.82), fog_d=110.0,
         sky_top=(0.5, 0.58, 0.66), sky_low=(0.82, 0.86, 0.88), sun_disc=(1.0, 1.0, 0.96), accent=(1.0, 0.84, 0.16),
@@ -680,10 +708,13 @@ def _cold_harbor() -> GameMap:
     return m
 
 
-MAPS = {"kilnyard": _kilnyard, "cold_harbor": _cold_harbor}
-MAP_ORDER = ("kilnyard", "cold_harbor")
+from . import maps_more as _more  # noqa: E402 - it builds on what is above
+
+MAPS = {"kilnyard": _kilnyard, "cold_harbor": _cold_harbor, **_more.MAPS}
+MAP_ORDER = ("kilnyard", "cold_harbor", *_more.MAPS)
 MAP_INFO = {"kilnyard": ("KILNYARD", "A brickworks at closing time. Two long lanes and a clock yard between them."),
-            "cold_harbor": ("COLD HARBOR", "A fish dock on a grey morning. An open slipway and a roofed icehouse.")}
+            "cold_harbor": ("COLD HARBOR", "A fish dock on a grey morning. An open slipway and a roofed icehouse."),
+            **_more.INFO}
 
 
 def build(key: str) -> GameMap:

@@ -329,6 +329,7 @@ def build(sfx) -> None:  # noqa: ANN001 - the game's SoundBank
                    tone(f * 3, 3.0, "sine", 0.03, decay=3.0, release=0.6))
         sfx.add(f"note{i}", note, 0.32)
     _voices(sfx)
+    _newer(sfx)
     _ambience(sfx)
     for name, (samples, volume, loop) in list(sfx._samples.items()):  # noqa: SLF001 - none may clip when written
         peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
@@ -414,6 +415,63 @@ def _voices(sfx) -> None:  # noqa: ANN001
     for i in range(3):  # footsteps through grass, in two parts
         rustle = concat(_band(noise(0.05, 1.0, 22, seed=130 + i), 3, 9), _band(noise(0.07, 0.7, 16, seed=140 + i), 4, 14))
         sfx.add(f"step_grass{i}" if i else "step_grass", envelope(rustle * 0.5, 0.004, 0.03), 0.35)
+
+
+def _newer(sfx) -> None:  # noqa: ANN001
+    """Machines, portals, the newer creatures and the great ones."""
+    thunk = _soft(_sweep(150, 60, 0.16, "saw"), 9) * 0.5 + _band(noise(0.16, 0.9, 18, seed=200), 3, 12)
+    sfx.add("piston", envelope(thunk, 0.004, 0.06), 0.45)
+    t = np.arange(int(3.0 * RATE)) / RATE
+    hum = (np.sin(2 * np.pi * 82 * t * (1 + 0.1 * t)) + 0.5 * np.sin(2 * np.pi * 123.5 * t * (1 + 0.1 * t))) * \
+        (0.6 + 0.4 * np.sin(2 * np.pi * (3 + 3 * t) * t)) * 0.3
+    sfx.add("portal", envelope(hum + _band(noise(3.0, 0.2, 0.2, seed=201), 1, 4) * (t / 3.0), 0.5, 0.3), 0.5)
+    whoosh = _band(noise(0.7, 0.9, 3, seed=202), 2, 9) + _sweep(180, 720, 0.7, "sine") * 0.3
+    sfx.add("portal_light", envelope(whoosh, 0.02, 0.4), 0.5)
+    rush = _band(noise(1.4, 0.8, 1.5, seed=203), 2, 14) + _sweep(900, 110, 1.4, "sine", 0.05, 9) * 0.35
+    sfx.add("portal_travel", envelope(rush, 0.05, 0.7), 0.6)
+    big = _soft(_sweep(110, 42, 0.34, "sine"), 5) * 0.7 + _band(noise(0.34, 0.6, 9, seed=204), 9, 30)
+    sfx.add("slime_big", envelope(big, 0.008, 0.14), 0.6)
+    small = _soft(_sweep(300, 130, 0.12, "sine"), 2) * 0.5 + _band(noise(0.12, 0.4, 22, seed=205), 4, 14)
+    sfx.add("slime_small", envelope(small, 0.004, 0.05), 0.4)
+    rattle = concat(*[envelope(_band(noise(0.035, 0.9, 40, seed=206 + k), 1, 4), 0.002, 0.015) for k in range(7)])
+    sfx.add("quillback", rattle * 0.7 + _soft(_sweep(260, 200, len(rattle) / RATE, "saw", 0.04, 30), 8) * 0.15, 0.45)
+    sfx.add("quill", envelope(_band(noise(0.14, 0.9, 16, seed=214), 1, 3) * 0.8 +
+                              _sweep(1500, 600, 0.14, "sine") * 0.15, 0.003, 0.08), 0.4)
+    puff = concat(envelope(_band(noise(0.16, 0.8, 8, seed=215), 3, 10), 0.03, 0.08), silence(0.06),
+                  envelope(_soft(_sweep(190, 240, 0.14, "sine"), 4) * 0.4, 0.02, 0.07))
+    sfx.add("blastcap", puff, 0.45)
+    snarl = _soft(_sweep(170, 105, 0.6, "saw", 0.08, 26), 7) + _band(noise(0.6, 0.5, 3, seed=216), 3, 12) * 0.8
+    sfx.add("prowler", envelope(np.clip(snarl * 0.45, -1, 1), 0.04, 0.25), 0.55)
+    squeak = concat(*[envelope(_sweep(3400 - 300 * k, 2500, 0.045, "sine") * 0.3, 0.003, 0.02) for k in range(3)])
+    sfx.add("gloomwing", squeak, 0.35)
+    bark = concat(envelope(_soft(_sweep(420, 250, 0.11, "saw", 0.04, 30), 5), 0.006, 0.05), silence(0.07),
+                  envelope(_soft(_sweep(460, 240, 0.13, "saw", 0.04, 30), 5), 0.006, 0.06))
+    sfx.add("hound", bark * 0.42, 0.5)
+    low = _soft(_sweep(88, 64, 1.2, "saw", 0.02, 4.5), 18) + 0.5 * _soft(_sweep(176, 128, 1.2, "saw", 0.02, 4.5), 26)
+    sfx.add("bison", envelope(low * 0.4, 0.15, 0.45), 0.55)
+    snap = concat(envelope(_band(noise(0.05, 1.0, 30, seed=217), 2, 6), 0.002, 0.02), silence(0.05),
+                  envelope(_soft(noise(0.3, 0.6, 7, seed=218), 14) * 1.4, 0.01, 0.15))
+    sfx.add("snapjaw", snap, 0.45)
+    crackle = _band(noise(0.7, 0.7, 2.5, seed=219), 1, 3) * (0.5 + 0.5 * np.sign(np.sin(np.arange(int(0.7 * RATE)) * 0.02)))
+    sfx.add("emberwisp", envelope(crackle * 0.6 + _sweep(520, 610, 0.7, "sine", 0.02, 11) * 0.1, 0.05, 0.3), 0.45)
+    sfx.add("fireball", envelope(_band(noise(0.45, 0.9, 5, seed=220), 3, 16) * 1.3 +
+                                 _sweep(320, 90, 0.45, "sine") * 0.25, 0.01, 0.25), 0.5)
+    zap = _sweep(2400, 500, 0.22, "square", 0.2, 60) * 0.16 + _band(noise(0.22, 0.6, 12, seed=221), 1, 3) * 0.5
+    sfx.add("stormling", envelope(zap, 0.004, 0.1), 0.45)
+    king = _soft(_sweep(66, 38, 1.5, "saw", 0.03, 5), 24) + _band(noise(1.5, 0.7, 1.2, seed=222), 2, 20) * 1.2
+    sfx.add("cinder_king", envelope(np.clip(king * 0.55, -1, 1), 0.1, 0.6), 0.7)
+    creak = _soft(_sweep(140, 52, 1.4, "square", 0.06, 17), 12) * 0.5 + _band(noise(1.4, 0.5, 1.5, seed=223), 4, 30) * 1.3
+    sfx.add("thornwarden", envelope(np.clip(creak * 0.6, -1, 1), 0.08, 0.6), 0.7)
+    boom = _soft(noise(0.8, 1.0, 5, seed=224), 40) * 3.0 + _sweep(70, 30, 0.8, "sine") * 0.7
+    sfx.add("slam", envelope(np.clip(boom, -1, 1), 0.004, 0.5), 0.8)
+    # each great one's own cue as its fight begins: three long notes over a drum
+    for kind, notes in (("wyrm", (392.0, 466.2, 587.3)), ("cinder_king", (110.0, 103.8, 146.8)),
+                        ("thornwarden", (146.8, 174.6, 130.8))):
+        cue = concat(*[mix(tone(f, 0.6, "saw", 0.16, attack=0.03, release=0.25, decay=1.5),
+                           tone(f * 1.5, 0.6, "sine", 0.12, attack=0.03, release=0.25, decay=1.5),
+                           tone(f / 2, 0.6, "sine", 0.2, attack=0.01, release=0.25, decay=2.5),
+                           _soft(noise(0.6, 0.5, 9, seed=225 + k), 50) * 2.0) for k, f in enumerate(notes)])
+        sfx.add(f"boss_{kind}", _soft(cue, 3), 0.6)
 
 
 def _ambience(sfx) -> None:  # noqa: ANN001

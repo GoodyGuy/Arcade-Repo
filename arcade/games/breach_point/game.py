@@ -9,15 +9,17 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QApplication
 
+from app.arcade import net as arcade_net
 from app.arcade.base import ArcadeGame, font
 
 from . import config as C
-from . import hud, menus
+from . import hud, menus, netplay
 from .gfx import Renderer
 from .maps import MAP_ORDER, build
 from .scene import build_frame, view_fov
-from .sim import Cmd, Match
+from .sim import Cmd, Match, note_sound
 from .sounds import build as build_sounds
 
 K = Qt.Key
@@ -32,7 +34,7 @@ MULTI = {2: "DOUBLE KILL", 3: "TRIPLE KILL", 4: "FOUR DOWN", 5: "ACE"}
 
 def default_settings() -> dict:
     return {"fov": 90, "cross_colour": 0, "cross_size": 3, "cross_gap": 2, "cross_dot": False, "cross_dynamic": True,
-            "ads_toggle": False, "crouch_toggle": False, "buy_time": 20}
+            "ads_toggle": False, "crouch_toggle": False, "buy_time": 20, "quality": 2}
 
 
 def default_stats() -> dict:
@@ -42,7 +44,7 @@ def default_stats() -> dict:
 
 
 OPTION_STEPS = {"fov": (70, 110, 5), "cross_colour": (0, len(hud.CROSS_COLOURS) - 1, 1), "cross_size": (1, 6, 1),
-                "cross_gap": (0, 6, 1), "buy_time": (10, 30, 5)}
+                "cross_gap": (0, 6, 1), "buy_time": (10, 30, 5), "quality": (0, 2, 1)}
 
 
 class BreachPointGame(ArcadeGame):
@@ -100,15 +102,31 @@ class BreachPointGame(ArcadeGame):
         self.hurt_t = 0.0
         self.in_smoke = 0.0
         self.kill_note: list | None = None
+        self.round_base = [0, 0, 0, 0]  # the player's damage, shots, hits and headshots when the round began
+        self.round_kills = 0
         self.noise_marks: list = []
         self.paint_ms = 0.0
         self._previews: dict = {}
         self._ult_was = False
+        # online
+        self.net = None  # netplay.HostSession / ClientSession while hosting or joined
+        self.net_cfg = {"name": "", "address": "", "internet": False, "bots": True}  # kept in the save
+        self.net_pass = ""  # (never saved)
+        self.net_side = "auto"  # the side a joined player asks for
+        self.net_error = ""
+        self.typing: str | None = None  # the text field being typed in: name / password / address
+        self.chat_on: str | None = None  # a line of chat is being typed: "all" / "team"
+        self.chat_mode, self.chat_text = "all", ""
+        self.finder = None
+        self.found: list = []
+        self.loading: dict | None = None  # the host's "start" a joined game builds (None: the player's own choice)
+        self._stopping = False
 
     # --- saving -------------------------------------------------------------------------------------------------
 
     def save_state(self) -> dict:
-        return {"version": 1, "settings": dict(self.settings), "stats": self.stats, "choice": dict(self.choice)}
+        return {"version": 1, "settings": dict(self.settings), "stats": self.stats, "choice": dict(self.choice),
+                "net": dict(self.net_cfg)}
 
     def load_state(self, data: dict) -> None:
         data = data if isinstance(data, dict) else {}
@@ -152,6 +170,11 @@ class BreachPointGame(ArcadeGame):
             self.choice["rounds"] = ch["rounds"]
         if ch.get("side") in ("atk", "def"):
             self.choice["side"] = ch["side"]
+        nc = data.get("net") if isinstance(data.get("net"), dict) else {}
+        self.net_cfg["name"] = netplay.clean_name(nc.get("name", ""), "")
+        self.net_cfg["address"] = "".join(c for c in str(nc.get("address", "")) if c.isprintable())[:64]
+        self.net_cfg["internet"] = bool(nc.get("internet", False))
+        self.net_cfg["bots"] = bool(nc.get("bots", True))
 
     @classmethod
     def summary(cls, data: dict) -> str:
@@ -182,20 +205,30 @@ class BreachPointGame(ArcadeGame):
 
     # --- matches ------------------------------------------------------------------------------------------------
 
-    def map_preview(self, key: str):  # noqa: ANN201 - QPixmap of the map from above
-        pm = self._previews.get(key)
-        if pm is None:
-            pm = self._previews[key] = hud.minimap_pix(build(key))
-        return pm
+    def map_preview(self, key: str, h: float = 0.0):  # noqa: ANN201 - QPixmap of the map from above, ``h`` tall
+        mp = self._previews.get(key)
+        if mp is None:
+            mp = self._previews[key] = build(key)
+        return hud.minimap_pix(mp, h * mp.W / mp.H, h)
 
     def start_match(self, seed: int | None = None, autopilot: bool = False) -> None:
         """Build the chosen map, a match on it and the renderer (the loading screen calls this)."""
         ch = self.choice
         self._close_renderer()
-        gmap = build(ch["map"])
-        self.match = Match(gmap, ch["agent"], ch["difficulty"], ch["rounds"], ch["side"], seed=seed,
-                           autopilot=autopilot, buy_time=float(self.settings["buy_time"]))
-        self.renderer = Renderer(gmap)
+        st = self.loading
+        if st is not None and self.net is not None:  # joined: a copy of the host's match
+            gmap = build(st["map"])
+            self.match = netplay.NetMatch(gmap, st["sq"], st["name"], st["agent"], st["rounds"], st["buy"])
+            self.net.built(self.match)
+        else:
+            gmap = build(ch["map"])
+            host = self.net
+            self.match = Match(gmap, ch["agent"], ch["difficulty"], ch["rounds"], ch["side"], seed=seed,
+                               autopilot=autopilot, buy_time=float(self.settings["buy_time"]),
+                               player_name=host.name if host else "YOU", roster=host.roster(ch) if host else None)
+            if host:
+                host.begin(self.match)
+        self.renderer = Renderer(gmap, self.settings["quality"])
         self.renderer.warm_up(self.width(), self.height())
         hud.minimap_pix(gmap)
         self.recorded = False
@@ -219,6 +252,7 @@ class BreachPointGame(ArcadeGame):
         self.loading_ready = True
 
     def leave_match(self) -> None:
+        self._net_close()
         self.match = None
         self._close_renderer()
         self.overlay = None
@@ -257,8 +291,161 @@ class BreachPointGame(ArcadeGame):
         return mates[self.spec % len(mates)]
 
     def stop(self) -> None:
+        self._stopping = True
+        self._net_close()
         super().stop()
         self._close_renderer()
+
+    # --- online -------------------------------------------------------------------------------------------------
+
+    def pause(self) -> None:
+        """The arcade's pause. Online the world goes on behind its menu: only this player's hands leave the game."""
+        was = self._paused
+        super().pause()
+        if not was and self.net is not None and not self._stopping and not self.failed:
+            self._last = time.perf_counter()
+            self._timer.start()
+
+    def net_port(self) -> int:
+        return arcade_net.default_port(netplay.GAME_ID)
+
+    def _net_close(self, keep_finder: bool = False) -> None:
+        if self.net is not None:
+            self.net.close()
+            self.net = None
+        if self.finder is not None and not keep_finder:
+            self.finder.close()
+            self.finder = None
+            self.found = []
+        self.loading = None
+        self.typing = None
+        self.chat_on = None
+
+    def _net_drop(self, why: str) -> None:
+        """The host is gone (or refused): say why and go back to the menu."""
+        self._net_close()
+        self.match = None
+        self._close_renderer()
+        self.overlay = None
+        self.net_error = why
+        self.screen, self.page, self.screen_t = "menu", "net_error", 0.0
+        self.set_mouse_captured(False)
+        self.sfx.play("deny")
+
+    def _to_lobby(self) -> None:
+        """After a match online: everybody is back in the lobby, still connected."""
+        self.match = None
+        self._close_renderer()
+        self.overlay, self.loading = None, None
+        self.screen, self.page, self.screen_t = "menu", "lobby", 0.0
+        self.ui.focus = -1
+        self.set_mouse_captured(False)
+
+    def _net_tick(self) -> None:
+        if self.finder is not None and self.page == "join":
+            cards = self.finder.poll()
+
+            def key(c: dict) -> tuple:
+                return c.get("name"), str(c.get("address", "")).rpartition(":")[2]
+
+            real = {key(c) for c in cards if not str(c.get("address", "")).startswith("127.")}
+            # (a game on this computer answers twice, once on the loopback address: listed once)
+            self.found = [c for c in cards if not (str(c.get("address", "")).startswith("127.") and key(c) in real)]
+        s = self.net
+        if s is None:
+            return
+        if s.role == "host":
+            s.poll(self.choice)
+            return
+        s.poll()
+        if s.error:
+            self._net_drop(s.error)
+            return
+        if self.page == "join" and s.state == "joined" and self.screen == "menu":
+            self.page = "lobby"
+            self.ui.focus = -1
+            self.sfx.play("menu_select")
+        if s.start is not None:  # the host started (or let this player into) a match
+            self.loading, s.start = s.start, None
+            self.match = None
+            self._close_renderer()
+            self.overlay = None
+            self.screen, self.screen_t, self.loading_ready = "loading", 0.0, False
+        elif s.ended:
+            s.ended = False
+            self._to_lobby()
+
+    def _ready(self) -> None:
+        m = self.match
+        if self.net is None:
+            m.set_ready()
+        elif self.net.role == "host":
+            self.net.ready.add(0)
+        else:
+            self.net.event("ready")
+
+    def end_hint(self) -> str:
+        if self.net is None:
+            return "ENTER: BACK TO THE MENU"
+        if self.net.role == "host":
+            return f"ENTER: EVERYBODY BACK TO THE LOBBY   ({max(int(25 - self.screen_t), 0)})"
+        return "THE HOST TAKES EVERYBODY BACK TO THE LOBBY"
+
+    def _type(self, event) -> None:  # noqa: ANN001 - QKeyEvent
+        """A key while a text field has the caret."""
+        field = self.typing
+        raw = event.key()
+        text = self.net_pass if field == "password" else self.net_cfg[field]
+        if raw in (K.Key_Return, K.Key_Enter):
+            self.typing = None
+            if field == "address":
+                self.do(("net_join",))
+            return
+        if raw == K.Key_Tab:
+            order = ("name", "address", "password") if self.page == "join" else ("name", "password")
+            self.typing = order[(order.index(field) + 1) % len(order)] if field in order else None
+            return
+        if raw == K.Key_Backspace:
+            text = text[:-1]
+        elif raw == K.Key_V and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            text += "".join(c for c in QApplication.clipboard().text() if c.isprintable()).strip()
+        elif not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            text += "".join(c for c in event.text() if c.isprintable())
+        text = text[:{"name": 14, "password": 24, "address": 64}[field]]
+        if field == "password":
+            self.net_pass = text
+        else:
+            self.net_cfg[field] = text
+
+    def _chat_ok(self) -> bool:
+        """Online only, and not over a menu: in a match with nothing open, or in the lobby with no button chosen."""
+        if self.net is None or self.typing is not None:
+            return False
+        return (self.screen == "play" and self.overlay is None) or (
+            self.screen == "menu" and self.page == "lobby" and self.ui.focus < 0)
+
+    def _chat_open(self) -> None:
+        self.chat_on, self.chat_text = self.chat_mode, ""
+        self.keys.clear()  # nothing held goes on acting while the line is typed
+        self.mouse_fire = self.mouse_ads = False
+
+    def _chat_key(self, event) -> None:  # noqa: ANN001 - QKeyEvent
+        """A key while the chat line is open: Enter sends, Tab changes who reads it (Esc: see handle_escape)."""
+        raw = event.key()
+        ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        if raw in (K.Key_Return, K.Key_Enter):
+            if self.net is not None and self.net.say(self.chat_on == "team", self.chat_text):
+                self.sfx.play("menu_select")
+            self.chat_on = None
+        elif raw == K.Key_Tab:
+            self.chat_on = self.chat_mode = "team" if self.chat_on == "all" else "all"
+        elif raw == K.Key_Backspace:
+            self.chat_text = self.chat_text[:-1]
+        elif raw == K.Key_V and ctrl:
+            self.chat_text += "".join(c for c in QApplication.clipboard().text() if c.isprintable())
+        elif not ctrl:
+            self.chat_text += "".join(c for c in event.text() if c.isprintable())
+        self.chat_text = self.chat_text[:netplay.CHAT_MAX]
 
     def _close_renderer(self) -> None:
         if self.renderer is not None:
@@ -279,10 +466,74 @@ class BreachPointGame(ArcadeGame):
         elif kind == "set":
             self.choice[action[1]] = action[2]
             sfx.play("menu_move")
+            if self.net is not None and self.net.role == "join":
+                self.net.pick(self.net_side, self.choice["agent"])
+        elif kind == "net_page":
+            self._net_close()
+            self.page, self.net_error = action[1], ""
+            self.ui.focus = -1
+            self.net_cfg["name"] = self.net_cfg["name"] or "Player"
+            if action[1] == "join":
+                self.finder = arcade_net.Finder(netplay.GAME_ID)
+            sfx.play("menu_select")
+        elif kind == "net_field":
+            self.typing = action[1]
+        elif kind == "net_toggle":
+            self.net_cfg[action[1]] = action[2]
+            if self.net is not None and self.net.role == "host":
+                self.net.bots = self.net_cfg["bots"]
+            sfx.play("menu_move")
+            self.progress_changed.emit()
+        elif kind == "net_open":
+            self._net_close()
+            s = netplay.HostSession(self.net_cfg["name"], self.net_pass, self.net_cfg["internet"])
+            s.bots = self.net_cfg["bots"]
+            if s.error:
+                self.net_error = s.error + ": another game is hosting on this computer"
+                s.close()
+                sfx.play("deny")
+            else:
+                self.net, self.page, self.net_error = s, "lobby", ""
+                self.ui.focus = -1
+                sfx.play("menu_select")
+            self.progress_changed.emit()
+        elif kind == "net_join":
+            typed = len(action) < 2
+            address = (self.net_cfg["address"] if typed else action[1]).strip()
+            if not address:
+                self.net_error = "Type an address or a join code, or pick a game from the list"
+                sfx.play("deny")
+            else:
+                self._net_close(keep_finder=True)
+                self.net = netplay.ClientSession(address, self.net_cfg["name"], self.net_pass, self.net_side,
+                                                 self.choice["agent"])
+                self.net_error = ""
+                sfx.play("menu_select")
+                self.progress_changed.emit()
+        elif kind == "net_side":
+            self.net_side = action[1]
+            if self.net is not None and self.net.role == "join":
+                self.net.pick(self.net_side, self.choice["agent"])
+            sfx.play("menu_move")
+        elif kind == "chat":
+            if self.net is not None:
+                self._chat_open()
+        elif kind == "net_go":
+            if self.net is not None and self.net.role == "join":
+                self.net.go()
+            sfx.play("menu_select")
+        elif kind == "net_leave":
+            self._net_close()
+            self.page = "main"
+            self.ui.focus = -1
+            sfx.play("menu_back")
         elif kind == "agent_page":
             self.agent_page = action[1]
             sfx.play("menu_move")
         elif kind == "start":
+            if self.net is not None and self.net.role != "host":
+                return
+            self.loading = None
             self.screen, self.screen_t, self.loading_ready = "loading", 0.0, False
             sfx.play("menu_select")
         elif kind == "exit":
@@ -316,13 +567,27 @@ class BreachPointGame(ArcadeGame):
             self.leave_match()
         elif kind == "buy" and self.match is not None:
             m = self.match
-            if button == Qt.MouseButton.RightButton:
+            sell = button == Qt.MouseButton.RightButton
+            if self.net is not None and self.net.role == "join":  # asked of the host, who decides
+                ok = any(it == action[1] for it, _pr in m.player.bought) if sell else not m.can_buy(m.player, action[1])
+                if ok:
+                    self.net.event("sell" if sell else "buy", action[1])
+            elif sell:
                 ok = m.sell(m.player, action[1])
             else:
                 ok = m.buy(m.player, action[1])
             sfx.play("buy" if ok else "deny")
 
     def handle_escape(self) -> bool:
+        if self.chat_on is not None:
+            self.chat_on = None
+            return True
+        if self.typing is not None:
+            self.typing = None
+            return True
+        if self.screen == "menu" and self.page in ("host", "join", "lobby", "net_error"):
+            self.do(("net_leave",))
+            return True
         if self.screen == "play":
             if self.match is not None and self.match.phase == "over":
                 return True
@@ -348,7 +613,7 @@ class BreachPointGame(ArcadeGame):
         return self.screen == "menu" or self.overlay in ("pause", "options", "buy")
 
     def playing(self) -> bool:
-        return self.screen == "play" and self.match is not None and self.overlay is None
+        return self.screen == "play" and self.match is not None and self.overlay is None and not self.paused
 
     def key_pressed(self, key: int, event) -> None:  # noqa: ANN001
         if self.screen == "loading":
@@ -358,12 +623,25 @@ class BreachPointGame(ArcadeGame):
         m = self.match
         if self.screen == "play" and m is not None and m.phase == "over":
             if key in (K.Key_Return, K.Key_Enter, K.Key_Space) and self.screen_t > 1.5:
-                self.leave_match()
+                if self.net is None:
+                    self.leave_match()
+                elif self.net.role == "host":
+                    self.net.finish()
+                    self._to_lobby()
+            return
+        if self.typing is not None and self.screen == "menu":
+            self._type(event)
+            return
+        if self.chat_on is not None:
+            self._chat_key(event)
+            return
+        if key in (K.Key_Return, K.Key_Enter) and self._chat_ok():
+            self._chat_open()
             return
         if self._menu_active():
             if self.overlay == "buy" and key in (K.Key_B, K.Key_Return, K.Key_Enter):
                 if key != K.Key_B and m is not None:
-                    m.set_ready()
+                    self._ready()
                 self.overlay = None
                 return
             if key in (K.Key_Down, K.Key_Right, K.Key_S, K.Key_D):
@@ -387,7 +665,7 @@ class BreachPointGame(ArcadeGame):
             else:
                 self.sfx.play("deny")
         elif key in (K.Key_Return, K.Key_Enter):
-            m.set_ready()
+            self._ready()
         elif key == K.Key_R:
             self.once["reload"] = True
         elif key in (K.Key_1, K.Key_2, K.Key_3):
@@ -396,10 +674,13 @@ class BreachPointGame(ArcadeGame):
             self.once["ability"] = {K.Key_C: "C", K.Key_Q: "Q", K.Key_E: "E", K.Key_X: "X"}[key]
         elif key in (K.Key_Z, K.Key_V):
             site = "A" if key == K.Key_Z else "B"
-            ai = m.team_ai.get(0)
-            if ai is not None and m.player.alive:
-                ai.set_call(site)
-                m.say("", f"YOU CALLED SITE {site}", "ally", 1.6)
+            p = m.player
+            if p.alive and self.net is not None and self.net.role == "join":
+                self.net.event("call", site)
+                self.sfx.play("menu_select")
+            elif p.alive and p.squad in m.team_ai:
+                m.team_ai[p.squad].set_call(site)
+                m.note("call", p.idx, p.name, site, p.squad)
                 self.sfx.play("menu_select")
         elif key == K.Key_Control and self.settings["crouch_toggle"]:
             self.crouch_on = not self.crouch_on
@@ -418,6 +699,8 @@ class BreachPointGame(ArcadeGame):
             return
         if self._menu_active():
             self.ui.moved(pos)
+            self.typing = None
+            self.chat_on = None
             self.do(self.ui.at(pos), button)
             return
         if self.screen != "play" or m is None:
@@ -493,6 +776,8 @@ class BreachPointGame(ArcadeGame):
 
     def tick(self, dt: float) -> None:
         self.screen_t += dt
+        if self.net is not None or self.finder is not None:
+            self._net_tick()
         m = self.match
         want = (self.playing() and m is not None and m.phase != "over" and self.isActiveWindow())
         if want != self.mouse_captured and (not want or self.isVisible()):
@@ -505,24 +790,43 @@ class BreachPointGame(ArcadeGame):
             return
         if self.screen != "play" or m is None:
             return
-        if self.overlay in ("pause", "options"):
+        s = self.net
+        if s is None and (self.overlay in ("pause", "options") or self.paused):
             self.take_mouse_delta()
             return
         if self.overlay == "buy" and (m.phase != "buy" or not m.player.alive):
             self.overlay = None
         cmd = None
         if m.player.alive and m.phase != "over" and not m.autopilot:
-            if self.overlay is None:
+            if self.overlay is None and not self.paused and self.chat_on is None:
                 cmd = self._command(dt)
-            else:
+            else:  # online the world goes on behind a menu: the player's actor just stands
                 self.take_mouse_delta()
-        was_over = m.phase == "over"
-        m.update(dt, cmd)
-        if m.phase == "over" and not was_over:
+        if s is not None and s.role == "join":
+            if cmd is not None:  # one-shot wishes go as events, which cannot be lost between two commands
+                if cmd.reload:
+                    s.event("rl")
+                if cmd.slot:
+                    s.event("slot", cmd.slot)
+                if cmd.ability:
+                    s.event("ab", cmd.ability)
+            s.command(cmd or Cmd(), dt, self.viewer().idx)
+            m.advance(dt)
+        else:
+            cmds = s.before(m) if s is not None else None
+            m.update(dt, cmd, cmds)
+            if s is not None:
+                s.after(m, dt)
+        if m.phase == "over" and not self.recorded:  # (joined: the host's word, which came before this tick)
             self.screen_t = 0.0
             self.overlay = None
-            self._record()
+            if getattr(m, "me", 0) >= 0:  # (not for somebody who only watched the end of it)
+                self._record()
+            self.recorded = True
         self._after_update(dt)
+        if s is not None and s.role == "host" and m.phase == "over" and self.screen_t > 25.0:
+            s.finish()
+            self._to_lobby()
 
     def _after_update(self, dt: float) -> None:
         m = self.match
@@ -530,13 +834,25 @@ class BreachPointGame(ArcadeGame):
         sfx = self.sfx
         played = 0
         for name, x, y, loud in m.sounds:
-            d = math.hypot(x - v.x, y - v.y)
-            vol = loud / (1.0 + (d / 9.0) ** 2)
+            # (joined: the host already worked out how loud it is here, and did not say where it was)
+            vol = loud if x is None else loud / (1.0 + (math.hypot(x - v.x, y - v.y) / 9.0) ** 2)
             if vol > 0.05 and played < 10:
                 sfx.play(name, min(vol, 1.0))
                 played += 1
         m.sounds.clear()
+        for note in m.notes:
+            snd = note_sound(note, m.player.squad)
+            if snd:
+                sfx.play(snd)
+        m.notes.clear()
+        me = m.player.idx
+        if m.phase == "buy":  # what the round's summary counts from
+            st = m.player.stats
+            self.round_base = [st["damage"], st["shots"], st["hits"], st["heads"]]
+            self.round_kills = 0
         for fx in m.fx:
+            if fx[-1] != me:
+                continue
             if fx[0] == "hit":
                 self.hit_t, self.hit_head, self.hit_kill = 0.22, fx[1], fx[2]
                 sfx.play("headshot" if fx[1] else "hit")
@@ -547,6 +863,7 @@ class BreachPointGame(ArcadeGame):
                 if fx[3] in MULTI:
                     note += "  ·  " + MULTI[fx[3]]
                 self.kill_note = [note, 2.4]
+                self.round_kills += 1
                 sfx.play("kill")
         m.fx.clear()
         self.hit_t = max(self.hit_t - dt, 0.0)
@@ -565,13 +882,16 @@ class BreachPointGame(ArcadeGame):
         for mk in self.noise_marks:
             mk[2] += dt
         self.noise_marks = [mk for mk in self.noise_marks if mk[2] < 1.2]
-        if v.alive:
-            for x, y, r, squad, kind, _who in m.noises:
-                if squad == v.squad or kind not in ("step", "shot", "plant", "defuse"):
-                    continue
-                if (x - v.x) ** 2 + (y - v.y) ** 2 < r * r and not any(
-                        abs(mk[0] - x) < 2.5 and abs(mk[1] - y) < 2.5 and mk[2] < 0.5 for mk in self.noise_marks):
-                    self.noise_marks.append([x, y, 0.0])
+        marks = getattr(m, "marks", None)  # joined: the host sent the ones this player hears
+        if marks is None:
+            marks = [(x, y) for x, y, r, squad, kind, _who in m.noises
+                     if squad != v.squad and kind in ("step", "shot", "plant", "defuse")
+                     and (x - v.x) ** 2 + (y - v.y) ** 2 < r * r] if v.alive else ()
+        for x, y in marks:
+            if not any(abs(mk[0] - x) < 2.5 and abs(mk[1] - y) < 2.5 and mk[2] < 0.5 for mk in self.noise_marks):
+                self.noise_marks.append([x, y, 0.0])
+        if marks:
+            marks.clear()
         # the eye: smoothed over steps and crouching
         if self._eye_of is not v:
             self._eye_of, self.eye_z = v, v.eye
@@ -588,6 +908,7 @@ class BreachPointGame(ArcadeGame):
         t0 = time.perf_counter()
         p = QPainter(self)
         w, h = self.width(), self.height()
+        hud.set_dpr(self.devicePixelRatioF() if self.isVisible() else 1.0)
         try:
             self.ui.begin()
             if self.screen == "play" and self.match is not None and self.renderer is not None:
@@ -604,6 +925,14 @@ class BreachPointGame(ArcadeGame):
                     menus.paint_options(p, w, h, self, ("page", "main"))
                 elif self.page == "stats":
                     menus.paint_stats(p, w, h, self)
+                elif self.page == "host":
+                    menus.paint_host(p, w, h, self)
+                elif self.page == "join":
+                    menus.paint_join(p, w, h, self)
+                elif self.page == "lobby" and self.net is not None:
+                    menus.paint_lobby(p, w, h, self)
+                elif self.page == "net_error":
+                    menus.paint_net_error(p, w, h, self)
                 else:
                     menus.paint_main(p, w, h, self)
             if self.paused and self.screen == "play":
@@ -635,8 +964,9 @@ class BreachPointGame(ArcadeGame):
         fr = build_frame(m, v, r, self.time, self.eye_z, self.sway, first)
         if v.near_t > 0:
             fr.vignette = 2.6
+        r.quality = self.settings["quality"]
         img = r.render(fr, self.time, dpr)
-        p.drawImage(QRectF(0, 0, w, h), img)
+        p.drawImage(QPointF(0, 0), img)  # one of its pixels to one of the screen's: never stretched, never smoothed
         hud.draw_hud(p, w, h, self)
         s = h / 780.0
         if m.phase == "over":

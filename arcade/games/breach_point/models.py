@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
+
+from . import meshes
 from .config import WEAPONS
 
 DARK = (0.13, 0.14, 0.17)
@@ -315,3 +318,209 @@ def add_block(rows: list, x0: float, y0: float, x1: float, y1: float, z0: float,
               flag: float = 0.0) -> None:
     _box(rows, ((x0 + x1) / 2, (z0 + z1) / 2, (y0 + y1) / 2), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0),
          (x1 - x0) / 2, (z1 - z0) / 2, (y1 - y0) / 2, col, flag)
+
+
+# --- the same things as meshes: one matrix a rigid part (16 numbers, row by row), see gfx.Frame.meshes -----------------
+
+ZERO = (0.0,) * 16  # a part that is not there
+ONE = (1.0, 1.0, 1.0)
+AMBER, BLUE_LAMP = (1.0, 0.72, 0.15), (0.3, 0.7, 1.0)
+
+
+def _mat(X: tuple, Y: tuple, Z: tuple, T: tuple, s: float = 1.0) -> tuple:
+    """The part's own x, y, z axes go to X, Y, Z (times s) and its origin to T."""
+    return (X[0] * s, Y[0] * s, Z[0] * s, T[0], X[1] * s, Y[1] * s, Z[1] * s, T[1], X[2] * s, Y[2] * s, Z[2] * s, T[2],
+            0.0, 0.0, 0.0, 1.0)
+
+
+def _limb(p0: tuple, p1: tuple, ref: tuple, length: float) -> tuple:
+    """A limb modelled hanging ``length`` down from its joint, laid from p0 to p1 with its x toward ``ref``."""
+    dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    ln = math.sqrt(dx * dx + dy * dy + dz * dz) or 1e-6
+    dx, dy, dz = dx / ln, dy / ln, dz / ln
+    k = ref[0] * dx + ref[1] * dy + ref[2] * dz
+    x0, x1, x2 = ref[0] - dx * k, ref[1] - dy * k, ref[2] - dz * k
+    n = math.sqrt(x0 * x0 + x1 * x1 + x2 * x2)
+    if n < 1e-4:
+        x0, x1, x2, n = 1.0, 0.0, 0.0, 1.0
+    x0, x1, x2 = x0 / n, x1 / n, x2 / n
+    ux, uy, uz = -dx, -dy, -dz
+    Z = (uy * x2 - uz * x1, uz * x0 - ux * x2, ux * x1 - uy * x0)  # the same hand as (right, up, forward)
+    k = ln / length
+    return _mat((x0, x1, x2), (ux * k, uy * k, uz * k), Z, p0)
+
+
+def _pack(mats: list) -> np.ndarray:
+    return np.asarray(mats, np.float32).reshape(-1)
+
+
+def gun_mats(o: tuple, R: tuple, U: tuple, F: tuple, s: float = 1.0, bolt: float = 0.0, mag: float = 0.0) -> np.ndarray:
+    """A gun's three parts (body, magazine, bolt) with its grip at ``o``; the bolt back and the magazine down by so
+    much."""
+    return _pack([_mat(R, U, F, o, s), _mat(R, U, F, _at(o, U, -mag), s), _mat(R, U, F, _at(o, F, -bolt), s)])
+
+
+def charge_mats(x: float, y: float, z: float) -> np.ndarray:
+    m = _mat((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (x, z, y))
+    return _pack([m, m])
+
+
+def charge_tint(t: float, armed: bool, defusing: bool) -> tuple:
+    if defusing:
+        return BLUE_LAMP
+    return AMBER if int(t * (6 if armed else 1.5)) % 2 == 0 else (0.3, 0.2, 0.05)
+
+
+def character_mats(a, t: float) -> tuple:  # noqa: ANN001 - sim.Actor
+    """The fifteen matrices of one agent (the same pose as ``add_character``), where its gun goes (grip, right, up,
+    forward; None when it holds none) and the frame of its back (chest, right, up, forward)."""
+    yaw = a.yaw
+    ca, sa = math.cos(yaw), math.sin(yaw)
+    f = (ca, 0.0, sa)
+    r = (-sa, 0.0, ca)
+    up = (0.0, 1.0, 0.0)
+    base = (a.x, a.z, a.y)
+    k = a.crouch
+    dead = not a.alive
+    if dead:
+        th = min(a.dead_t / 0.35, 1.0) * 1.5
+        ct, st = math.cos(th), math.sin(th)
+        up, f = (-f[0] * st, ct, -f[2] * st), (f[0] * ct, st, f[2] * ct)
+        base = (base[0], base[1] + 0.14 * min(a.dead_t / 0.35, 1.0), base[2])
+        k = 0.0
+    sp = 0.0 if dead else min(a.speed() / 5.0, 1.0)
+    sw = math.sin(a.phase) * 0.62 * sp
+    bend = 0.95 * k
+    hh = 0.46 * (math.cos(bend) + math.cos(-bend)) * (1.0 - 0.02 * sp)
+    hip = _at(base, up, hh)
+    mats: list = [ZERO] * 15
+    for i, (side, s) in enumerate(((1.0, sw), (-1.0, -sw))):
+        A = s + bend
+        B = A - 2.0 * bend - max(-s, 0.0) * 0.9
+        pv = _at(hip, r, 0.1 * side)
+        d1 = (-up[0] * math.cos(A) + f[0] * math.sin(A), -up[1] * math.cos(A) + f[1] * math.sin(A),
+              -up[2] * math.cos(A) + f[2] * math.sin(A))
+        knee = _at(pv, d1, 0.46)
+        d2 = (-up[0] * math.cos(B) + f[0] * math.sin(B), -up[1] * math.cos(B) + f[1] * math.sin(B),
+              -up[2] * math.cos(B) + f[2] * math.sin(B))
+        foot = _at(knee, d2, 0.44)
+        mats[3 + i * 3] = _limb(pv, knee, r, 0.46)
+        mats[4 + i * 3] = _limb(knee, foot, r, 0.44)
+        mats[5 + i * 3] = _mat(r, up, f, foot)
+    lean = 0.06 + 0.3 * k
+    cl, sl = math.cos(lean), math.sin(lean)
+    ut = (up[0] * cl + f[0] * sl, up[1] * cl + f[1] * sl, up[2] * cl + f[2] * sl)
+    ft = (f[0] * cl - up[0] * sl, f[1] * cl - up[1] * sl, f[2] * cl - up[2] * sl)
+    chest = _at(hip, ut, 0.36)
+    mats[0] = _mat(r, ut, ft, hip)
+    mats[1] = _mat(r, ut, ft, chest)
+    pitch = 0.0 if dead else max(min(a.pitch + a.rec_p * 0.0175, 1.2), -1.2)
+    cp, spt = math.cos(pitch * 0.7), math.sin(pitch * 0.7)
+    fh = (ft[0] * cp + ut[0] * spt, ft[1] * cp + ut[1] * spt, ft[2] * cp + ut[2] * spt)
+    uh = (ut[0] * cp - ft[0] * spt, ut[1] * cp - ft[1] * spt, ut[2] * cp - ft[2] * spt)
+    mats[2] = _mat(r, uh, fh, _at(_at(chest, ut, 0.25), uh, 0.13))
+    ms = meshes.load(a.agent.id)
+    wide = float(ms.meta.get("wide", 0.205)) if ms is not None else 0.205
+    sr = _at(chest, ut, 0.17, r, wide + 0.02)
+    sl_ = _at(chest, ut, 0.17, r, -wide - 0.02)
+    back = (chest, r, ut, ft)
+    if dead:
+        for j, (sh, sgn) in enumerate(((sr, 1.0), (sl_, -1.0))):
+            end = _at(sh, r, 0.3 * sgn, ut, -0.35)
+            mid = ((sh[0] + end[0]) / 2, (sh[1] + end[1]) / 2, (sh[2] + end[2]) / 2)
+            mats[9 + j * 3] = _limb(sh, mid, ft, 0.235)
+            mats[10 + j * 3] = _limb(mid, end, ft, 0.25)
+            mats[11 + j * 3] = _mat(r, ut, ft, end)
+        return _pack(mats), None, back
+    cpp, spp = math.cos(pitch), math.sin(pitch)
+    ad = (f[0] * cpp + up[0] * spp, f[1] * cpp + up[1] * spp, f[2] * cpp + up[2] * spp)
+    au = (up[0] * cpp - f[0] * spp, up[1] * cpp - f[1] * spp, up[2] * cpp - f[2] * spp)
+    busy = a.plant_t > 0 or a.defusing
+    low = a.reload_t > 0 or busy or a.equip_t > 0.1
+    grip = _at(chest, ad, 0.3, au, 0.02 - (0.16 if low else 0.0), r, 0.12)
+    small = WEAPONS[a.wid].cls in ("sidearm", "melee")
+    fore = _at(grip, ad, 0.07 if small else 0.3, au, -0.05 if small else -0.005, r, -0.04 if small else 0.0)
+    wrist = _at(grip, au, -0.05)
+    er = _at(sr, ad, 0.12, up, -0.2, r, 0.03)
+    el = _at(sl_, ad, 0.2, up, -0.2, r, -0.02)
+    mats[9] = _limb(sr, er, r, 0.235)
+    mats[10] = _limb(er, wrist, r, 0.25)
+    mats[11] = _mat(r, au, ad, wrist)
+    mats[12] = _limb(sl_, el, r, 0.235)
+    mats[13] = _limb(el, fore, r, 0.25)
+    mats[14] = _mat(r, au, ad, fore)
+    return _pack(mats), (None if busy else (grip, r, au, ad)), back
+
+
+def back_charge_mats(back: tuple) -> np.ndarray:
+    """The charge carried flat against the back."""
+    chest, r, ut, ft = back
+    m = _mat(r, (-ft[0], -ft[1], -ft[2]), ut, _at(chest, ft, -0.15, ut, -0.02), 0.62)
+    return _pack([m, m])
+
+
+def view_meshes(cam: tuple, R: tuple, U: tuple, F: tuple, a, t: float, sway: tuple, indoor: float) -> tuple:  # noqa: ANN001
+    """The watched agent's own hands and gun in front of the eye, as meshes (the same motion as ``add_viewmodel``).
+    Gives the items for gfx.Frame.view_meshes and the muzzle's place (for the flash), or None for that."""
+    w = a.weapon
+    wid = a.wid
+    tint = tuple(c / 255 for c in a.agent.color)
+    sh_r = _at(cam, R, 0.36, U, -0.42, F, 0.1)
+    sh_l = _at(cam, R, -0.34, U, -0.42, F, 0.12)
+    if a.plant_t > 0 or a.defusing:  # both hands on the charge
+        bob = math.sin(t * 9.0) * 0.012
+        base = _at(cam, F, 0.52, U, -0.3 + bob)
+        m = _mat(R, U, F, base, 0.6)
+        lamp = BLUE_LAMP if a.defusing else (AMBER if int(t * 6) % 2 else (0.3, 0.2, 0.05))
+        wr, wl = _at(base, R, 0.16, U, 0.13), _at(base, R, -0.16, U, 0.13)
+        hands = _pack([_limb(sh_r, wr, R, 0.4), _mat(R, U, F, wr, 0.9), _limb(sh_l, wl, R, 0.4), _mat(R, U, F, wl, 0.9)])
+        return [("charge", _pack([m, m]), ONE, lamp, indoor, 4), ("hands", hands, ONE, tint, indoor, 0)], None
+    ads = a.ads
+    if w.scoped and ads > 0.6:
+        return [], None
+    ms = meshes.load(wid)
+    meta = ms.meta if ms is not None else {}
+    vs = 0.74  # the gun in the hand is drawn a little smaller than life: it sits close to the eye
+    sp = min(a.speed() / 5.5, 1.0) if a.on_ground else 0.0
+    bobx = math.sin(a.phase) * 0.012 * sp
+    boby = abs(math.cos(a.phase)) * 0.012 * sp
+    kick = a.kick
+    drop = roll = mag = 0.0
+    if a.equip_t > 0:
+        drop = min(a.equip_t / max(w.equip, 0.2), 1.0) * 0.3
+    if a.reload_t > 0:
+        ph = min(1.0 - a.reload_t / max(w.reload, 0.1), 1.0)
+        drop = max(drop, math.sin(ph * math.pi) * 0.14)
+        roll = math.sin(ph * math.pi) * 0.5
+        mag = math.sin(min(ph * 1.25, 1.0) * math.pi) * 0.2  # out, and a fresh one in
+    small = w.cls in ("sidearm", "melee")
+    side = (0.17 if small else 0.2) * (1 - ads) + bobx + sway[0] * 0.02
+    aimed = float(meta.get("sight", 0.1)) * vs + 0.008  # sights up to just under the middle of the view
+    down = (0.15 if small else 0.175) * (1 - ads) + aimed * ads + boby * (1 - ads * 0.7) + drop - sway[1] * 0.02
+    fwd = (0.5 if small else 0.52) - kick * 0.05 * (1.6 if w.cls in ("sniper", "shotgun") else 1.0) + ads * 0.04
+    o = _at(cam, R, side, U, -down, F, fwd)
+    pk = kick * 0.06 + roll * 0.35
+    cpk, spk = math.cos(pk), math.sin(pk)
+    cr, sr = math.cos(roll), math.sin(roll)
+    F2 = (F[0] * cpk + U[0] * spk, F[1] * cpk + U[1] * spk, F[2] * cpk + U[2] * spk)
+    U2 = (U[0] * cpk - F[0] * spk, U[1] * cpk - F[1] * spk, U[2] * cpk - F[2] * spk)
+    R2 = (R[0] * cr + U2[0] * sr, R[1] * cr + U2[1] * sr, R[2] * cr + U2[2] * sr)
+    U3 = (U2[0] * cr - R[0] * sr, U2[1] * cr - R[1] * sr, U2[2] * cr - R[2] * sr)
+    if w.cls == "melee":
+        o = _at(o, F, kick * 0.18, R, -kick * 0.12)
+    bolt = min(kick, 1.0) * (0.04 if small else 0.03) * vs if w.cls != "melee" else 0.0
+    items = [(wid, gun_mats(o, R2, U3, F2, vs, bolt, mag * vs), ONE, GUN_ACCENT.get(wid, STEEL), indoor, 0)]
+    wr = _at(o, U3, -0.05 * vs)
+    if w.cls == "melee":
+        wl, left = wr, (ZERO, ZERO)
+    else:
+        wl = _at(o, U3, -0.075 * vs, R2, -0.03 * vs, F2, 0.02 * vs) if small else _at(o, F2, 0.3 * vs, U3, -0.012 * vs)
+        if a.reload_t > 0:  # the off hand goes to the magazine
+            wl = _at(wl, U3, -mag * vs * 0.8, F2, -0.1 * vs * min(mag * 5.0, 1.0) if not small else 0.0)
+        left = (_limb(sh_l, wl, R, 0.4), _mat(R2, U3, F2, wl, vs))
+    items.append(("hands", _pack([_limb(sh_r, wr, R, 0.4), _mat(R2, U3, F2, wr, vs), *left]), ONE, tint, indoor, 0))
+    mz = meta.get("muzzle")
+    if mz is None:
+        tip = max((cz + hz) for (cx, cy, cz), (hx, hy, hz), _c in gun_parts(wid))
+        return items, _at(o, F2, (tip + 0.03) * vs, U3, 0.055 * vs)
+    return items, _at(o, F2, (float(mz[2]) + 0.03) * vs, U3, float(mz[1]) * vs)

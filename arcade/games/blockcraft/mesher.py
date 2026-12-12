@@ -71,6 +71,50 @@ for _x0, _x1, _z0, _z1 in ((0, 1, 6.5 / 16, 9.5 / 16), (0, 3 / 16, 0, 1), (6.5 /
                ((_x0, 1, _z1), (_dx, 0, 0), (0, 0, -_dz), (0, 0, _dx, _dz), 1.0)]
 F_FLIP, F_ANIM, F_WAVE, F_GLOW = 1, 2, 4, 8  # flag bits of a face
 
+
+def _box_faces(lo: tuple, hi: tuple, skip: tuple = ()) -> list:
+    """The six faces (a cube's order: +x, -x, top, bottom, +z, -z) of a box inside a block, but for ``skip``."""
+    (x0, y0, z0), (x1, y1, z1) = lo, hi
+    dx, dy, dz = x1 - x0, y1 - y0, z1 - z0
+    faces = [((x1, y0, z1), (0, 0, -dz), (0, dy, 0), (0, 0, dz, dy), 0.6),
+             ((x0, y0, z0), (0, 0, dz), (0, dy, 0), (0, 0, dz, dy), 0.6),
+             ((x0, y1, z1), (dx, 0, 0), (0, 0, -dz), (0, 0, dx, dz), 1.0),
+             ((x0, y0, z0), (dx, 0, 0), (0, 0, dz), (0, 0, dx, dz), 0.5),
+             ((x0, y0, z1), (dx, 0, 0), (0, dy, 0), (0, 0, dx, dy), 0.8),
+             ((x1, y0, z0), (-dx, 0, 0), (0, dy, 0), (0, 0, dx, dy), 0.8)]
+    return [f for k, f in enumerate(faces) if k not in skip]
+
+
+# a pressure plate (a 14 x 1 x 14 pixel slab): +x, -x, top, +z, -z
+PLATE_SHAPE0 = len(SHAPES)
+SHAPES += _box_faces((1 / 16, 0, 1 / 16), (15 / 16, 1 / 16, 15 / 16), skip=(3,))
+# a repeater (a slab two pixels high) for each way its signal runs (+x, -x, +z, -z): its top, turned so that the
+# top of its picture is at the end the signal leaves by, then its four sides
+REPEATER_SHAPE0 = len(SHAPES)
+for _vx, _vz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+    _ux, _uz = -_vz, _vx
+    SHAPES += [((0.5 - _ux / 2 - _vx / 2, 2 / 16, 0.5 - _uz / 2 - _vz / 2), (_ux, 0, _uz), (_vx, 0, _vz), (0, 0, 1, 1), 1.0)]
+    SHAPES += _box_faces((0, 0, 0), (1, 2 / 16, 1), skip=(2, 3))
+# the arm of a piston for each way it faces (blocks.FACING): a plate at its far end (six faces), the shaft to it (four)
+HEAD_SHAPE0 = len(SHAPES)
+HEAD_SLOTS = []  # which of the block's six pictures each of those faces takes: the plate's two flat sides its "top"
+for _d in B.FACING:
+    _ax = next(k for k in range(3) if _d[k])
+    _lo, _hi = [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]
+    _lo[_ax], _hi[_ax] = (12 / 16, 1.0) if _d[_ax] > 0 else (0.0, 4 / 16)
+    SHAPES += _box_faces(tuple(_lo), tuple(_hi))
+    _ends = {0: (0, 1), 1: (2, 3), 2: (4, 5)}[_ax]  # the faces across the axis
+    HEAD_SLOTS += [2 if k in _ends else 4 for k in range(6)]
+    _lo, _hi = [6 / 16] * 3, [10 / 16] * 3
+    _lo[_ax], _hi[_ax] = (0.0, 12 / 16) if _d[_ax] > 0 else (4 / 16, 1.0)
+    SHAPES += _box_faces(tuple(_lo), tuple(_hi), skip=_ends)
+    HEAD_SLOTS += [4] * 4
+# the pane of a portal, seen from both sides: along x, along z
+PORTAL_SHAPE0 = len(SHAPES)
+SHAPES += [((0, 0, 0.5), (1, 0, 0), (0, 1, 0), (0, 0, 1, 1), 1.0), ((1, 0, 0.5), (-1, 0, 0), (0, 1, 0), (0, 0, 1, 1), 1.0),
+           ((0.5, 0, 1), (0, 0, -1), (0, 1, 0), (0, 0, 1, 1), 1.0), ((0.5, 0, 0), (0, 0, 1), (0, 1, 0), (0, 0, 1, 1), 1.0)]
+assert len(SHAPES) < 256
+
 DIRS = ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0))  # (dx, dz, dy) the faces 0..5 look
 _KU, _KV, _KD = np.array([1, 7, 1, 7]), np.array([3, 3, 5, 5]), np.array([0, 6, 2, 8])  # patch cells beside a corner
 # the shape of a water face by the water's depth in eighths (8: under more water, a whole block) and the face 0..5
@@ -81,7 +125,7 @@ for _lv in range(1, 7):
     _s = 20 + (_lv - 1) * 5
     _WSHAPE[_lv] = (_s + 1, _s + 2, _s, 3, _s + 3, _s + 4)
 _DEPTH = np.minimum(B.LEVEL, 7).astype(np.int8)  # eighths of a block the water stands (with air above it)
-_DEPTH[[B.SEAGRASS, B.KELP]] = 7
+_DEPTH[B.WATER_PLANTS] = 7
 
 OPAQUE = B.OPAQUE.copy()
 OPAQUE[B.BORDER] = True
@@ -90,11 +134,11 @@ LIGHT_OPAQUE[B.LAVA] = True
 LIGHT_OPAQUE[B.BORDER] = True
 CUBE = (B.KIND == B.K_OPAQUE) | (B.KIND == B.K_CUTOUT) | (B.KIND == B.K_WATER)
 CUBE[B.BORDER] = False
-SELF_CULL = np.zeros(256, bool)  # no faces between two of the same block
+SELF_CULL = np.zeros(B.NB, bool)  # no faces between two of the same block
 SELF_CULL[[B.GLASS, B.ICE, B.PACKED_ICE, *B.DENSE_LEAVES]] = True
 _OCC16 = (OPAQUE.astype(np.uint16) << 8)
 _OCC16[B.BORDER] = 0
-_FLAGS = np.zeros(256, np.uint8)
+_FLAGS = np.zeros(B.NB, np.uint8)
 _FLAGS[B.FLUID] = F_ANIM
 _FLAGS[B.LAVA] = F_ANIM
 _FLAGS[list(B.GLOWING)] = F_GLOW
@@ -103,11 +147,11 @@ _COST = (B.LIGHT_ATT.astype(np.int16) + 1)
 _PLANT_SHAPES = np.array([6, 7, 8, 9], np.uint8)
 _TORCH_SHAPES = np.array([10, 11, 12, 13, 14], np.uint8)
 _FLAT_SHAPES = np.array([50, 51], np.uint8)
-_PLANT_FLAGS = np.full(256, F_WAVE, np.uint8)  # plants sway, but for the stiff ones; some glow
+_PLANT_FLAGS = np.full(B.NB, F_WAVE, np.uint8)  # plants sway, but for the stiff ones; some glow
 _PLANT_FLAGS[list(B.STIFF)] = 0
 _PLANT_FLAGS[list(B.GLOW_PLANTS)] |= F_GLOW
 _PLANT_FLAGS[B.TORCH] = F_GLOW
-_PLANT_GROUP = np.zeros(256, np.uint8)  # 0 crossed planes, 1 a torch, 2 flat on water, 3 dust, 4 a button, 5..8 doors
+_PLANT_GROUP = np.zeros(B.NB, np.uint8)  # 0 crossed planes, 1 a torch, 2 flat on water, 3 dust, 4 a button, 5..8 doors
 _PLANT_GROUP[B.TORCH] = 1
 _PLANT_GROUP[list(B.FLAT)] = 2
 _PLANT_GROUP[list(B.DUST_LEVELS)] = 3
@@ -117,6 +161,42 @@ for _i, _b in enumerate(B.DOORS):  # (axis * 4 + open * 2 + top) -> the leaf's p
 _GROUP_SHAPES = (_PLANT_SHAPES, _TORCH_SHAPES, _FLAT_SHAPES, np.array([52], np.uint8),
                  np.arange(53, 58, dtype=np.uint8),
                  *(np.arange(DOOR_SHAPE0 + 5 * _k, DOOR_SHAPE0 + 5 * _k + 5, dtype=np.uint8) for _k in range(4)))
+# 9 a pressure plate, 10..13 repeaters, 14..19 the arms of pistons, 20 and 21 portals (and a signal torch is a torch)
+_PLANT_GROUP[[B.SIGNAL_TORCH, B.SIGNAL_TORCH_OFF]] = 1
+_PLANT_GROUP[list(B.PLATES)] = 9
+for _i, _b in enumerate(B.REPEATERS):
+    _PLANT_GROUP[_b] = 10 + (_i & 3)
+for _i, _b in enumerate(B.PISTON_HEADS):
+    _PLANT_GROUP[_b] = 14 + _i
+for _i, _b in enumerate(B.PORTALS):
+    _PLANT_GROUP[_b] = 20 + (_i & 1)
+    _PLANT_FLAGS[_b] = F_ANIM | F_GLOW
+_GROUP_SHAPES += (np.arange(PLATE_SHAPE0, PLATE_SHAPE0 + 5, dtype=np.uint8),
+                  *(np.arange(REPEATER_SHAPE0 + 5 * _k, REPEATER_SHAPE0 + 5 * _k + 5, dtype=np.uint8) for _k in range(4)),
+                  *(np.arange(HEAD_SHAPE0 + 10 * _k, HEAD_SHAPE0 + 10 * _k + 10, dtype=np.uint8) for _k in range(6)),
+                  np.arange(PORTAL_SHAPE0, PORTAL_SHAPE0 + 2, dtype=np.uint8),
+                  np.arange(PORTAL_SHAPE0 + 2, PORTAL_SHAPE0 + 4, dtype=np.uint8))
+# which of a block's six pictures each face of a group takes (the south one, but for the arms of pistons)
+_GROUP_SLOTS = [np.full(len(_s), 4, np.intp) for _s in _GROUP_SHAPES]
+for _k in range(6):
+    _GROUP_SLOTS[14 + _k] = np.array(HEAD_SLOTS[10 * _k:10 * _k + 10], np.intp)
+# the thin things of the second page (blocks2.py): each kind brings its own list of faces
+_seen = {}
+_named = {}
+for _name, _faces in B.SHAPES2.items():
+    _ids = []
+    for _f in _faces:
+        if _f not in _seen:
+            _seen[_f] = len(SHAPES)
+            SHAPES.append(_f)
+        _ids.append(_seen[_f])
+    _named[_name] = len(_GROUP_SHAPES)
+    _GROUP_SHAPES += (np.array(_ids, np.uint8),)
+    _GROUP_SLOTS.append(np.array(B.SLOTS2.get(_name, [4] * len(_ids)), np.intp))
+for _b, _name in B.THIN2.items():
+    _PLANT_GROUP[_b] = _named[_name]
+_PLANT_FLAGS[list(B.ANIMATED2)] = F_ANIM | F_GLOW
+assert len(SHAPES) < 256 and len(_GROUP_SHAPES) < 256
 
 
 # --- light -----------------------------------------------------------------------------------------------------------
@@ -224,7 +304,7 @@ def build_mesh(blk: np.ndarray, sky: np.ndarray, bl: np.ndarray, x0: int, z0: in
     block further on every side): (everything solid, the water)."""
     Y = blk.shape[2]
     SY = Y + 2
-    P = np.zeros((18, 18, SY), np.uint8)
+    P = np.zeros((18, 18, SY), np.uint16)
     P[:, :, 1:Y + 1] = blk[x0 - 1:x0 + 17, z0 - 1:z0 + 17]
     P[:, :, 0] = B.BEDROCK
     packed = np.zeros((18, 18, SY), np.uint16)
@@ -291,7 +371,8 @@ def build_mesh(blk: np.ndarray, sky: np.ndarray, bl: np.ndarray, x0: int, z0: in
         if water.any():
             shape[water] = _WSHAPE[dC[xs[water], zs[water], ys[water]], face[water]]
         out[:, 0], out[:, 1], out[:, 2], out[:, 3] = xs, ys, zs, shape
-        out[:, 4] = B.FACE_TEX[b, face]
+        tex = B.FACE_TEX[b, face]
+        out[:, 4], out[:, 7] = tex & 255, tex >> 8  # (the picture's number: 16 bits)
         out[:, 5] = _FLAGS[b] | flip
         out[:, 6] = ao[:, 0] | (ao[:, 1] << 2) | (ao[:, 2] << 4) | (ao[:, 3] << 6)
         out[:, 8:12] = cs
@@ -319,7 +400,8 @@ def build_mesh(blk: np.ndarray, sky: np.ndarray, bl: np.ndarray, x0: int, z0: in
             rec = np.zeros((k, m, FACE_BYTES), np.uint8)
             rec[:, :, 0], rec[:, :, 1], rec[:, :, 2] = px[sel][:, None], py[sel][:, None], pz[sel][:, None]
             rec[:, :, 3] = shapes[None, :]
-            rec[:, :, 4] = B.FACE_TEX[pb[sel], 4][:, None]
+            tex = B.FACE_TEX[pb[sel]][:, _GROUP_SLOTS[g]]
+            rec[:, :, 4], rec[:, :, 7] = tex & 255, tex >> 8
             rec[:, :, 5] = _PLANT_FLAGS[pb[sel]][:, None]
             rec[:, :, 6] = 255
             rec[:, :, 8:12] = ls[sel][:, None, None]

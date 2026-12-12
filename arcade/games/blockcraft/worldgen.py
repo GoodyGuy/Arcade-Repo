@@ -12,6 +12,8 @@ seas. Under the ground the caves have kinds of their own: dripstone, moss, sulfu
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 
 from app.arcade.games.blockcraft import blocks as B
@@ -265,7 +267,7 @@ def _stilt_tree(height: int, log: int, leaves: int, rng: np.random.Generator) ->
 
 def _template(cells: dict, log: int) -> tuple:
     offs = np.array(list(cells), np.int64)
-    blocks = np.array(list(cells.values()), np.uint8)
+    blocks = np.array(list(cells.values()), np.uint16)
     return offs, blocks, blocks == log
 
 
@@ -284,10 +286,10 @@ def _tree_templates() -> dict:
 
 TREES = _tree_templates()
 TREE_KINDS = ("oak", "birch", "spruce", "acacia", "kapok", "blackwood", "mangrove")
-_SOFT = np.zeros(256, bool)  # what a tree's leaves may grow into
+_SOFT = np.zeros(B.NB, bool)  # what a tree's leaves may grow into
 _SOFT[[B.AIR, B.TALL_GRASS, B.FERN, B.DEAD_BUSH, B.RED_MUSHROOM, B.BROWN_MUSHROOM, *B.FLOWERS, B.DRY_TUFT, B.VINE,
        B.SUNFLOWER, B.SUNFLOWER_TOP, B.LILY_PAD]] = True
-_CAVE_ROCK = np.zeros(256, bool)  # what the floor and roof of a cave are made of (and may be dressed)
+_CAVE_ROCK = np.zeros(B.NB, bool)  # what the floor and roof of a cave are made of (and may be dressed)
 _CAVE_ROCK[[B.STONE, B.DIRT, B.GRAVEL, B.GLOOMSTONE]] = True
 HAMLET_CELL = 160  # one place a hamlet may stand in every square of this many blocks
 HAMLET_REACH = 22  # blocks from its well to its farthest wall
@@ -295,12 +297,26 @@ _HUT_SPOTS = ((-11, -9), (10, -10), (-10, 10), (11, 9))
 _FIELD_SPOT = (0, -15)
 
 
-def make_generator(seed: int, dim: str = "over"):  # noqa: ANN201
-    """The generator of a realm of a seed: the overworld ("over"), the Deep ("deep") or the Sky Isles ("isles")."""
+def make_generator(seed: int, dim: str = "over", rules: str = ""):  # noqa: ANN201
+    """The generator of a realm of a seed: the overworld ("over"), the Deep ("deep") or the Sky Isles ("isles").
+    ``rules`` is the world's rules as one text (flatgen.rules_text): "" for a world made before there were any."""
+    r = json.loads(rules) if rules else {}
     if dim in ("deep", "isles"):
         from app.arcade.games.blockcraft.realms import realm_generator
 
+        if dim == "isles" and r.get("gen", 1) >= 2:
+            from app.arcade.games.blockcraft.worldgen2 import IslesGenerator2
+
+            return IslesGenerator2(seed)
         return realm_generator(seed, dim)
+    if r.get("type") == "flat":
+        from app.arcade.games.blockcraft.flatgen import FlatGenerator
+
+        return FlatGenerator(seed, r)
+    if r.get("gen", 1) >= 2:  # (a world made before generators had versions keeps the first one for good)
+        from app.arcade.games.blockcraft.worldgen2 import Generator2
+
+        return Generator2(seed)
     return Generator(seed)
 
 
@@ -456,8 +472,8 @@ class Generator:
         # the soil
         gx = np.gradient(h.astype(np.float32)) if h.ndim == 2 and min(h.shape) > 1 else (np.zeros_like(X),) * 2
         steep = (np.abs(gx[0]) + np.abs(gx[1])) > 2.2
-        top = np.full(h.shape, B.GRASS, np.uint8)
-        filler = np.full(h.shape, B.DIRT, np.uint8)
+        top = np.full(h.shape, B.GRASS, np.uint16)
+        filler = np.full(h.shape, B.DIRT, np.uint16)
         sandy = (biome == DESERT) | (biome == BEACH)
         top[sandy], filler[sandy] = B.SAND, B.SAND
         top[(biome == SNOWY) | ((biome == TAIGA) & (temp < -0.27))] = B.SNOWY_GRASS
@@ -494,7 +510,8 @@ class Generator:
             lump = n.fbm2(X / 12 + 3300, Z / 12 + 3300, 2)
             berg[sea_ice] = (lump[sea_ice] > 0.24).astype(np.int8) + (lump[sea_ice] > 0.34) + (lump[sea_ice] > 0.44)
         return {"h": h, "biome": biome, "top": top, "filler": filler, "depth": depth, "sandy": sandy,
-                "frozen": frozen, "band": band, "bandoff": np.round(detail * 2.5).astype(np.int32), "berg": berg}
+                "frozen": frozen, "band": band, "bandoff": np.round(detail * 2.5).astype(np.int32), "berg": berg,
+                "temp": temp, "humid": humid, "c": c, "mnt": mnt, "hills": hills, "cut": cut}  # (for worldgen2.py)
 
     def find_spawn(self) -> tuple[float, float, float]:
         """Dry, green land near the middle of the world."""
@@ -527,7 +544,7 @@ class Generator:
         d3 = depth[:, :, None]
         blk = np.where(rel < -d3, B.STONE,
                        np.where(rel < 0, filler[:, :, None],
-                                np.where(rel == 0, top[:, :, None], np.where(Y <= SEA, B.WATER, B.AIR)))).astype(np.uint8)
+                                np.where(rel == 0, top[:, :, None], np.where(Y <= SEA, B.WATER, B.AIR)))).astype(np.uint16)
         blk[col["sandy"][inner][:, :, None] & (rel >= -d3 - 3) & (rel < -d3)] = B.SANDSTONE
         band = col["band"][inner]
         if band.any():  # the beds of the mesa
@@ -747,7 +764,7 @@ class Generator:
         above_air = above == B.AIR
         s = self.salt
         roll, kind = hash01(xi, zi, s + 11), hash01(xi, zi, s + 12)
-        plant = np.zeros((S, S), np.uint8)
+        plant = np.zeros((S, S), np.uint16)
         green = (biome == FOREST) | (biome == BIRCH_FOREST)
         taiga = biome == TAIGA
         dry = (biome == SAVANNA) | (biome == SAVANNA_PLATEAU) | (biome == SAVANNA_CRAGS) | (biome == MESA_WOODLAND)
@@ -761,7 +778,7 @@ class Generator:
         plant[tuft & ((taiga & (kind < 0.7)) | (green & (kind < 0.28)) | (rain & (kind < 0.5)) |
                       (old & (kind < 0.6)) | (marsh & (kind < 0.3)))] = B.FERN
         flower = roll >= 1 - np.where(biome == PLAINS, 0.026, np.where(meadow, 0.05, np.where(dry | old, 0.002, 0.011)))
-        kinds = np.array(B.FLOWERS, np.uint8)
+        kinds = np.array(B.FLOWERS, np.uint16)
         plant[flower] = kinds[np.minimum((kind[flower] * len(kinds)).astype(np.int64), len(kinds) - 1)]
         mush = (green | taiga | marsh | old) & (roll > 0.5) & (roll < np.where(old, 0.535, 0.505))
         plant[mush] = np.where(kind[mush] < 0.5, B.RED_MUSHROOM, B.BROWN_MUSHROOM)
@@ -915,7 +932,7 @@ class Generator:
         if not cells:
             return
         pos = np.array(list(cells), np.int64)
-        val = np.array(list(cells.values()), np.uint8)
+        val = np.array(list(cells.values()), np.uint16)
         px, py, pz = pos[:, 0] - x0, pos[:, 1], pos[:, 2] - z0
         ok = (px >= 0) & (px < S) & (pz >= 0) & (pz < S) & (py >= 1) & (py < H)
         blk[px[ok], pz[ok], py[ok]] = val[ok]

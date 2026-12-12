@@ -50,7 +50,7 @@ def _cells(blk: np.ndarray, x0: int, z0: int, cells: dict) -> None:
         return
     S = blk.shape[0]
     pos = np.array(list(cells), np.int64)
-    val = np.array(list(cells.values()), np.uint8)
+    val = np.array(list(cells.values()), np.uint16)
     px, py, pz = pos[:, 0] - x0, pos[:, 1], pos[:, 2] - z0
     ok = (px >= 0) & (px < S) & (pz >= 0) & (pz < S) & (py >= 1) & (py < HEIGHT - 1)
     blk[px[ok], pz[ok], py[ok]] = val[ok]
@@ -240,12 +240,12 @@ class DeepGenerator(_Realm):
         Y = np.arange(H, dtype=np.int32)[None, None, :]
         f3, r3 = floor[:, :, None], roof[:, :, None]
         solid = (Y <= f3) | (Y >= r3) | (dens > 0.37)
-        blk = np.where(solid, B.DEEPSTONE, np.where(Y <= DEEP_SEA, B.LAVA, B.AIR)).astype(np.uint8)
+        blk = np.where(solid, B.DEEPSTONE, np.where(Y <= DEEP_SEA, B.LAVA, B.AIR)).astype(np.uint16)
         top = _DEEP_TOP[biome]
         dry = f3 > DEEP_SEA
         blk = np.where((Y == f3) & dry, top[:, :, None], blk)
         below = _DEEP_UNDER[biome][:, :, None]
-        blk = np.where((Y < f3) & (Y >= f3 - 2) & dry & (below != 0), below, blk).astype(np.uint8)
+        blk = np.where((Y < f3) & (Y >= f3 - 2) & dry & (below != 0), below, blk).astype(np.uint16)
         self._bedrock(blk, x0, z0)
         rng = np.random.default_rng([self.seed & 0xFFFFFFFF, rx & 0xFFFFFFFF, rz & 0xFFFFFFFF, 11])
         for ore, per_chunk, size, lo, hi in ((B.GOLD_ORE, 7, 8, 4, 122), (B.DIAMOND_ORE, 2.5, 6, 4, 60),
@@ -347,7 +347,7 @@ class IslesGenerator(_Realm):
         Y = np.arange(H, dtype=np.int32)[None, None, :]
         land = (m > 0)[:, :, None]
         t3 = top[:, :, None]
-        blk = np.where(land & (Y <= t3) & (Y >= t3 - thick[:, :, None]), B.VOIDSTONE, B.AIR).astype(np.uint8)
+        blk = np.where(land & (Y <= t3) & (Y >= t3 - thick[:, :, None]), B.VOIDSTONE, B.AIR).astype(np.uint16)
         biome = col["biome"][inner]
         li, lj = np.nonzero((m > 0) & (top >= 0) & (top < H))  # the land, column by column: what lies on top
         lt, lb = top[li, lj], biome[li, lj]

@@ -25,7 +25,7 @@ CREDIT_KILL = 200
 CREDIT_PLANT = 300
 CREDIT_DEFUSE = 300
 CREDIT_WIN = 3000
-CREDIT_LOSS = (1900, 2400, 2900)  # by losses in a row
+CREDIT_LOSS = (2000, 2500, 2900)  # by losses in a row
 CREDIT_SURVIVED_LOSS = 1000  # alive at the end of a lost round: no loss bonus
 
 ULT_KILL = 1
@@ -106,21 +106,21 @@ WEAPONS: dict[str, Weapon] = {w.id: w for w in (
     _w("vesper", "VESPER", "sidearm", "side", 500, 30, 3.5, 0.85, ((30, 0.84),), 6.2, 13, 1.5, 0.55, 0.9, "med",
        False, 0.22, 0.5, 2.6, 0.32, 0.9, 0.25, 3.6, move=2.4, quiet=True,
        blurb="Suppressed and straight. One clean headshot ends an unarmoured target."),
-    _w("maul", "MAUL .50", "sidearm", "side", 800, 55, 2.9, 0.85, ((30, 0.9),), 3.6, 6, 2.2, 0.75, 0.88, "high",
-       False, 0.28, 1.7, 4.2, 0.5, 3.2, 0.5, 7.0, move=3.4, blurb="Six heavy rounds. Punches through cover."),
-    _w("wasp", "WASP", "smg", "light", 1100, 27, 2.5, 0.85, ((15, 0.85),), 15.0, 20, 2.1, 0.6, 0.9, "low", True,
+    _w("maul", "MAUL .50", "sidearm", "side", 800, 55, 2.9, 0.85, ((30, 0.9),), 4.0, 6, 2.2, 0.75, 0.88, "high",
+       False, 0.24, 1.6, 4.2, 0.46, 3.2, 0.5, 7.0, move=3.4, blurb="Six heavy rounds. Punches through cover."),
+    _w("wasp", "WASP", "smg", "light", 1050, 27, 2.5, 0.85, ((15, 0.85),), 15.0, 24, 2.0, 0.6, 0.9, "low", True,
        0.55, 0.2, 3.2, 0.3, 0.52, 0.55, 5.0, move=1.8, zoom=1.15, blurb="Empties fast. Best inside ten metres."),
     _w("lynx", "LYNX", "smg", "light", 1600, 26, 3.0, 0.85, ((15, 0.85), (30, 0.77)), 13.0, 30, 2.2, 0.6, 0.9, "low",
        True, 0.42, 0.17, 2.6, 0.3, 0.46, 0.42, 4.4, move=1.6, zoom=1.15, quiet=True,
        blurb="Suppressed, steady on the move. The eco round's rifle."),
-    _w("brace", "BRACE-12", "shotgun", "light", 900, 17, 2.0, 0.85, ((8, 0.75), (12, 0.5)), 1.15, 5, 2.5, 0.8, 0.86,
-       "low", False, 0.0, 0.0, 0.0, 0.5, 4.5, 0.0, 6.0, move=0.6, pellets=12, cone=2.6,
+    _w("brace", "BRACE-12", "shotgun", "light", 900, 17, 2.0, 0.85, ((9, 0.75), (14, 0.5)), 1.25, 5, 2.5, 0.8, 0.86,
+       "low", False, 0.0, 0.0, 0.0, 0.5, 4.5, 0.0, 6.0, move=0.6, pellets=12, cone=2.3,
        blurb="Twelve pellets a pull. Owns a doorway, nothing else."),
     _w("lancer", "LANCER", "sniper", "light", 950, 101, 2.0, 0.85, (), 1.4, 5, 2.5, 1.0, 0.82, "med", False, 3.2, 0.0,
        0.0, 0.6, 2.6, 0.0, 4.0, move=5.0, zoom=3.0, scoped=True,
        blurb="A light bolt rifle. Body, body. Or one to the head."),
-    _w("sentry", "SENTRY", "marksman", "heavy", 2250, 65, 3.0, 0.75, (), 5.0, 12, 2.5, 0.85, 0.82, "high", False, 0.07,
-       0.95, 2.6, 0.45, 1.9, 0.3, 5.0, move=4.6, zoom=1.5, blurb="Semi-automatic and exact. Two to the chest."),
+    _w("sentry", "SENTRY", "marksman", "heavy", 2100, 65, 3.0, 0.75, (), 5.6, 12, 2.4, 0.85, 0.82, "high", False, 0.07,
+       0.8, 2.4, 0.42, 1.7, 0.3, 5.0, move=4.6, zoom=1.5, blurb="Semi-automatic and exact. Two to the chest."),
     _w("kestrel", "KESTREL", "rifle", "heavy", 2900, 40, 4.0, 0.85, (), 9.6, 25, 2.5, 0.85, 0.82, "med", True, 0.2,
        0.28, 3.4, 0.38, 0.95, 0.75, 6.4, move=5.0, zoom=1.25,
        blurb="No falloff: one to the head at any range. Kicks hard past four rounds."),
@@ -130,7 +130,7 @@ WEAPONS: dict[str, Weapon] = {w.id: w for w in (
     _w("bastion", "BASTION", "lmg", "heavy", 3200, 38, 2.5, 0.85, ((30, 0.82),), 12.0, 80, 4.6, 1.2, 0.78, "high", True,
        0.5, 0.11, 2.6, 0.5, 0.42, 0.7, 4.6, move=5.4, zoom=1.15,
        blurb="Eighty rounds through anything thin. Slow to carry, slow to load."),
-    _w("longbow", "LONGBOW", "sniper", "heavy", 4700, 150, 1.7, 0.8, (), 0.65, 5, 3.6, 1.3, 0.78, "high", False, 4.5,
+    _w("longbow", "LONGBOW", "sniper", "heavy", 4500, 150, 1.7, 0.8, (), 0.65, 5, 3.6, 1.3, 0.78, "high", False, 4.5,
        0.0, 0.0, 0.8, 3.4, 0.0, 5.0, move=6.0, zoom=2.8, scoped=True,
        blurb="Ends any target above the knee. One shot, then a long wait."),
 )}

@@ -15,8 +15,11 @@ from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft.entities import (ANIMALS, COLD_BIOMES, DRY_BIOMES, HABITAT, HERD, MOB_DAMAGE, TICK,
                                                   BlockEntity, ItemEntity, Mob, Particles, Player, ground_of)
+from app.arcade.games.blockcraft.bestiary import BOSSES
+from app.arcade.games.blockcraft.flatgen import rules_text
 from app.arcade.games.blockcraft.fluids import SOFT, Water
 from app.arcade.games.blockcraft.life import realm_key
+from app.arcade.games.blockcraft.more import FACED
 from app.arcade.games.blockcraft.render import Env
 from app.arcade.games.blockcraft.sounds import material_of
 from app.arcade.games.blockcraft.world import World
@@ -124,7 +127,7 @@ class PlayMixin:
         self.dim = record.get("dim") if record.get("dim") in ("deep", "isles") else "over"
         self.world = World(int(record.get("seed", 0)), self.pool,
                            str(record.get(realm_key("edits", self.dim), "") or ""),
-                           bool(self.opts.get("smooth", True)), self.dim)
+                           bool(self.opts.get("smooth", True)), self.dim, rules_text(record.get("rules")))
         self.gen_spawn = self.world.gen.find_spawn()
         pos = record.get("player")
         at = pos if _is_vec(pos) else self.gen_spawn
@@ -236,6 +239,8 @@ class PlayMixin:
         r = self.rng.uniform(near, far)
         x, z = p.x + math.cos(ang) * r, p.z + math.sin(ang) * r
         kinds = HABITAT.get(w.biome_name(x, z), ANIMALS[:4]) if self.dim == "over" else ANIMALS[:4]
+        if not kinds:  # (nothing walks there: the open sea)
+            return
         kind = kinds[int(self.rng.integers(0, len(kinds)))]  # who lives in this biome
         ground = ground_of(kind)
         lo, hi = HERD.get(kind, (2, 4))
@@ -307,7 +312,7 @@ class PlayMixin:
             p.pitch = max(-90.0, min(90.0, p.pitch + dy * 0.15))
         else:
             self.take_mouse_delta()
-        paused = self.overlay in ("menu", "options")
+        paused = self.overlay in ("menu", "options") and not self.net_role  # (an online world does not wait)
         if paused:
             return
         self.swing = max(0.0, self.swing - dt * 3.3) if self.swing > 0 else 0.0
@@ -335,6 +340,7 @@ class PlayMixin:
         self.particles.tick(self.world, dt)
         self.env.time = self.time
         self.env.rain, self.env.flash = self.rain, self.flash  # the weather over the player (extras.py)
+        self.env.moon = (self.day_number + 1) % 8  # (the first night's moon is three quarters full)
         self.env.set_time(self.tod)
 
     def game_tick(self) -> None:
@@ -383,7 +389,10 @@ class PlayMixin:
             self.sfx.play("swim")
         if p.on_ground and not was_ground and p.landed_fall > 0:
             under = w.get(math.floor(p.x), math.floor(p.y - 0.2), math.floor(p.z))
-            fall = p.landed_fall * (0.0 if under == B.CLOUD else (0.2 if under == B.HAY else 1.0))  # soft landings
+            fall = p.landed_fall * (0.0 if under in (B.CLOUD, B.SLIME_BLOCK) else (0.2 if under == B.HAY else 1.0))
+            if under == B.SLIME_BLOCK and p.landed_fall > 0.7 and not p.sneaking:  # slime throws back what lands on it
+                p.vy = min(1.5, 0.34 * math.sqrt(p.landed_fall))
+                self.sfx.play("slime", 0.6)
             boots = self.inv.armor[3]
             if boots is not None and B.rune_of(boots[2]) == B.R_LIGHTFOOT:
                 fall = 3 + (fall - 6) * 0.5 if fall > 6 else 0.0  # the Lightfoot rune: three blocks more, then half
@@ -395,6 +404,16 @@ class PlayMixin:
                     self.sfx.play(f"step_{material_of(below)}")
         if not self.creative:
             self._survival_tick(forward, jump)
+        self.world_tick()
+        self._music_tick()
+        self.tod = (self.tod + TICK / DAY_SECONDS) % 1.0
+        self.world_time += TICK
+        if self.hurt_cool > 0:
+            self.hurt_cool -= TICK
+        del playing
+
+    def world_tick(self) -> None:
+        """One tick of everything in the world but the player's own body (online: the host's work, online.py)."""
         self._mob_tick()
         self._drops_tick()
         self._falling_tick()
@@ -403,12 +422,7 @@ class PlayMixin:
             self._water_tick()
         self.life_tick()
         self.extras_tick()
-        self._music_tick()
-        self.tod = (self.tod + TICK / DAY_SECONDS) % 1.0
-        self.world_time += TICK
-        if self.hurt_cool > 0:
-            self.hurt_cool -= TICK
-        del playing
+        self.more_tick()
 
     def _teleport_spawn(self) -> None:
         p = self.player
@@ -468,6 +482,9 @@ class PlayMixin:
         if self.creative and cause != "void" or self.health <= 0:
             return
         if self.hurt_cool > 0 and cause not in ("void", "drown", "starve"):
+            return
+        if cause in ("fire", "lava") and self.fireproof():  # the Ember Heart
+            self.fire = 0.0
             return
         if cause in ("mob", "explosion"):  # armour takes 4 % off a blow for each of its points, and wears
             points = self.inv.armor_points()
@@ -530,23 +547,25 @@ class PlayMixin:
             if m.ridden:  # the horse under the player (ride_tick moves it)
                 keep.append(m)
                 continue
+            if m.gone:
+                continue
             d = math.hypot(m.x - p.x, m.z - p.z)
             if m.hostile and (d > 72 or m.age > 600):
                 continue
             if (math.floor(m.x) >> 4, math.floor(m.z) >> 4) not in chunks or (d > 96 and not m.hostile) or \
                     (d > 48 and m.kind == "fish"):
-                if m.saddled and not m.dead:
-                    keep.append(m)  # a saddled horse waits, however far its rider goes
+                if (m.saddled or m.tame or m.kind in BOSSES) and not m.dead:
+                    keep.append(m)  # a saddled horse waits, however far its rider goes (a hound and a boss too)
                 continue  # walked (or was left) out of the loaded land
             if d < 56 or m.dead:
                 for ev in m.tick(w, p, day * (1.0 - self.rain)):
-                    if ev == "smash" and m.foe is not None:  # a guardian's blow
-                        m.foe.damage(14, m.x, m.z)
+                    if ev == "smash" and m.foe is not None:  # a guardian's blow (or a hound's bite)
+                        m.foe.damage(14 if m.kind == "guardian" else MOB_DAMAGE.get(m.kind, 3), m.x, m.z)
                         if d < 24:
                             self.sfx.play("attack", max(0.2, 1 - d / 24))
                     elif ev == "attack" and self.health > 0 and not self.creative:
                         self.damage(MOB_DAMAGE.get(m.kind, 2), "mob")
-                        if m.kind == "cinder":
+                        if m.kind in ("cinder", "cinder_king") and not self.fireproof():
                             self.fire = max(self.fire, 3.0)
                         if self.health > 0:
                             dx, dz = p.x - m.x, p.z - m.z
@@ -556,6 +575,8 @@ class PlayMixin:
                             p.vy = 0.3
                     elif ev == "say" and d < 16:
                         self.sfx.play(m.kind, max(0.15, 1 - d / 16))
+                    elif ev not in ("attack", "say", "burn", "smash"):
+                        self.foe_event(m, ev, d)  # quills, fire, a blast ... (foes.py)
             if m.dead and m.death > 1.0:
                 self.particles.puff(m.x, m.y + 0.3, m.z, (235, 235, 235), 14, 0.15)
                 self._mob_drops(m)
@@ -594,12 +615,13 @@ class PlayMixin:
                     elif self.dim == "over" and y >= top and self.rng.random() < 0.55:
                         biome = w.biome_name(x, z)  # the dry lands and the cold ones have dead of their own
                         kind = "mummy" if biome in DRY_BIOMES else ("wight" if biome in COLD_BIOMES else kind)
-                    self.mobs.append(Mob(kind, x + 0.5, float(y), z + 0.5, self.rng))
+                    self.spawn_monsters(kind, x, y, z, top)  # (or one of the newer ones in its place: foes.py)
                     return
 
     def _mob_drops(self, m: Mob) -> None:
         from app.arcade.games.blockcraft.entities import MOB_DROPS
 
+        self.mob_died(m)  # (a slime leaves smaller ones, a boss its fame: foes.py)
         for item, lo, hi in MOB_DROPS.get(m.kind, []):
             n = int(self.rng.integers(lo, hi + 1))
             if n > 0 and m.baby <= 0:
@@ -674,6 +696,8 @@ class PlayMixin:
         w = self.world
         for pos, f in list(self.furnaces.items()):
             b = w.get(*pos)
+            if b == B.BORDER:
+                continue  # (its land is not loaded: it waits as it is)
             if not B.FURNACE <= b < B.FURNACE + 8:
                 del self.furnaces[pos]
                 continue
@@ -780,6 +804,7 @@ class PlayMixin:
                 t = B.dig_time(b, held, p.on_ground or p.flying, self._eye_in_water())
                 if t > 0 and math.isfinite(t) and self.held_rune() == B.R_SWIFT:
                     t = max(0.05, math.ceil(t * 0.6 * 20 - 1e-6) / 20)  # the Swift rune: much faster
+                t = self.dig_scale(t, b)
                 if self.mine_cool <= 0:
                     self.mine_progress += dt / t if t > 0 else 1.0
                     if self.swing < 0.2:
@@ -843,19 +868,22 @@ class PlayMixin:
         if self.player.vy < -0.1 and not self.player.on_ground:
             dmg *= 1.5  # a critical hit
             self.particles.puff(m.x, m.y + m.height * 0.6, m.z, (255, 255, 160), 6, 0.06)
-        m.damage(dmg, self.player.x, self.player.z)
+        m.damage(self.blow(dmg, m), self.player.x, self.player.z)
         self.sfx.play("attack")
         self.sfx.play(f"{m.kind}_hurt", 0.8)  # its cry of pain (its usual voice when it has none)
         self.exhaustion += 0.1
         self.swing = 1.0
 
     def _set_blocks(self, changes: list) -> None:
+        get, signals = self.world.get, self.signals
+        olds = [get(c[0], c[1], c[2]) for c in changes]
         if self.world.set_many(changes):
             self.edit_time = self.world_time
-            get, signals = self.world.get, self.signals
-            for c in changes:
+            emits = signals.emits
+            for c, old in zip(changes, olds, strict=True):
                 self.water.poke(c[0], c[1], c[2])
-                signals.poke(get, c[0], c[1], c[2])
+                signals.poke(get, c[0], c[1], c[2], emits(old) or emits(c[3]))
+            self.blocks_changed(changes, olds)  # (a portal goes out with its frame: more.py)
 
     def _water_tick(self) -> None:
         """Water runs on a step (see fluids.py); the plants it reaches are washed out as items."""
@@ -878,7 +906,7 @@ class PlayMixin:
         if b == B.BEDROCK and not self.creative:
             return
         held = self.inv.held[0] if self.inv.held else 0
-        new = B.WATER if b in (B.SEAGRASS, B.KELP) else B.AIR  # (water runs into the gap by itself: fluids.py)
+        new = B.WATER if B.WATER_PLANTS[b] else B.AIR  # (water runs into the gap by itself: fluids.py)
         changes = [(x, y, z, new)]
         if b in B.DOORS:  # a door goes as one: the other half too, and one door drops whichever half was struck
             oy = y - 1 if (b - B.DOOR) & 1 else y + 1
@@ -888,7 +916,7 @@ class PlayMixin:
         above = w.get(x, y + 1, z)
         top, yy = above, y + 1
         while top in PLANTS:  # what stood on it goes too (a whole stalk of cane or kelp)
-            changes.append((x, yy, z, B.WATER if top in (B.SEAGRASS, B.KELP) else B.AIR))
+            changes.append((x, yy, z, B.WATER if B.WATER_PLANTS[top] else B.AIR))
             if not self.creative:
                 for item, n in B.drops(top, 0, self.rng):
                     self._spawn_drop(x + 0.5, yy + 0.3, z + 0.5, I.stack(item, n))
@@ -903,6 +931,7 @@ class PlayMixin:
                     self._spawn_drop(x + 0.5, yy + 0.3, z + 0.5, I.stack(item, n))
             changes.append((x, yy, z, B.AIR))
             yy -= 1
+        b = self.machine_break(x, y, z, b, changes)  # (a piston and its arm go as one: more.py)
         self._set_blocks(changes)
         if above in B.GRAVITY:
             self._start_fall(x, y + 1, z)
@@ -922,7 +951,7 @@ class PlayMixin:
             return
         bounty = self.held_rune() == B.R_BOUNTY
         for item, n in B.drops(b, held, self.rng):
-            if bounty and item >= 256 and self.rng.random() < 0.4:
+            if bounty and not B.is_block(item) and self.rng.random() < 0.4:
                 n *= 2  # the Bounty rune: now and then twice the coal, the gems, the seeds... (never blocks)
             self._spawn_drop(x + 0.5, y + 0.3, z + 0.5, I.stack(item, n), 0.1)
         if b in ORE_XP and B.drops(b, held, np.random.default_rng(0)):
@@ -974,6 +1003,8 @@ class PlayMixin:
                 if fresh:
                     self.open_overlay("runes")
                 return
+            if not (Qt.Key.Key_Shift in self.keys and held) and self.use_more(pos, normal, b, fresh):
+                return  # a repeater turned, a portal lit, an altar called on ... (more.py)
             if B.CHEST <= b <= B.OLD_CHEST and not (Qt.Key.Key_Shift in self.keys and held):
                 if fresh:
                     self.open_chest(pos)
@@ -1031,6 +1062,8 @@ class PlayMixin:
         block = item
         if item in (B.FURNACE, B.CHEST):
             block = item + int(round(self.player.yaw / 90)) % 4
+        elif item in FACED:  # a piston, an observer or a repeater: turned the way the player looks
+            block = self.faced_block(item)
         if B.KIND[block] == B.K_CROSS and not self.plant_ok(block, x, y, z, pos):
             return False
         if B.SOLID[block]:
@@ -1047,6 +1080,12 @@ class PlayMixin:
         if block in B.GRAVITY and w.get(x, y - 1, z) in REPLACEABLE:
             self._start_fall(x, y, z)
         return True
+
+    def blow(self, dmg: float, m) -> float:  # noqa: ANN001, ARG002 - how hard a blow at ``m`` lands (effects.py ...)
+        return dmg
+
+    def dig_scale(self, t: float, b: int) -> float:  # noqa: ARG002 - the seconds to break block ``b``
+        return t
 
     def pick_block(self) -> None:
         """Middle click: the looked-at block into the hand."""
@@ -1073,9 +1112,10 @@ class PlayMixin:
         self._spawn_drop(eye[0], eye[1] - 0.3, eye[2], s, v=(d[0] * 0.3, d[1] * 0.3 + 0.1, d[2] * 0.3), delay=2.0)
         self.swing = 1.0
 
-    def explode(self, x: float, y: float, z: float, power: float) -> None:
+    def explode(self, x: float, y: float, z: float, power: float, blocks: bool = True) -> None:
+        """A blast (``blocks`` False: it hurts, but leaves the world as it is)."""
         w = self.world
-        r = int(math.ceil(power))
+        r = int(math.ceil(power)) if blocks else -1
         changes = []
         drops = []
         for dx in range(-r, r + 1):

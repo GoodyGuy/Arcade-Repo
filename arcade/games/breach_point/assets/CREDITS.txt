@@ -1,0 +1,134 @@
+BREACH POINT - asset credits
+
+Every file in this folder was made for this game. Nothing here was downloaded.
+
+Textures (assets/tex): made for this game with numpy by assets/src/textures.py
+  <name>_c.png: lightness, palette take, roughness.  <name>_n.png: normal (from the height), ambient occlusion.
+
+tex/brick_c.png - brick (map surface) - made for this game (assets/src/textures.py)
+tex/brick_n.png - brick (map surface) - made for this game (assets/src/textures.py)
+tex/plaster_c.png - plaster (map surface) - made for this game (assets/src/textures.py)
+tex/plaster_n.png - plaster (map surface) - made for this game (assets/src/textures.py)
+tex/concrete_c.png - concrete (map surface) - made for this game (assets/src/textures.py)
+tex/concrete_n.png - concrete (map surface) - made for this game (assets/src/textures.py)
+tex/setts_c.png - setts (map surface) - made for this game (assets/src/textures.py)
+tex/setts_n.png - setts (map surface) - made for this game (assets/src/textures.py)
+tex/tiles_c.png - tiles (map surface) - made for this game (assets/src/textures.py)
+tex/tiles_n.png - tiles (map surface) - made for this game (assets/src/textures.py)
+tex/sheet_c.png - sheet (map surface) - made for this game (assets/src/textures.py)
+tex/sheet_n.png - sheet (map surface) - made for this game (assets/src/textures.py)
+tex/ribbed_c.png - ribbed (map surface) - made for this game (assets/src/textures.py)
+tex/ribbed_n.png - ribbed (map surface) - made for this game (assets/src/textures.py)
+tex/planks_c.png - planks (map surface) - made for this game (assets/src/textures.py)
+tex/planks_n.png - planks (map surface) - made for this game (assets/src/textures.py)
+tex/crate_c.png - crate (map surface) - made for this game (assets/src/textures.py)
+tex/crate_n.png - crate (map surface) - made for this game (assets/src/textures.py)
+tex/asphalt_c.png - asphalt (map surface) - made for this game (assets/src/textures.py)
+tex/asphalt_n.png - asphalt (map surface) - made for this game (assets/src/textures.py)
+tex/snow_c.png - snow (map surface) - made for this game (assets/src/textures.py)
+tex/snow_n.png - snow (map surface) - made for this game (assets/src/textures.py)
+tex/sand_c.png - sand (map surface) - made for this game (assets/src/textures.py)
+tex/sand_n.png - sand (map surface) - made for this game (assets/src/textures.py)
+tex/rock_c.png - rock (map surface) - made for this game (assets/src/textures.py)
+tex/rock_n.png - rock (map surface) - made for this game (assets/src/textures.py)
+tex/hedge_c.png - hedge (map surface) - made for this game (assets/src/textures.py)
+tex/hedge_n.png - hedge (map surface) - made for this game (assets/src/textures.py)
+tex/turf_c.png - turf (map surface) - made for this game (assets/src/textures.py)
+tex/turf_n.png - turf (map surface) - made for this game (assets/src/textures.py)
+tex/block_c.png - block (map surface) - made for this game (assets/src/textures.py)
+tex/block_n.png - block (map surface) - made for this game (assets/src/textures.py)
+tex/ashlar_c.png - ashlar (map surface) - made for this game (assets/src/textures.py)
+tex/ashlar_n.png - ashlar (map surface) - made for this game (assets/src/textures.py)
+tex/slate_c.png - slate (map surface) - made for this game (assets/src/textures.py)
+tex/slate_n.png - slate (map surface) - made for this game (assets/src/textures.py)
+tex/weave_c.png - weave (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/weave_n.png - weave (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/leather_c.png - leather (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/leather_n.png - leather (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/polymer_c.png - polymer (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/polymer_n.png - polymer (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/metal_c.png - metal (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/metal_n.png - metal (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/paint_c.png - paint (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/paint_n.png - paint (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/rubber_c.png - rubber (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/rubber_n.png - rubber (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/wood_c.png - wood (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/wood_n.png - wood (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/bark_c.png - bark (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/bark_n.png - bark (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/leaf_c.png - leaf (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/leaf_n.png - leaf (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/stone_c.png - stone (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/stone_n.png - stone (agents, guns, scenery) - made for this game (assets/src/textures.py)
+tex/index.json - layer order and sizes - made for this game (assets/src/textures.py)
+
+Models (assets/*.npz): made for this game with headless Blender 5.3
+  agents and hands: assets/src/agents.py;  guns, knife, charge: assets/src/guns.py;
+  scenery props: assets/src/props.py;  building kit, kiln stack, crane: assets/src/envkit.py;
+  shared builder: assets/src/kit.py
+
+antenna.npz - made for this game
+awning.npz - made for this game
+awning_b.npz - made for this game
+barrel.npz - made for this game
+bastion.npz - made for this game
+bell.npz - made for this game
+boat.npz - made for this game
+brace.npz - made for this game
+bulwark.npz - made for this game
+charge.npz - made for this game
+crane.npz - made for this game
+dish.npz - made for this game
+echo.npz - made for this game
+fuse.npz - made for this game
+hands.npz - made for this game
+kestrel.npz - made for this game
+kiln_stack.npz - made for this game
+kit_beam.npz - made for this game
+kit_chimney.npz - made for this game
+kit_cornice.npz - made for this game
+kit_cornice_corner.npz - made for this game
+kit_nosing.npz - made for this game
+kit_pipe.npz - made for this game
+kit_plinth.npz - made for this game
+kit_plinth_corner.npz - made for this game
+kit_post.npz - made for this game
+kit_quoin.npz - made for this game
+kit_shutters.npz - made for this game
+kit_vent.npz - made for this game
+kit_window.npz - made for this game
+kit_window_lit.npz - made for this game
+kite.npz - made for this game
+knife.npz - made for this game
+lamp_post.npz - made for this game
+lancer.npz - made for this game
+lantern_string.npz - made for this game
+lighthouse.npz - made for this game
+longbow.npz - made for this game
+lynx.npz - made for this game
+mast.npz - made for this game
+maul.npz - made for this game
+mistral.npz - made for this game
+murk.npz - made for this game
+neon.npz - made for this game
+neon_b.npz - made for this game
+neon_c.npz - made for this game
+pagoda_roof.npz - made for this game
+palm.npz - made for this game
+pine.npz - made for this game
+pylon.npz - made for this game
+sacks.npz - made for this game
+sentry.npz - made for this game
+sign.npz - made for this game
+sign_b.npz - made for this game
+stall.npz - made for this game
+tack.npz - made for this game
+tank.npz - made for this game
+tram.npz - made for this game
+tram_short.npz - made for this game
+tree.npz - made for this game
+van.npz - made for this game
+vesper.npz - made for this game
+wasp.npz - made for this game
+water_tower.npz - made for this game

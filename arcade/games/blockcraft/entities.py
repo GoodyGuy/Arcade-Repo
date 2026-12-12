@@ -126,6 +126,13 @@ class Player(Body):
     """The player: Minecraft's movement constants per 20 Hz tick."""
 
     EYE = 1.62
+    pace = 1.0  # how fast for a player (brews, a shield held up)
+    leap = 0.0  # added to a jump
+    slowfall = False
+    seen = 18.0  # from how far the creatures of the night notice them
+    weight = 0.0  # 0 .. 1: how much the armour worn drags in water
+    swimming = False  # under water and making way (the stroke is drawn from this)
+    climbing = False  # on a ladder or a vine
 
     def __init__(self, x: float, y: float, z: float) -> None:
         super().__init__(x, y, z)
@@ -152,7 +159,8 @@ class Player(Body):
         self.sneaking = sneak and not self.flying
         forward *= 0.98
         strafe *= 0.98
-        if self.sneaking:
+        self.swimming = self.climbing = False
+        if self.sneaking and not self.in_water:
             forward *= 0.3
             strafe *= 0.3
         if forward <= 0 or self.sneaking or self.hit_wall and not self.flying:
@@ -175,21 +183,34 @@ class Player(Body):
             if self.on_ground:
                 self.flying = False
         elif self.in_water or self.in_lava:
+            under = self.in_water and bool(B.WATERY[world.get(math.floor(self.x), math.floor(self.y + self.EYE),
+                                                              math.floor(self.z))])
+            accel = (0.034 if sprint and under and forward > 0 else 0.02) * (1.0 - 0.35 * self.weight) * \
+                min(self.pace, 1.5)
+            if under and forward > 0:  # a stroke goes where the eyes look
+                pt = math.radians(self.pitch)
+                self.vy -= math.sin(pt) * accel * forward * 0.8
+                forward *= max(0.25, math.cos(pt))
+                self.swimming = True
+                self.sprinting = sprint
             if jump:
-                self.vy += 0.04
-            self.move_relative(strafe, forward, 0.02)
+                self.vy += 0.04  # up, and treading water at the top
+            elif sneak and self.in_water:
+                self.vy -= 0.03  # down
+            self.move_relative(strafe, forward, accel)
             self.move(world, self.vx, self.vy, self.vz)
             k = 0.8 if self.in_water else 0.5
             self.vx *= k
             self.vy *= k
             self.vz *= k
-            self.vy -= 0.02
+            # a body all but floats: it sinks slowly once under (faster in armour), and bobs down from the top
+            self.vy -= (0.004 + 0.016 * self.weight) if under else 0.02
             if self.hit_wall and jump:  # climb out onto the bank
                 self.vy = 0.3
             self.fall = 0.0
         else:
             if jump and self.on_ground:
-                self.vy = 0.42
+                self.vy = 0.42 + self.leap
                 self.jumped = True
                 if self.sprinting:
                     y = math.radians(self.yaw)
@@ -197,7 +218,7 @@ class Player(Body):
                     self.vz += math.cos(y) * 0.2
             slip = 0.6 * 0.91 if self.on_ground else 0.91
             if self.on_ground:
-                accel = 0.1 * (1.3 if self.sprinting else 1.0) * (0.16277136 / slip ** 3)
+                accel = 0.1 * self.pace * (1.3 if self.sprinting else 1.0) * (0.16277136 / slip ** 3)
             else:
                 accel = 0.026 if self.sprinting else 0.02
             self.move_relative(strafe, forward, accel)
@@ -207,6 +228,20 @@ class Player(Body):
                 self.landed_fall = was_falling if was_falling > 0 else 0.0
                 self.fall = 0.0
             self.vy = (self.vy - 0.08) * 0.98
+            fx, fz = math.floor(self.x), math.floor(self.z)
+            if world.get(fx, math.floor(self.y + 0.1), fz) in B.CLIMBABLE or \
+                    world.get(fx, math.floor(self.y + 1.0), fz) in B.CLIMBABLE:  # a ladder, a vine: up, down or held
+                self.climbing = True
+                self.fall = 0.0
+                if jump or (self.hit_wall and forward > 0):
+                    self.vy = 0.12
+                elif sneak:
+                    self.vy = 0.0
+                else:
+                    self.vy = max(self.vy, -0.15)
+            elif self.slowfall and self.vy < -0.1:
+                self.vy = -0.1
+                self.fall = 0.0
             self.vx *= slip
             self.vz *= slip
         dist = math.hypot(self.x - x0, self.z - z0)
@@ -581,17 +616,35 @@ GROUND = {"rabbit": (*_GREEN, B.SAND, B.RED_SAND, B.SNOW), "horse": (B.GRASS, B.
           "parrot": (B.GRASS, B.KAPOK_LEAVES, B.OAK_LEAVES, B.KAPOK_LOG)}
 HERD = {"polar_bear": (1, 2), "camel": (1, 3), "frog": (1, 3), "parrot": (1, 3), "horse": (2, 4), "rabbit": (1, 3)}
 DRY_BIOMES = frozenset({"desert", "painted_mesa", "mesa_woodland", "mesa_spires", "savanna", "savanna_plateau",
-                        "savanna_crags"})  # where mummies walk at night
-COLD_BIOMES = frozenset({"snowy_plains", "ice_spires", "taiga", "frozen_ocean"})  # ... and wights
+                        "savanna_crags", "dunes", "canyon", "steppe", "volcanic_badlands"})  # where mummies walk at night
+COLD_BIOMES = frozenset({"snowy_plains", "ice_spires", "taiga", "frozen_ocean", "tundra", "snowy_taiga", "high_peaks",
+                         "cold_ocean"})  # ... and wights
 # what each animal eats from the hand: it follows whoever holds it, and two that were fed have young
 FOOD_OF = {"cow": (B.WHEAT_ITEM,), "sheep": (B.WHEAT_ITEM,), "pig": (B.APPLE, B.PUMPKIN, B.BROWN_MUSHROOM),
            "chicken": (B.WHEAT_SEEDS,), "rabbit": (*B.FLOWERS, B.TALL_GRASS), "horse": (B.WHEAT_ITEM, B.APPLE, B.HAY, B.SUGAR),
            "camel": (B.CACTUS, B.DEAD_BUSH, B.WHEAT_ITEM), "frog": (B.SLIME_BALL,), "parrot": (B.WHEAT_SEEDS,),
            "polar_bear": (B.FISH, B.COOKED_FISH)}
+LEAPERS = {"spider"}  # these jump at their prey
+HEAVY: set = set()  # these stand where they are when they are hit
+SLIMES = {"slime"}  # these go by hops, and split when they are killed
+BRAINS: dict = {}  # kind -> tick(mob, world, player, day, events) for the ones that do not walk the ground
+HUNTS: dict = {}  # kind -> hunt(mob, player, dist, events) -> forward: what a monster does instead of biting
 BABY_TIME = 240.0  # seconds until a young animal is grown
 LOVE_TIME = 30.0  # seconds a fed animal looks for another
 BREED_REST = 300.0  # seconds before it may have young again
 BABY_SCALE = 0.55
+SUN_BURNS = {"zombie"}  # the light of day sets these on fire (they make for shade or water)
+SWIMMERS = {"fish"}  # these live under water like a fish
+SWIM_SPEED: dict = {}  # ... and push so hard a tick (0.014 where nothing is said)
+GRUDGE = {"polar_bear"}  # struck, these strike back
+GLOWERS: set = set()  # these are drawn lit whatever the light on them
+JUMP: dict = {}  # kind -> how hard it jumps at a step in its way (0.42: one block)
+RIDEABLE = {"horse", "bison"}  # these take a saddle
+
+
+def look_of(m) -> str:  # noqa: ANN001 - a Mob
+    """The model a creature is drawn with (fauna.py puts coats on some)."""
+    return m.kind
 
 
 def ground_of(kind: str) -> tuple:
@@ -633,6 +686,8 @@ def model_boxes(kind: str, pos: tuple, yaw: float, head_pitch: float, swing: flo
             a = head_pitch
         elif part == "arm":
             a = -math.pi / 2 + math.sin(swing * 0.3) * 0.05 - attack * 0.6
+        elif part == "fist":
+            a = math.cos(swing * 0.6662) * 0.35 * swing_amount - attack * 2.5
         r = ry @ _rot_x(-a) if a else ry
         centre = base + ry @ (np.array(pivot, np.float64) / 16) + r @ (np.array(offset, np.float64) / 16)
         out.append((centre, half, r, tex, light))
@@ -641,6 +696,8 @@ def model_boxes(kind: str, pos: tuple, yaw: float, head_pitch: float, swing: flo
 
 class Mob(Body):
     """An animal or a zombie."""
+
+    gone = False  # taken out of the world without a trace (a blastcap that burst)
 
     def __init__(self, kind: str, x: float, y: float, z: float, rng: np.random.Generator) -> None:
         super().__init__(x, y, z)
@@ -681,6 +738,21 @@ class Mob(Body):
         self.saddled = False  # a horse that may be ridden
         self.ridden = False  # ... and is, right now (the game moves it: see extras.py)
         self.mode, self.angle, self.phase_t, self.aim = "circle", float(rng.uniform(0, 6.28)), 6.0, (x, y, z)
+        self.tame = False  # a hound that has an owner
+        self.sitting = False  # ... and was told to stay
+        self.fuse = 0.0  # seconds a blastcap has been swelling
+        self.flash = 0.0  # 0..1: drawn so much whiter (it is about to do something)
+        self.swell = 1.0  # drawn so much bigger
+        self.shot_cool = float(rng.uniform(1.0, 3.0))  # seconds until it may throw or spit again
+        self.phase = 1  # a boss: how far the fight has come
+        self.cools: dict = {}  # a boss: seconds until each of its attacks is ready again
+        self.skin = 0  # which coat of its kind it wears (fauna.py)
+        self.pace = 1.0  # a mount: how fast it is for one of its kind
+        self.shorn = 0.0  # a sheep: seconds until its wool is back
+        self.lay = 0.0  # a hen: seconds until the next egg
+        self.shade: tuple | None = None  # where a thing that burns in the sun is making for
+        self.lead: tuple | None = None  # what holds its lead: ("p", pid) a player, ("f", x, y, z) a fence
+        self.perch: int | None = None  # a tame bird: the player (pid, 0 the host) whose shoulder it sits on
 
     @property
     def dead(self) -> bool:
@@ -698,6 +770,11 @@ class Mob(Body):
         mate = self.mate
         if self.love > 0 and mate is not None and not mate.dead and mate.love > 0:
             return mate.x, mate.z, 0.8
+        if self.tame:  # a hound with an owner: stays when told to, else keeps close
+            if self.sitting:
+                return self.x, self.z, 9.0
+            if dist > 3.5:
+                return player.x, player.z, 2.5
         if dist < 9 and getattr(player, "held", 0) in FOOD_OF.get(self.kind, ()):
             return player.x, player.z, 1.6 + self.width / 2
         par = self.parent
@@ -718,11 +795,12 @@ class Mob(Body):
             self.vy -= 0.08
             self.move(world, 0, self.vy, 0)
             return events
-        if self.kind == "wyrm":
-            self._fly(player, events)
+        brain = BRAINS.get(self.kind)
+        if brain is not None:  # the ones that fly, hunt under water or rule a realm (bestiary.py)
+            brain(self, world, player, day, events)
             return events
         self.check_liquids(world)
-        if self.kind == "fish":
+        if self.kind in SWIMMERS:
             self._swim(world)
             return events
         forward = 0.0
@@ -749,18 +827,25 @@ class Mob(Body):
                 events.append("smash")
                 self.attack_cool = 1.2
                 self.attack_anim = 1.0
-        elif (self.hostile or self.angry > 0) and dist < 18 and abs(player.y - self.y) < 8:
+        elif self.burning > 0 and self.shade is not None and self.kind in SUN_BURNS:  # out of the sun first
+            hx, hz = self.shade[0] - self.x, self.shade[1] - self.z
+            self.target_yaw = math.degrees(math.atan2(-hx, hz))
+            forward, speed = (1.0 if math.hypot(hx, hz) > 0.7 else 0.0), 0.3
+        elif (self.hostile or self.angry > 0) and dist < player.seen and abs(player.y - self.y) < 8:
             if self.angry > 0:
                 self.angry -= TICK
                 speed = 0.3
             self.target_yaw = math.degrees(math.atan2(-dx, dz))
             forward = 1.0 if dist > 0.8 else 0.0
             self.head_pitch = 0.0
-            if dist < 0.9 + self.width / 2 and abs(player.y - self.y) < 1.5 and self.attack_cool <= 0:
+            hunt = HUNTS.get(self.kind)
+            if hunt is not None:  # it does not simply bite (bestiary.py)
+                forward = hunt(self, player, dist, events)
+            elif dist < 0.9 + self.width / 2 and abs(player.y - self.y) < 1.5 and self.attack_cool <= 0:
                 events.append("attack")
                 self.attack_cool = 1.0
                 self.attack_anim = 1.0
-            elif self.kind == "spider" and self.on_ground and 2.5 < dist < 6 and self.rng.random() < 0.06:
+            elif self.kind in LEAPERS and self.on_ground and 2.5 < dist < 6 and self.rng.random() < 0.06:
                 self.vy = 0.4  # a spider leaps
                 self.vx += -math.sin(math.radians(self.target_yaw)) * 0.5
                 self.vz += math.cos(math.radians(self.target_yaw)) * 0.5
@@ -816,8 +901,8 @@ class Mob(Body):
             self.vy = self.vy * 0.8 - 0.02
             self.vz *= 0.8
         else:
-            if self.on_ground and forward and (self.hit_wall or (self.kind == "slime" and self.rng.random() < 0.15)):
-                self.vy = 0.42
+            if self.on_ground and forward and (self.hit_wall or (self.kind in SLIMES and self.rng.random() < 0.15)):
+                self.vy = JUMP.get(self.kind, 0.42)
             elif self.on_ground and forward and self.kind in HOP and self.rng.random() < 0.5:
                 self.vy = HOP[self.kind]
             elif self.kind == "parrot" and self.on_ground and forward and self.rng.random() < 0.08:
@@ -827,7 +912,10 @@ class Mob(Body):
             self.move_relative(0, forward, accel)
             self.move(world, self.vx, self.vy, self.vz)
             if self.on_ground:
-                if self.fall > 3 and self.kind not in LIGHT_FOOTED:
+                if self.fall > 0.7 and world.get(math.floor(self.x), math.floor(self.y - 0.2),
+                                                 math.floor(self.z)) == B.SLIME_BLOCK:
+                    self.vy = min(1.2, 0.34 * math.sqrt(self.fall)) + 0.08  # slime throws it back up, unharmed
+                elif self.fall > 3 and self.kind not in LIGHT_FOOTED:
                     self.health -= math.ceil(self.fall - 3)
                     self.hurt = 0.5
                 self.fall = 0.0
@@ -839,11 +927,24 @@ class Mob(Body):
         moved = math.hypot(self.x - self.px, self.z - self.pz)
         self.swing_amount += (min(moved * 4, 1.0) - self.swing_amount) * 0.4
         self.swing += moved * 4 * 2.5
-        # zombies burn in the sun
-        if self.kind == "zombie" and day > 0.5 and not self.in_water:
+        # zombies (and the other dead of the night) burn in the sun: under a roof, in water or in rain they do not
+        if self.kind in SUN_BURNS and day > 0.5 and not self.in_water:
             sky, _ = world.light_at(math.floor(self.x), math.floor(self.y + 1.6), math.floor(self.z))
             if sky >= 15:
-                self.burning = 3.0
+                if self.burning <= 2.5:  # (topped up by halves: a point of harm each half second, not each tick)
+                    self.burning += 0.5
+                if int(self.age * 20) % 10 == 0:  # where is shade, or water?
+                    self.shade = None
+                    y0 = math.floor(self.y)
+                    for k in range(16):
+                        a, r = k * 0.785 + self.yaw, 3.0 if k < 8 else 7.0
+                        sx, sz = self.x + math.cos(a) * r, self.z + math.sin(a) * r
+                        if world.light_at(math.floor(sx), y0 + 1, math.floor(sz))[0] < 15 or \
+                                B.WATERY[world.get(math.floor(sx), y0, math.floor(sz))]:
+                            self.shade = (sx, sz)
+                            break
+            else:
+                self.shade = None
         if self.burning > 0:
             self.burning -= TICK
             if int((self.burning + TICK) * 2) != int(self.burning * 2):
@@ -861,44 +962,6 @@ class Mob(Body):
             self.health = 0
         return events
 
-    def _fly(self, player, events: list) -> None:  # noqa: ANN001 - the Sky Wyrm
-        """Circles high over its altar; now and then dives at where the player stands, then hangs there a few
-        seconds, low and open to blows, before it climbs away again."""
-        self.trail.insert(0, (self.x, self.y, self.z))
-        del self.trail[30:]
-        hx, hy, hz = self.home[:3] if self.home else (self.x, self.y - 20, self.z)
-        self.phase_t -= TICK
-        if self.attack_cool > 0:
-            self.attack_cool -= TICK
-        reach = math.dist((self.x, self.y, self.z), (player.x, player.y + 0.9, player.z))
-        if self.mode == "circle":
-            self.angle += 0.02
-            tx, tz = hx + math.cos(self.angle) * 30, hz + math.sin(self.angle) * 30
-            ty, speed = hy + 20 + math.sin(self.angle * 2) * 4, 0.5
-            if self.phase_t <= 0 and math.hypot(player.x - hx, player.z - hz) < 70:
-                self.mode, self.phase_t, self.aim = "dive", 7.0, (player.x, player.y + 1.0, player.z)
-        elif self.mode == "dive":
-            (tx, ty, tz), speed = self.aim, 0.95
-            if math.dist((self.x, self.y, self.z), self.aim) < 2.5 or self.phase_t <= 0:
-                self.mode, self.phase_t = "rest", 3.5
-            if reach < 3.4 and self.attack_cool <= 0:
-                events.append("attack")
-                self.attack_cool = 1.5
-        else:
-            tx, ty, tz = self.aim[0], self.aim[1] + 1.2 + math.sin(self.age * 3) * 0.3, self.aim[2]
-            speed = 0.12
-            if self.phase_t <= 0:
-                self.mode, self.phase_t = "circle", 6.0 + float(self.rng.uniform(0, 4))
-        dx, dy, dz = tx - self.x, ty - self.y, tz - self.z
-        d = max(math.sqrt(dx * dx + dy * dy + dz * dz), 1e-6)
-        k = min(speed, d) / d
-        self.vx += (dx * k - self.vx) * 0.12
-        self.vy += (dy * k - self.vy) * 0.12
-        self.vz += (dz * k - self.vz) * 0.12
-        self.x, self.y, self.z = self.x + self.vx, self.y + self.vy, self.z + self.vz
-        if abs(self.vx) + abs(self.vz) > 0.02:
-            self.yaw = math.degrees(math.atan2(-self.vx, self.vz))
-
     def _swim(self, world) -> None:  # noqa: ANN001 - a fish: wanders under water, flops and dies out of it
         self.swing += 0.7
         self.swing_amount = 0.35
@@ -908,9 +971,17 @@ class Mob(Body):
                 self.wander = float(self.rng.uniform(1, 4))
                 self.target_yaw = self.yaw + float(self.rng.uniform(-120, 120)) + (180 if self.hit_wall else 0)
                 self.dive = float(self.rng.uniform(-0.04, 0.04))
+            lead = self.parent  # a school keeps to its first fish
+            if lead is not None and not lead.dead and not self.hit_wall:
+                lx, ly, lz = lead.x - self.x, lead.y - self.y, lead.z - self.z
+                if lx * lx + lz * lz > 6.0:
+                    self.target_yaw = math.degrees(math.atan2(-lx, lz))
+                    self.dive = max(-0.06, min(0.06, ly * 0.1))
+                else:
+                    self.target_yaw = lead.yaw
             diff = (self.target_yaw - self.yaw + 180) % 360 - 180
             self.yaw += max(-12.0, min(12.0, diff))
-            self.move_relative(0, 1.0, 0.014)
+            self.move_relative(0, 1.0, SWIM_SPEED.get(self.kind, 0.014))
             self.vy += (self.dive - self.vy) * 0.2
             if not B.WATERY[world.get(math.floor(self.x), math.floor(self.y + 0.9), math.floor(self.z))]:
                 self.vy = min(self.vy, -0.03)  # stay under the surface
@@ -934,11 +1005,13 @@ class Mob(Body):
             return
         self.health -= amount
         self.hurt = 0.5
+        if self.kind in HEAVY:
+            return  # a giant is not thrown back by a blow
         d = math.hypot(self.x - from_x, self.z - from_z) or 1.0
         self.vx += (self.x - from_x) / d * 0.4
         self.vz += (self.z - from_z) / d * 0.4
         self.vy = 0.36
-        if self.kind == "polar_bear":
+        if self.kind in GRUDGE:
             self.angry = 20.0  # a struck bear strikes back
         elif not self.hostile:
             self.panic = 5.0
@@ -951,12 +1024,13 @@ class Mob(Body):
         if self.burning > 0:
             tint = np.maximum(tint, np.array([1.0, 0.7, 0.3]))
         swing = self.swing
-        return model_boxes(self.kind, pos, self.yaw, self.head_pitch, swing, self.swing_amount, tint, self.death,
+        return model_boxes(look_of(self), pos, self.yaw, self.head_pitch, swing, self.swing_amount, tint, self.death,
                            self.attack_anim)
 
     def to_json(self) -> list:
         return [self.kind, round(self.x, 2), round(self.y, 2), round(self.z, 2), round(self.yaw), round(self.health),
-                round(self.baby), int(self.saddled), round(self.breed_rest)]
+                round(self.baby), int(self.saddled), round(self.breed_rest), int(self.tame) + 2 * int(self.sitting),
+                int(self.skin), round(self.pace * 100), round(self.shorn)]
 
     def load_more(self, more: list) -> None:
         """What ``to_json`` writes after the health (worlds saved before there was any have none of it)."""
@@ -965,6 +1039,12 @@ class Mob(Body):
                 self.make_baby(min(float(more[0]), BABY_TIME))
             self.saddled = bool(more[1]) if len(more) > 1 else False
             self.breed_rest = max(0.0, min(float(more[2]), BREED_REST)) if len(more) > 2 else 0.0
+            flags = int(more[3]) if len(more) > 3 and isinstance(more[3], (int, float)) else 0
+            self.tame, self.sitting = bool(flags & 1), bool(flags & 2)
+            if len(more) > 6:  # the coat, the pace and the wool (worlds of the first generator have none of it)
+                self.skin = max(0, min(int(more[4]), 9))
+                self.pace = max(0.7, min(float(more[5]) / 100.0, 1.4))
+                self.shorn = max(0.0, min(float(more[6]), 600.0))
         except (TypeError, ValueError):
             pass
 
@@ -1123,3 +1203,6 @@ class Particles:
 
     def view(self) -> list:
         return [(p[0], p[1], p[2], p[7], p[8]) for p in self.items]
+
+
+from app.arcade.games.blockcraft import bestiary  # noqa: E402, F401 - registers the newer creatures

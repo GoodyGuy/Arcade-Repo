@@ -6,13 +6,16 @@ the match. Icons (abilities, guns, the charge) are drawn in code and kept as pix
 from __future__ import annotations
 
 import math
+import textwrap
+import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 
 from . import config as C
+from . import meshes
 from .config import WEAPONS
-from .models import gun_parts
+from .models import GUN_ACCENT, gun_parts
 
 AL = Qt.AlignmentFlag
 FAMILY = "Bahnschrift"
@@ -26,6 +29,24 @@ CROSS_COLOURS = (("WHITE", (255, 255, 255)), ("GREEN", (80, 255, 120)), ("CYAN",
                  ("YELLOW", (255, 230, 60)), ("PINK", (255, 110, 200)))
 _fonts: dict = {}
 _pix: dict = {}
+DPR = 1.0  # the screen's pixels per unit of the widget: every picture is made at this, so none is ever stretched
+
+
+def set_dpr(v: float) -> None:
+    global DPR
+    DPR = min(max(float(v), 0.5), 8.0)
+
+
+def snap(v: float) -> float:
+    """``v`` moved onto the screen's pixel grid."""
+    return round(v * DPR) / DPR
+
+
+def _blank(w: float, h: float) -> QPixmap:
+    pm = QPixmap(max(math.ceil(w * DPR), 1), max(math.ceil(h * DPR), 1))
+    pm.setDevicePixelRatio(DPR)
+    pm.fill(Qt.GlobalColor.transparent)
+    return pm
 
 
 def fnt(size: float, bold: bool = True) -> QFont:
@@ -156,11 +177,10 @@ def _icon(p: QPainter, kind: str, s: float, col: QColor) -> None:
 
 
 def ability_pix(kind: str, size: int, col: tuple) -> QPixmap:
-    key = ("ab", kind, size, col)
+    key = ("ab", kind, size, col, DPR)
     pm = _pix.get(key)
     if pm is None:
-        pm = QPixmap(size, size)
-        pm.fill(Qt.GlobalColor.transparent)
+        pm = _blank(size, size)
         q = QPainter(pm)
         q.setRenderHint(QPainter.RenderHint.Antialiasing)
         _icon(q, kind, float(size), QColor(*col))
@@ -169,10 +189,38 @@ def ability_pix(kind: str, size: int, col: tuple) -> QPixmap:
     return pm
 
 
+def _mesh_pix(ms, wid: str, w: int, h: int, col: tuple, accent: bool) -> QPixmap:  # noqa: ANN001 - meshes.Mesh
+    """The gun's mesh from the side: its outline filled, its painted stripe in the gun's own colour."""
+    v = ms.verts
+    z, y = v[:, 2], v[:, 1]
+    z0, z1, y0, y1 = float(z.min()), float(z.max()), float(y.min()), float(y.max())
+    k = min((w - 4) / max(z1 - z0, 0.01), (h - 4) / max(y1 - y0, 0.01), w / 1.25)
+    ox = (w - (z1 - z0) * k) / 2 - z0 * k
+    oy = (h + (y1 - y0) * k) / 2 + y0 * k
+    pm = _blank(w, h)
+    q = QPainter(pm)
+    q.setRenderHint(QPainter.RenderHint.Antialiasing)
+    px, py, kind = (ox + z * k).tolist(), (oy - y * k).tolist(), (v[:, 13] % 8).tolist()
+    ac = QColor(*[int(c * 255) for c in GUN_ACCENT.get(wid, (0.8, 0.8, 0.8))])
+    for want, colr in ((False, QColor(*col)), (True, ac)):
+        if want and not accent:
+            break
+        q.setBrush(colr)
+        q.setPen(QPen(colr, 0.6))
+        for i in range(0, len(px) - 2, 3):
+            if (kind[i] > 4.5) == want:
+                q.drawPolygon(QPolygonF([QPointF(px[i], py[i]), QPointF(px[i + 1], py[i + 1]),
+                                         QPointF(px[i + 2], py[i + 2])]))
+    q.end()
+    return pm
+
+
 def weapon_pix(wid: str, w: int, h: int, col: tuple, accent: bool = True) -> QPixmap:
     """The gun from the side."""
-    key = ("gun", wid, w, h, col, accent)
+    key = ("gun", wid, w, h, col, accent, DPR)
     pm = _pix.get(key)
+    if pm is None and meshes.load(wid) is not None:
+        pm = _pix[key] = _mesh_pix(meshes.load(wid), wid, w, h, col, accent)
     if pm is None:
         parts = gun_parts(wid)
         z0 = min(cz - hz for (cx, cy, cz), (hx, hy, hz), _c in parts)
@@ -182,8 +230,7 @@ def weapon_pix(wid: str, w: int, h: int, col: tuple, accent: bool = True) -> QPi
         k = min((w - 4) / max(z1 - z0, 0.01), (h - 4) / max(y1 - y0, 0.01), w / 1.25)
         ox = (w - (z1 - z0) * k) / 2 - z0 * k
         oy = (h + (y1 - y0) * k) / 2 + y0 * k
-        pm = QPixmap(w, h)
-        pm.fill(Qt.GlobalColor.transparent)
+        pm = _blank(w, h)
         q = QPainter(pm)
         base = QColor(*col)
         for i, ((cx, cy, cz), (hx, hy, hz), c) in enumerate(parts):
@@ -205,15 +252,21 @@ def charge_icon(p: QPainter, cx: float, cy: float, s: float, col: QColor) -> Non
 
 # --- the minimap -----------------------------------------------------------------------------------------------------
 
-def minimap_pix(mp, px: int = 6) -> QPixmap:  # noqa: ANN001 - maps.GameMap
-    key = ("map", mp.key, px)
+def minimap_pix(mp, w: float = 0.0, h: float = 0.0) -> QPixmap:  # noqa: ANN001 - maps.GameMap
+    """The map from above, made for a place ``w`` by ``h`` big (0: six pixels a cell) in the screen's own pixels, so
+    it is drawn one to one: every cell edge on a pixel."""
+    dw, dh = (round(w * DPR), round(h * DPR)) if w > 0 and h > 0 else (mp.W * 6, mp.H * 6)
+    key = ("map", mp.key, dw, dh)
     pm = _pix.get(key)
     if pm is not None:
         return pm
-    pm = QPixmap(mp.W * px, mp.H * px)
+    pm = QPixmap(dw, dh)
     pm.fill(QColor(16, 15, 26, 235))
     q = QPainter(pm)
     hl, roof = mp.hl, mp.roofl
+    px, py = dw / mp.W, dh / mp.H
+    xs = [int(x * px) for x in range(mp.W + 1)]
+    ys = [int(y * py) for y in range(mp.H + 1)]
     for y in range(mp.H):
         for x in range(mp.W):
             h = hl[y][x]
@@ -225,16 +278,19 @@ def minimap_pix(mp, px: int = 6) -> QPixmap:  # noqa: ANN001 - maps.GameMap
                 c = QColor(112, 108, 124)
             else:
                 c = QColor(196, 192, 200) if not roof[y][x] else QColor(166, 166, 184)
-            q.fillRect(x * px, y * px, px, px, c)
+            q.fillRect(xs[x], ys[y], xs[x + 1] - xs[x], ys[y + 1] - ys[y], c)
     for k, s in mp.sites.items():
         x0, y0, x1, y1 = s.rect
-        q.fillRect(QRectF(x0 * px, y0 * px, (x1 - x0) * px, (y1 - y0) * px), QColor(255, 198, 46, 60))
-        q.setPen(QPen(QColor(255, 198, 46, 200), 1.5))
-        q.drawRect(QRectF(x0 * px, y0 * px, (x1 - x0) * px, (y1 - y0) * px))
+        box = QRectF(int(x0 * px), int(y0 * py), int((x1 - x0) * px), int((y1 - y0) * py))
+        q.fillRect(box, QColor(255, 198, 46, 60))
+        q.setPen(QPen(QColor(255, 198, 46, 200), max(round(px / 4), 1)))
+        q.drawRect(box)
         q.setFont(fnt(px * 5.5))
         q.setPen(QColor(40, 30, 10, 200))
-        q.drawText(QRectF(x0 * px, y0 * px, (x1 - x0) * px, (y1 - y0) * px), AL.AlignCenter, k)
+        q.drawText(box, AL.AlignCenter, k)
     q.end()
+    if w > 0 and h > 0:
+        pm.setDevicePixelRatio(DPR)
     _pix[key] = pm
     return pm
 
@@ -243,9 +299,8 @@ def draw_minimap(p: QPainter, r: QRectF, g) -> None:  # noqa: ANN001
     m = g.match
     mp = m.map
     v = g.viewer()
-    pm = minimap_pix(mp)
-    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-    p.drawPixmap(r, pm, QRectF(pm.rect()))
+    r = QRectF(snap(r.x()), snap(r.y()), snap(r.width()), snap(r.height()))  # on the pixel grid: drawn one to one
+    p.drawPixmap(r.topLeft(), minimap_pix(mp, r.width(), r.height()))
     kx, ky = r.width() / mp.W, r.height() / mp.H
 
     def at(x: float, y: float) -> QPointF:
@@ -273,7 +328,7 @@ def draw_minimap(p: QPainter, r: QRectF, g) -> None:  # noqa: ANN001
     intel = m.team_ai[v.squad].intel if v.squad in m.team_ai else {}
     jam = v.near_t > 0 and v.near_r < 7.0
     for a in m.actors:
-        if not a.alive:
+        if not a.alive or a.hidden:
             continue
         mine = a.squad == v.squad
         if not mine:
@@ -332,7 +387,7 @@ def draw_top(p: QPainter, w: int, h: int, g, s: float) -> None:  # noqa: ANN001
     text(p, QRectF(cx - 120 * s, 56 * s, 240 * s, 16 * s), sub, 11 * s, DIM, shadow=True)
     cs = 24 * s
     for sq, sign in ((0, -1), (1, 1)):
-        for i, a in enumerate(a for a in m.actors if a.squad == sq):
+        for i, a in enumerate(a for a in m.actors if a.squad == sq and not a.out):
             x = cx + sign * (bw / 2 + 8 * s + i * (cs + 4 * s)) - (cs if sign < 0 else 0)
             r = QRectF(x, 12 * s, cs, cs)
             col = rgba(a.agent.color)
@@ -657,6 +712,27 @@ def draw_banner(p: QPainter, w: int, h: int, g, s: float) -> None:  # noqa: ANN0
         text(p, QRectF(0, y, w, 22 * s), sub, 14 * s, QColor(240, 236, 226, a), shadow=True)
 
 
+def draw_round_end(p: QPainter, w: int, h: int, g, s: float) -> None:  # noqa: ANN001
+    """Between rounds, under the banner: what the player did in the round just played, and who was left standing."""
+    m = g.match
+    st = m.player.stats
+    b = g.round_base
+    dmg, shots, hits, heads = st["damage"] - b[0], st["shots"] - b[1], st["hits"] - b[2], st["heads"] - b[3]
+    if min(dmg, shots, hits, heads) < 0:  # (a new match: the count starts again)
+        return
+    left = [sum(1 for a in m.actors if a.squad == q and a.alive and not a.out) for q in (0, 1)]
+    cells = (("KILLS", str(g.round_kills)), ("DAMAGE", str(int(dmg))), ("HEADSHOTS", str(heads)),
+             ("ACCURACY", f"{round(100 * hits / shots)} %" if shots else "-"), ("LEFT STANDING", f"{left[0]} v {left[1]}"))
+    cw, ch = 128 * s, 50 * s
+    x0, y = w / 2 - cw * len(cells) / 2, 190 * s
+    p.fillRect(QRectF(x0, y, cw * len(cells), ch), QColor(INK.red(), INK.green(), INK.blue(), 205))
+    p.fillRect(QRectF(x0, y, cw * len(cells), 2 * s), ACCENT)
+    for i, (name, val) in enumerate(cells):
+        r = QRectF(x0 + i * cw, y, cw, ch)
+        text(p, QRectF(r.x(), r.y() + 5 * s, cw, 24 * s), val, 19 * s, PAPER)
+        text(p, QRectF(r.x(), r.y() + 29 * s, cw, 16 * s), name, 9.5 * s, DIM)
+
+
 def draw_info(p: QPainter, w: int, h: int, g, s: float, map_rect: QRectF) -> None:  # noqa: ANN001
     """Under the minimap: where you are, what the team is doing, and the buy-phase reminder."""
     m = g.match
@@ -678,9 +754,16 @@ def draw_info(p: QPainter, w: int, h: int, g, s: float, map_rect: QRectF) -> Non
         text(p, QRectF(map_rect.x(), y + 31 * s, 320 * s, 14 * s),
              f"[{g.key_label('call_a')}] CALL A   [{g.key_label('call_b')}] CALL B", 9.5 * s, DIM,
              AL.AlignLeft | AL.AlignVCenter, False, True)
+    if g.net is not None:
+        pings = g.net.pings()
+        mine = "" if g.net.role == "host" else f"  ·  PING {pings.get(m.player.idx, 0)} MS"
+        text(p, QRectF(map_rect.x(), y + 46 * s, 320 * s, 14 * s),
+             ("HOSTING" if g.net.role == "host" else "ONLINE") + f"  ·  {len(pings)} PLAYERS{mine}", 9.5 * s, DIM,
+             AL.AlignLeft | AL.AlignVCenter, False, True)
     if m.phase == "buy" and v is m.player and g.overlay is None:
         text(p, QRectF(0, h * 0.74, w, 22 * s),
-             f"[{g.key_label('buy')}] BUY      [{g.key_label('ready')}] READY", 15 * s, ACCENT, shadow=True)
+             f"[{g.key_label('buy')}] BUY      [{g.key_label('ready')}] READY" if g.net is None else
+             f"[{g.key_label('buy')}] BUY, AND READY THERE      [ENTER] CHAT", 15 * s, ACCENT, shadow=True)
 
 
 def draw_spectate(p: QPainter, w: int, h: int, g, s: float) -> None:  # noqa: ANN001
@@ -700,6 +783,10 @@ def draw_scoreboard(p: QPainter, w: int, h: int, g, s: float, final: bool = Fals
          PAPER, AL.AlignLeft | AL.AlignVCenter)
     cols = (("", 0.0), ("AGENT", 0.24), ("K", 0.44), ("D", 0.52), ("A", 0.6), ("HS%", 0.68), ("DMG", 0.78),
             ("ULT", 0.9))
+    pings = g.net.pings() if g.net is not None else {}
+    if pings:
+        text(p, QRectF(x, y + 8 * s, pw - 20 * s, 30 * s), f"ONLINE  ·  {len(pings)} PLAYERS", 11 * s, ACCENT,
+             AL.AlignRight | AL.AlignVCenter)
     yy = y + 44 * s
     for sq in (0, 1):
         col = ALLY if sq == 0 else ENEMY
@@ -710,7 +797,7 @@ def draw_scoreboard(p: QPainter, w: int, h: int, g, s: float, final: bool = Fals
         for label, fx in cols[2:]:
             text(p, QRectF(x + pw * fx, yy, 60 * s, 22 * s), label, 10 * s, DIM)
         yy += 26 * s
-        team = sorted((a for a in m.actors if a.squad == sq), key=lambda a: -a.kills)
+        team = sorted((a for a in m.actors if a.squad == sq and not a.out), key=lambda a: -a.kills)
         for a in team:
             if a is m.player:
                 p.fillRect(QRectF(x + 14 * s, yy, pw - 28 * s, 26 * s), QColor(255, 255, 255, 22))
@@ -718,6 +805,9 @@ def draw_scoreboard(p: QPainter, w: int, h: int, g, s: float, final: bool = Fals
             text(p, QRectF(x + 18 * s, yy + 4 * s, 18 * s, 18 * s), a.agent.name[0], 11 * s, INK)
             nc = PAPER if a.alive or final else QColor(120, 120, 135)
             text(p, QRectF(x + 44 * s, yy, 150 * s, 26 * s), a.name, 13 * s, nc, AL.AlignLeft | AL.AlignVCenter)
+            if a.idx in pings:  # online: the people in the game, and how far away each is
+                text(p, QRectF(x + 44 * s, yy, pw * 0.24 - 52 * s, 26 * s), f"{pings[a.idx]} ms", 9.5 * s, ACCENT,
+                     AL.AlignRight | AL.AlignVCenter, False)
             text(p, QRectF(x + pw * 0.24, yy, 120 * s, 26 * s), f"{a.agent.name} · {a.agent.role}", 10.5 * s, DIM,
                  AL.AlignLeft | AL.AlignVCenter, False)
             hs = f"{int(100 * a.stats['heads'] / a.kills)}" if a.kills else "-"
@@ -736,7 +826,7 @@ def draw_match_end(p: QPainter, w: int, h: int, g, s: float) -> None:  # noqa: A
     text(p, QRectF(0, 40 * s, w, 80 * s), "VICTORY" if won else "DEFEAT", 68 * s, ALLY if won else ENEMY, shadow=True)
     draw_scoreboard(p, w, h, g, s, final=True)
     if g.screen_t > 1.5:
-        text(p, QRectF(0, h - 60 * s, w, 24 * s), "ENTER: BACK TO THE MENU", 14 * s, ACCENT, shadow=True)
+        text(p, QRectF(0, h - 60 * s, w, 24 * s), g.end_hint(), 14 * s, ACCENT, shadow=True)
 
 
 # --- the buy menu ----------------------------------------------------------------------------------------------------
@@ -875,6 +965,54 @@ def warm(p: QPainter, h: int, agent) -> None:  # noqa: ANN001
 
 # --- everything ------------------------------------------------------------------------------------------------------
 
+def draw_chat(p: QPainter, g, s: float, x: float, bottom: float, width: float, rows: int,  # noqa: ANN001
+              keep: bool = False):  # noqa: ANN202
+    """The last lines of chat, the newest lowest, ending at ``bottom``; the line being typed under them. Lines fade
+    after a while unless ``keep`` (the lobby) or a line is being typed. Gives the typing line's rectangle."""
+    net = g.net
+    lh = 19 * s
+    typing = g.chat_on is not None
+    box = QRectF(x, bottom - 26 * s, width, 26 * s)
+    if typing:
+        panel(p, box, 215, ACCENT)
+        tag = "TEAM" if g.chat_on == "team" else "ALL"
+        text(p, QRectF(x + 10 * s, box.y(), 52 * s, box.height()), tag, 10.5 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+        shown = g.chat_text[-56:] + ("|" if int(time.monotonic() * 2) % 2 else " ")
+        text(p, QRectF(x + 58 * s, box.y(), width - 64 * s, box.height()), shown, 11.5 * s, PAPER,
+             AL.AlignLeft | AL.AlignVCenter, False)
+        text(p, QRectF(x, bottom + 2 * s, width, 16 * s), "ENTER: SEND    TAB: TEAM / ALL    ESC: CANCEL", 8.5 * s, DIM,
+             AL.AlignLeft | AL.AlignVCenter, False)
+    elif keep:
+        panel(p, box, 150)
+        text(p, QRectF(x + 10 * s, box.y(), width, box.height()), "ENTER: WRITE TO EVERYBODY HERE", 9.5 * s, DIM,
+             AL.AlignLeft | AL.AlignVCenter, False)
+    mine = g.match.player.squad if g.match is not None and g.screen == "play" else -1
+    now = time.monotonic()
+    out: list = []  # (text, colour, alpha), the newest first
+    for when, name, sq, team, dead, said in reversed(net.chat):
+        age = now - when
+        if age > 12.0 and not (typing or keep):
+            break
+        alpha = 255 if typing or keep else int(255 * min((12.0 - age) / 1.5, 1.0))
+        if sq == -2:
+            head, col = "", DIM
+        else:
+            head = ("(TEAM) " if team else "") + ("(DEAD) " if dead else "") + name + ":  "
+            col = PAPER if sq < 0 or mine < 0 else (ALLY if sq == mine else ENEMY)
+        part = textwrap.wrap(head + said, 62) or [""]
+        out.extend((t, col, alpha) for t in reversed(part))
+        if len(out) >= rows:
+            break
+    y = box.y() - 4 * s - lh
+    for line, col, alpha in out[:rows]:
+        tw = min(len(line) * 7.2 * s + 16 * s, width)
+        p.fillRect(QRectF(x, y, tw, lh - 1), QColor(INK.red(), INK.green(), INK.blue(), int(alpha * 0.62)))
+        text(p, QRectF(x + 8 * s, y, width - 12 * s, lh), line, 11 * s, QColor(col.red(), col.green(), col.blue(), alpha),
+             AL.AlignLeft | AL.AlignVCenter, False)
+        y -= lh
+    return box
+
+
 def draw_hud(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
     s = h / 780.0
     m = g.match
@@ -895,10 +1033,14 @@ def draw_hud(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
         draw_abilities(p, w, h, g, s)
         draw_ammo(p, w, h, g, s)
     draw_prompts(p, w, h, g, s)
+    if g.net is not None and m.phase != "over":  # (offline there is nobody to write to: no chat)
+        draw_chat(p, g, s, 22 * s, h - 118 * s, 470 * s, 6)
     if v is not m.player and m.phase != "over":
         draw_spectate(p, w, h, g, s)
     if m.phase != "over":
         draw_banner(p, w, h, g, s)
+    if m.phase == "end" and getattr(m, "me", 0) >= 0:
+        draw_round_end(p, w, h, g, s)
     if g.kill_note is not None:
         txt, left = g.kill_note
         text(p, QRectF(0, h * 0.58, w, 24 * s), txt, 15 * s, QColor(255, 255, 255, int(255 * min(left / 0.4, 1.0))),
