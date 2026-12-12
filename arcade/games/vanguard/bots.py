@@ -50,6 +50,7 @@ class Brain:
         self.stuck_t = 0.0
         self.last = (0.0, 0.0)
         self.unstick = 0.0
+        self.hem_t = 0.0  # backed against something in a fight: no more backing off for this long
         self.hold_t = 0.0
         self.snap_t = 0.0
         self.w1 = self.w2 = self.wu = self.wm = False
@@ -130,13 +131,13 @@ class Brain:
                     best, bd = i, d
             if best is not None:
                 pk = m.packs[best]
-                self.goal = (("pack", best), pk["x"], pk["y"], pk["z"])
+                self.goal = (pk["key"], pk["x"], pk["y"], pk["z"])
                 self.spot = (pk["x"], pk["y"])
                 self.retreat = True
                 return
-        if m.mode == "control":
-            rad = {"tank": 1.9, "damage": 3.6, "support": 4.3}[role]
-            self.goal = (("point",), ox, oy, oz)
+        if m.mode == "control" or m.point_phase:
+            rad = min({"tank": 1.9, "damage": 3.6, "support": 4.3}[role], m.md.point[2] * 0.72)  # on it, however small
+            self.goal = (("point", m.area), ox, oy, oz)  # control: a route per place the point can be
             self.spot = (ox + math.cos(self.slot) * rad, oy + math.sin(self.slot) * rad)
         else:
             attack = a.team == m.attack_team
@@ -317,19 +318,34 @@ class Brain:
         key, gx, gy, gz = self.goal
         sx, sy = self.spot
         ds = math.hypot(sx - a.x, sy - a.y)
-        if ds < 0.7:
-            return False
         w = m.world
-        if ds < 5.0 and abs(w.floor_at(sx, sy, a.z + 1.0) - a.z) < 1.2 and w.los(a.x, a.y, a.z + 0.5, sx, sy, a.z + 0.5):
+        level = w.floor_at(sx, sy, gz + 1.0)  # the spot's own floor (under a bridge is not on it)
+        if ds < 0.7 and abs(level - a.z) < 1.6:
+            return False
+        if ds < 5.0 and abs(level - a.z) < 1.2 and w.los(a.x, a.y, a.z + 0.5, sx, sy, a.z + 0.5):
             self._go(sx - a.x, sy - a.y)
             return True
         nxt = w.downhill(w.field(key, gx, gy, gz), a.x, a.y, a.z)
+        if a.on_ground and (level if nxt is None else nxt[2]) < a.z - 1.0 and w.floor_at(a.x, a.y, a.z) < a.z - 1.0:
+            # held up by the rim of a roof or a crate while the way goes on below: step clear of it (the way from
+            # the ground under the rim led back in under it, and a bot stood there turning for good)
+            cx, cy = int(a.x), int(a.y)
+            ox = oy = 0
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                if abs(w.floor_at(cx + dx + 0.5, cy + dy + 0.5, a.z) - a.z) < 0.3:
+                    ox, oy = ox - dx, oy - dy
+            if ox or oy:
+                self._go(ox, oy)
+                return True
         if nxt is None:
             self._go(sx - a.x, sy - a.y)
             return True
         nx, ny, nz, left = nxt
         if left < 1.5:
-            self._go(sx - a.x, sy - a.y)
+            if a.z > level + 1.6:  # on a roof right over its place: off the edge, away from the middle
+                self._go(a.x - gx + 1e-3, a.y - gy)
+            else:
+                self._go(sx - a.x, sy - a.y)
             return True
         self._go(nx - a.x, ny - a.y)
         if nz > a.z + STEP - 0.05 and a.on_ground and math.hypot(nx - a.x, ny - a.y) < 1.5:
@@ -356,14 +372,17 @@ class Brain:
             pref = a.hero.pref_range
             far = math.hypot(self.spot[0] - a.x, self.spot[1] - a.y)
             leash = 5.0 if a.hero.role == "tank" else (9.0 if a.hero.role == "support" else 12.0 + pref * 0.4)
-            if far > leash or (a.hero.role != "damage" and far > 2.5 and d > pref):
+            hemmed = self.hem_t > 0.0
+            if hemmed:
+                self.hem_t -= dt
+            if far > leash or (a.hero.role != "damage" and far > 2.5 and d > pref) or (hemmed and far > 1.5):
                 moving = self._route(m, dt)  # the objective (or the tank) first
             else:
                 ux, uy = (t.x - a.x) / d, (t.y - a.y) / d
                 radial = 0.0
                 if d > pref + 3.0 and far < leash - 2.0:
                     radial = 1.0
-                elif d < pref - 3.0 and pref > 8.0:
+                elif d < pref - 3.0 and pref > 8.0 and not hemmed:
                     radial = -1.0
                 self.strafe_t -= dt
                 if self.strafe_t <= 0.0 or a.blocked:
@@ -380,6 +399,8 @@ class Brain:
             if self.stuck_t > 0.45:
                 if math.hypot(a.x - self.last[0], a.y - self.last[1]) < 0.3:
                     self.unstick = 0.5
+                    # (keeping its distance from somebody near, a bot backed into a corner and stayed there)
+                    self.hem_t = 3.0
                     self.strafe = -self.strafe
                 self.last = (a.x, a.y)
                 self.stuck_t = 0.0

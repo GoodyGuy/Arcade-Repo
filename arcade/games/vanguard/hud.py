@@ -211,7 +211,11 @@ def draw(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001 - game.Vanguar
     _damage_dirs(p, w, h, s, me)
     _top(p, w, h, s, g, m, me)
     _feed(p, w, h, s, m, me)
-    _banners(p, w, h, s, m)
+    fly = g.fly_in()
+    if fly is not None:
+        _area_card(p, w, h, s, m, fly)
+    else:
+        _banners(p, w, h, s, m)
     if m.phase != "over":
         _vitals(p, w, h, s, g, m, me)
         _abilities(p, w, h, s, g, m, me)
@@ -263,7 +267,7 @@ def _objective_marker(p, w, h, s, m, me, r) -> None:  # noqa: ANN001
     ox, oy, oz = m.objective_pos()
     pt = r.project(ox, oy, oz + 3.2)
     d = math.hypot(ox - me.x, oy - me.y)
-    if d < (6.5 if m.mode == "control" else CART_RADIUS + 1.0) or m.phase == "over":
+    if d < (6.5 if (m.mode == "control" or m.point_phase) else CART_RADIUS + 1.0) or m.phase == "over":
         return
     if pt is None:
         return
@@ -388,7 +392,9 @@ def _top(p, w, h, s, g, m, me) -> None:  # noqa: ANN001
                                                ("HOLD THE POINT" if m.owner == mine else "TAKE THE POINT"))
         if m.overtime:
             sub = "OVERTIME"
-        text(p, QRectF(cx - 140 * s, y0 + 64 * s, 280 * s, 20 * s), f"ROUND {m.round}   {sub}", 14 * s,
+        place = m.area_name()
+        text(p, QRectF(cx - 200 * s, y0 + 64 * s, 400 * s, 20 * s),
+             f"ROUND {m.round}" + (f"  ·  {place}" if place else "") + f"   {sub}", 14 * s,
              col(GOLD) if (m.overtime or m.contested) else QColor(255, 255, 255, 220), A.AlignCenter)
     else:
         attack = m.attack_team == mine
@@ -397,16 +403,35 @@ def _top(p, w, h, s, g, m, me) -> None:  # noqa: ANN001
         p.setBrush(QColor(0, 0, 0, 150))
         p.drawRect(bar)
         k = m.progress()
+        if m.point_phase:  # hybrid, the point first: three parts, each kept once filled
+            k = 0.0
+            for i in range(3):
+                seg = QRectF(bar.left() + bar.width() * i / 3 + 1.5 * s, bar.top() - 3 * s, bar.width() / 3 - 3 * s,
+                             bar.height() + 6 * s)
+                p.setBrush(QColor(0, 0, 0, 170))
+                p.drawRect(seg)
+                f3 = min(max(m.cap * 3 - i, 0.0), 1.0)
+                if f3 > 0.0:
+                    p.setBrush(tc if m.cap_lock * 3 >= i + 0.99 else col(GOLD))
+                    p.drawRect(QRectF(seg.left(), seg.top(), seg.width() * f3, seg.height()))
+        if m.half == 2 and m.half_log and not m.point_phase:  # the mark the other team set in the first half
+            _t1, done1, prog1, _s1 = m.half_log[0]
+            d1 = m.cart_len if done1 else prog1 - (1.0 if m.mode == "hybrid" else 0.0)
+            if d1 > 0.0:
+                x1 = bar.left() + bar.width() * min(d1 / max(m.cart_len, 1e-6), 1.0)
+                p.setBrush(ec if attack else ac)
+                p.drawRect(QRectF(x1 - 1.5 * s, bar.top() - 8 * s, 3 * s, bar.height() + 16 * s))
         p.setBrush(tc)
         p.drawRect(QRectF(bar.left(), bar.top(), bar.width() * k, bar.height()))
-        for i, d in enumerate(m.md.checkpoints):
+        for i, d in enumerate(() if m.point_phase else m.md.checkpoints):
             x = bar.left() + bar.width() * d / m.cart_len
             p.setBrush(col(GOLD) if i >= m.cp else tc)
             p.drawPolygon(QPolygonF([QPointF(x, bar.top() - 5 * s), QPointF(x + 5 * s, bar.center().y()),
                                      QPointF(x, bar.bottom() + 5 * s), QPointF(x - 5 * s, bar.center().y())]))
         x = bar.left() + bar.width() * k
         p.setBrush(QColor(255, 255, 255))
-        p.drawRect(QRectF(x - 4 * s, bar.top() - 4 * s, 8 * s, bar.height() + 8 * s))
+        if not m.point_phase:
+            p.drawRect(QRectF(x - 4 * s, bar.top() - 4 * s, 8 * s, bar.height() + 8 * s))
         t = max(m.time_left, 0.0)
         text(p, QRectF(cx - 60 * s, y0 + 2 * s, 120 * s, 30 * s), f"{int(t) // 60}:{int(t) % 60:02d}", 26 * s,
              col(GOLD) if (m.overtime or t < 30) else QColor(255, 255, 255), A.AlignCenter, italic=True)
@@ -418,7 +443,18 @@ def _top(p, w, h, s, g, m, me) -> None:  # noqa: ANN001
         sub = "OVERTIME" if m.overtime else ("CONTESTED" if m.contested else (
             ("MOVING" if m.cart_moving > 0 else ("ROLLING BACK" if m.cart_moving < 0 else
                                                  ("ESCORT THE CART" if attack else "STOP THE CART")))))
-        text(p, QRectF(cx - 140 * s, y0 + 64 * s, 280 * s, 20 * s), sub, 14 * s,
+        if m.point_phase and not (m.overtime or m.contested):
+            sub = "TAKE THE POINT" if attack else "HOLD THE POINT"
+        if m.halves > 1:
+            note = ""
+            if m.half == 2 and m.half_log:
+                _t1, done1, _p1, s1 = m.half_log[0]
+                left1 = max(s1 - m.live_t, 0.0)
+                note = f"  ·  {int(left1) // 60}:{int(left1) % 60:02d} TO BEAT" if done1 else "  ·  PASS THEIR MARK"
+                if not attack:
+                    note = "  ·  HOLD THEM SHORT" if not done1 else note
+            sub = f"HALF {m.half}{note}   {sub}"
+        text(p, QRectF(cx - 220 * s, y0 + 64 * s, 440 * s, 20 * s), sub, 14 * s,
              col(GOLD) if (m.overtime or m.contested) else QColor(255, 255, 255, 220), A.AlignCenter)
     # both teams
     size = 40 * s
@@ -484,6 +520,24 @@ def _feed(p, w, h, s, m, me) -> None:  # noqa: ANN001
         text(p, r.adjusted(14 * s, 0, -14 * s, 0), ("★ " if cl[1] else "⚠ ") + cl[0], 15 * s, c,
              A.AlignRight | A.AlignVCenter, italic=True)
         y += 29 * s
+
+
+def _area_card(p, w, h, s, m, k: float) -> None:  # noqa: ANN001
+    """Control: the title card of this round's place, over the fly-in."""
+    al = int(255 * max(min(k / 0.12, 1.0, (1.0 - k) / 0.18), 0.0))
+    r = QRectF(0, h * 0.66, w, 118 * s)
+    g = QLinearGradient(r.topLeft(), r.topRight())
+    g.setColorAt(0, QColor(0, 0, 0, 0))
+    g.setColorAt(0.5, QColor(10, 14, 26, int(al * 0.78)))
+    g.setColorAt(1, QColor(0, 0, 0, 0))
+    p.fillRect(r, g)
+    p.fillRect(QRectF(w / 2 - 150 * s, r.top() + 34 * s, 300 * s, 2 * s), QColor(255, 196, 64, al))
+    text(p, QRectF(0, r.top() + 6 * s, w, 24 * s), f"ROUND {m.round}   ·   {m.md.name}", 17 * s,
+         QColor(255, 255, 255, int(al * 0.85)), A.AlignCenter, bold=False)
+    text(p, QRectF(0, r.top() + 40 * s, w, 54 * s), m.area_name(), 46 * s, QColor(255, 255, 255, al), A.AlignCenter,
+         italic=True)
+    text(p, QRectF(0, r.top() + 92 * s, w, 20 * s), "Take the point and hold it", 15 * s,
+         QColor(255, 255, 255, int(al * 0.7)), A.AlignCenter, bold=False)
 
 
 def _banners(p, w, h, s, m) -> None:  # noqa: ANN001
@@ -680,8 +734,9 @@ def scoreboard(p: QPainter, w: int, h: int, g, top: float = 0.2) -> None:  # noq
                 p.drawImage(QRectF(x0 + 12 * s, y + 2 * s, rowh - 4 * s, rowh - 4 * s), img)
             icon(p, a.hero.role, QRectF(x0 + 48 * s, y + 7 * s, 16 * s, 16 * s), col(ROLE_RGB[a.hero.role]))
             text(p, QRectF(x0 + 72 * s, y, 110 * s, rowh), a.name, 16 * s, col(rgb))
-            text(p, QRectF(x0 + 180 * s, y, 110 * s, rowh), a.hero.name, 14 * s, QColor(255, 255, 255, 200),
-                 bold=False)
+            tag = g.net_tag(a)  # online: who plays it (their ping, or "bot")
+            text(p, QRectF(x0 + 180 * s, y, 110 * s, rowh), a.hero.name + (f"  ·  {tag}" if tag else ""), 14 * s,
+                 QColor(255, 255, 255, 200), bold=False)
             st = a.stats
             for (label, cx), v in zip(cols, (st.elims, st.assists, st.deaths, int(st.damage), int(st.healing)),
                                       strict=True):
@@ -740,6 +795,82 @@ def hero_picker(p: QPainter, w: int, h: int, g, current: str, hover: str | None,
          QColor(255, 255, 255, 160), A.AlignCenter, bold=False)
 
 
+def chat(p: QPainter, h: int, g, x: float, bottom: float, width: float, my_team: int,  # noqa: ANN001
+         top: float = 0.0, keep: bool = False) -> None:
+    """Online chat, stacked up from ``bottom``: the line being typed (when open) and the last lines above it, which
+    fade unless the line is open (``keep``: never, as in the lobby). Nothing is drawn above ``top``."""
+    on, box = g.online, g.chat
+    if on is None:
+        return
+    s = h / 780.0
+    y = bottom
+    p.setPen(NOPEN)
+    if box.open:
+        r = QRectF(x, y - 28 * s, width, 28 * s)
+        p.setBrush(QColor(8, 12, 24, 215))
+        p.drawRect(r)
+        team = box.scope == "team"
+        p.setBrush(col(ALLY_RGB) if team else col(GOLD))
+        p.drawRect(QRectF(x, r.top(), 3 * s, r.height()))
+        text(p, QRectF(x + 10 * s, r.top(), 50 * s, r.height()), "TEAM" if team else "ALL", 13 * s,
+             col(ALLY_RGB) if team else col(GOLD), shadow=False)
+        p.setFont(fnt(14 * s, False))
+        shown = box.text + ("|" if int(g.time * 2.5) % 2 == 0 else " ")
+        shown = p.fontMetrics().elidedText(shown, Qt.TextElideMode.ElideLeft, int(width - 70 * s))
+        text(p, QRectF(x + 58 * s, r.top(), width - 66 * s, r.height()), shown, 14 * s, QColor(255, 255, 255),
+             bold=False, shadow=False)
+        text(p, QRectF(x, r.bottom() + 2 * s, width, 16 * s),
+             f"Enter: send   ·   Tab: team / all   ·   Esc: cancel   ·   {len(box.text)}/120", 11 * s,
+             QColor(255, 255, 255, 170), bold=False)
+        y = r.top() - 6 * s
+    lh = 19 * s
+    for (name, team, txt, scope, _t), k in reversed(on.chat.recent(box.open or keep)):
+        if scope == "sys":
+            head, hc = "", QColor(255, 255, 255, int(170 * k))
+        else:
+            head = ("[TEAM] " if scope == "team" else "") + name + ": "
+            hc = col(ALLY_RGB if team == my_team else ENEMY_RGB, int(255 * k))
+        p.setFont(fnt(13.5 * s, True))
+        fm = p.fontMetrics()
+        hw = fm.horizontalAdvance(head)
+        lines, cur = [], ""  # the words, wrapped (the first line starts after the name)
+        for word in txt.split(" "):
+            while fm.horizontalAdvance(word) > width - hw - 12 * s and len(word) > 1:  # one long word: cut it
+                cut = max(int(len(word) * (width - hw - 12 * s) / fm.horizontalAdvance(word)) - 1, 1)
+                lines.append((cur + " " + word[:cut]).strip())
+                cur, word = "", word[cut:]
+            trial = (cur + " " + word).strip()
+            if cur and fm.horizontalAdvance(trial) > width - hw - 12 * s:
+                lines.append(cur)
+                cur = word
+            else:
+                cur = trial
+        lines.append(cur)
+        lines = lines[:4]
+        y -= lh * len(lines) + 3 * s
+        if y < top:
+            break
+        p.setPen(NOPEN)
+        p.setBrush(QColor(8, 12, 24, int(120 * k)))
+        p.drawRect(QRectF(x, y, width, lh * len(lines) + 2 * s))
+        if head:
+            text(p, QRectF(x + 6 * s, y, hw + 4 * s, lh), head, 13.5 * s, hc)
+        for i, ln in enumerate(lines):
+            text(p, QRectF(x + 6 * s + hw, y + i * lh, width - hw - 8 * s, lh), ln, 13.5 * s,
+                 QColor(255, 255, 255, int((235 if scope != "sys" else 170) * k)), bold=scope == "sys")
+
+
+def half_story(m, hl) -> str:  # noqa: ANN001
+    """What the attackers of one half did, in words."""
+    _team, done, prog, secs = hl
+    if done:
+        return f"brought the cart home in {int(secs) // 60}:{int(secs) % 60:02d}"
+    if m.mode == "hybrid" and prog < 1.0:
+        return f"took {int(round(prog * 3))} of 3 parts of the point"
+    d = prog - (1.0 if m.mode == "hybrid" else 0.0)
+    return f"pushed the cart {int(d)} m ({int(100 * d / max(m.cart_len, 1e-6))}% of the way)"
+
+
 def result(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
     m = g.match
     s = h / 780.0
@@ -748,17 +879,41 @@ def result(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
     p.fillRect(QRectF(0, 0, w, h), QColor(8, 12, 24, int(150 * k)))
     c = col(ALLY_RGB if won else ENEMY_RGB, int(255 * k))
     text(p, QRectF(0, h * 0.06, w, 80 * s), "VICTORY" if won else "DEFEAT", 76 * s, c, A.AlignCenter, italic=True)
+    story = []
     if m.mode == "control":
         sub = f"{m.md.name}   ·   rounds {m.wins[m.player.team]} - {m.wins[1 - m.player.team]}"
+        story = ["   ·   ".join(f"R{i + 1} {m.areas[a][0] if 0 <= a < len(m.areas) else ''}: "
+                                + ("won" if t == m.player.team else "lost") for i, (a, t) in enumerate(m.round_log))]
     else:
         sub = f"{m.md.name}   ·   cart {int(m.progress() * 100)}% of the way"
+        if m.halves > 1:
+            sub = m.md.name
+            story = [f"HALF {i + 1}   {'YOUR TEAM' if hl[0] == m.player.team else 'THE ENEMY'} {half_story(m, hl)}"
+                     for i, hl in enumerate(m.half_log)]
     text(p, QRectF(0, h * 0.06 + 82 * s, w, 24 * s), sub, 17 * s, QColor(255, 255, 255, int(220 * k)), A.AlignCenter,
          bold=False)
+    for i, line in enumerate(story):  # the match, round by round or half by half
+        text(p, QRectF(0, h * 0.06 + (106 + i * 18) * s, w, 18 * s), line, 13 * s, QColor(255, 255, 255, int(200 * k)),
+             A.AlignCenter, bold=False)
     if m.over_t > 0.8:
         scoreboard(p, w, h, g, 0.24)
     if m.over_t > 2.0:
-        text(p, QRectF(0, h - 44 * s, w, 24 * s), "Enter / click: continue", 16 * s, QColor(255, 255, 255, 220),
-             A.AlignCenter)
+        on = g.online
+        line = "Enter / click: continue" if on is None else (
+            "Enter / click: back to the lobby with everybody" if on.is_host else "Enter / click: back to the lobby")
+        text(p, QRectF(0, h - 44 * s, w, 24 * s), line, 16 * s, QColor(255, 255, 255, 220), A.AlignCenter)
+
+
+def net_line(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
+    """Online: a small read-out in the corner (the ping, how many play)."""
+    on = g.online
+    s = h / 780.0
+    n = len(on.people()) if on.is_host or on.info else 1
+    if on.is_host:
+        line = f"HOSTING  ·  {n} player{'s' if n != 1 else ''}"
+    else:
+        line = f"ONLINE  ·  ping {int(on.ping() * 1000)} ms  ·  {n} players"
+    text(p, QRectF(12 * s, 6 * s, 400 * s, 18 * s), line, 11 * s, QColor(255, 255, 255, 170))
 
 
 def minimap_track(md) -> list:  # noqa: ANN001

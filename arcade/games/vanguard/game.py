@@ -9,14 +9,15 @@ import random
 import time
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
 from app.arcade.base import ArcadeGame
 
-from . import hud, maps, scene
+from . import chat as CH
+from . import hud, maps, online, scene
 from . import models as M
-from .data import ALLY_RGB, DIFFICULTIES, ENEMY_RGB, HERO_ORDER, HEROES, MODES
+from .data import ALLY_RGB, DIFFICULTIES, ENEMY_RGB, HERO_ORDER, HEROES, MODES, SKILL
 from .gfx import Renderer
 from .menus import CROSS, Menu
 from .sim import Controls, Match
@@ -26,6 +27,7 @@ from .world import World
 K = Qt.Key
 LOOK = 0.0022  # radians per pixel of mouse at the arcade's sensitivity 1.0
 KEY_TURN = 2.4  # radians per second with the arrow keys at turn speed 1.0
+FLY_TIME = 3.2  # control: seconds of title card and fly-in when a round's place is new
 TIPS = ("Stand on the objective: eliminations only matter because they clear it.",
         "Your ultimate charges from damage and from healing. Use it when the teams meet, not after.",
         "Hurt? Health packs sit on the side routes, and your spawn room heals you fast.",
@@ -36,17 +38,18 @@ TIPS = ("Stand on the objective: eliminations only matter because they clear it.
 
 
 def default_settings() -> dict:
-    return {"fov": 95, "shadows": 2, "outlines": True, "cross": 0, "names": True}
+    return {"fov": 95, "quality": 2, "shadows": 2, "outlines": True, "cross": 0, "names": True}
 
 
 def default_cfg() -> dict:
-    return {"mode": "control", "map": "marigold", "side": "attack", "difficulty": "Regular", "hero": "dozer"}
+    return {"mode": "control", "map": "marigold", "side": "attack", "difficulty": "Regular", "hero": "dozer",
+            "halves": "two"}
 
 
 def default_stats() -> dict:
     return {"matches": 0, "wins": 0, "losses": 0, "elims": 0, "final": 0, "assists": 0, "deaths": 0, "damage": 0,
             "healing": 0, "ults": 0, "best_elims": 0, "time": 0.0,
-            "modes": {"control": [0, 0], "escort": [0, 0]},
+            "modes": {"control": [0, 0], "escort": [0, 0], "hybrid": [0, 0]},
             "heroes": {h: {"matches": 0, "wins": 0, "time": 0.0, "elims": 0, "deaths": 0} for h in HERO_ORDER}}
 
 
@@ -89,16 +92,29 @@ class VanguardGame(ArcadeGame):
         self.fire = self.alt = False
         self.sway = [0.0, 0.0]
         self.paint_ms = 0.0
+        self._beat = 0.0  # low health: when the next heartbeat sounds
+        self._fly_area, self._fly_t0 = -1, 0.0  # control: the place whose fly-in was begun, and when
+        self.chat = CH.Box()  # the chat line being typed (online only)
         self._src: dict = {}  # hero id -> square render
         self._round: dict = {}
         self._counted = False
         self._hero_time: dict = {}
         self._tip = TIPS[0]
+        # online: a game being hosted (online.HostGame) or one joined (online.JoinGame); None in single player
+        self.online = None
+        self.net_name = "Player"
+        self.net_addr = ""  # the last address (or join code) typed
+        self.net_error = ""  # why the last try to host or join failed, for the menu
+        self._bg_last = time.perf_counter()
+        self._bg = QTimer(self)  # online, the match goes on while the arcade has the game paused
+        self._bg.setInterval(16)
+        self._bg.timeout.connect(self._bg_step)
         self.apply_settings()
 
     # --- saving -----------------------------------------------------------------------------------------------
     def save_state(self) -> dict:
-        return {"version": 1, "settings": dict(self.settings), "cfg": dict(self.cfg), "stats": self.stats}
+        return {"version": 1, "settings": dict(self.settings), "cfg": dict(self.cfg), "stats": self.stats,
+                "net": {"name": self.net_name, "address": self.net_addr}}
 
     def load_state(self, data: dict) -> None:
         data = data if isinstance(data, dict) else {}
@@ -111,6 +127,7 @@ class VanguardGame(ArcadeGame):
                 self.settings[k] = v
         self.settings["fov"] = min(max(self.settings["fov"], 70), 110)
         self.settings["shadows"] = min(max(self.settings["shadows"], 0), 2)
+        self.settings["quality"] = min(max(self.settings["quality"], 0), 2)
         self.settings["cross"] = min(max(self.settings["cross"], 0), len(CROSS) - 1)
         cfg = data.get("cfg") if isinstance(data.get("cfg"), dict) else {}
         d = default_cfg()
@@ -119,6 +136,7 @@ class VanguardGame(ArcadeGame):
             "map": d["map"], "side": cfg.get("side") if cfg.get("side") in ("attack", "defend") else d["side"],
             "difficulty": cfg.get("difficulty") if cfg.get("difficulty") in DIFFICULTIES else d["difficulty"],
             "hero": cfg.get("hero") if cfg.get("hero") in HEROES else d["hero"],
+            "halves": "one" if cfg.get("halves") == "one" else "two",
         }
         ok = maps.MAPS_BY_MODE[self.cfg["mode"]]
         self.cfg["map"] = cfg.get("map") if cfg.get("map") in ok else ok[0]
@@ -146,6 +164,10 @@ class VanguardGame(ArcadeGame):
             for k, v in hs.items():
                 hs[k] = num(src, k, v)
         self.stats = fresh
+        nd = data.get("net") if isinstance(data.get("net"), dict) else {}
+        self.net_name = online.clean_name(nd.get("name"))
+        addr = nd.get("address")
+        self.net_addr = "".join(ch for ch in addr[:64] if ch.isprintable()) if isinstance(addr, str) else ""
         self.apply_settings()
 
     @classmethod
@@ -165,6 +187,7 @@ class VanguardGame(ArcadeGame):
             r.shadow_quality = self.settings["shadows"]
             r._shadow_dirty = True
         r.outlines = bool(self.settings["outlines"])
+        r.quality = self.settings["quality"]
 
     # --- what the menus and the HUD ask for -----------------------------------------------------------------------
     def cross_rgb(self) -> tuple:
@@ -200,10 +223,11 @@ class VanguardGame(ArcadeGame):
         for hid, hero in HEROES.items():
             model = M.hero_model(hid, hero.scale)
             ang, bob = M.actor_pose(0.0, 0.0, 0.0, 0.0, False, 0.0, 0.5)
-            rows = model.rows((12.0, 0.3, 12.0), M.yaw_basis(0.45), ang, bob, ALLY_RGB, 0.0)
+            rows, ms = scene.rows_and_meshes([model.draw((12.0, 0.3, 12.0), M.yaw_basis(0.45), ang, bob, ALLY_RGB, 0.0,
+                                                         pose=M.show_pose(0.5))])
             r.set_camera(12.0 + 1.75 * hero.scale, 12.0, 0.3 + hero.height * 0.9, math.pi, -0.06)
             was = r.outlines
-            img = r.render(192, 192, math.radians(40), 0.0, 1.0, rows, vignette=0.0)
+            img = r.render(192, 192, math.radians(40), 0.0, 1.0, rows, vignette=0.0, meshes=ms)
             r.outlines = was
             self._src[hid] = img.copy()
 
@@ -222,22 +246,34 @@ class VanguardGame(ArcadeGame):
             self._make_portraits()
         except RuntimeError:
             pass
-        md = maps.build(cfg["map"])
-        world = World(md)
-        self.match = m = Match(md, world, md.mode, cfg["hero"], cfg["difficulty"], cfg["side"] == "attack",
-                               self.seed, self.autopilot)
-        # every route the bots will ask for, now, so no frame of the match has to work one out
-        if md.mode == "control":
-            ox, oy, oz = m.objective_pos()
-            world.field(("point",), ox, oy, oz)
+        on = self.online
+        joined = on is not None and not on.is_host
+        if joined:  # the host's match: only the map is built here
+            st = on.start
+            md = maps.build(st["map"])
+            world = World(md)
+            self.match = m = online.MirrorMatch(md, world, md.mode, st["diff"], st["attack"])
         else:
-            for k in range(int(m.cart_len / 4.0) + 2):
-                x, y, _yaw = maps.track_at(md.track, k * 4.0)
-                world.field(("cart", k), x, y, 0.0)
-        for i, pk in enumerate(m.packs):
-            world.field(("pack", i), pk["x"], pk["y"], pk["z"])
+            md = maps.build(cfg["map"])
+            world = World(md)
+            self.match = m = Match(md, world, md.mode, cfg["hero"], cfg["difficulty"], cfg["side"] == "attack",
+                                   self.seed, self.autopilot, online=on is not None,
+                                   halves=1 if (on is None and cfg.get("halves") == "one") else 2)
+            # every route the bots will ask for, now, so no frame of the match has to work one out
+            for i, (_name, pt) in enumerate(m.areas):  # the point, wherever it will be
+                world.field(("point", i), pt[0], pt[1],
+                            float(world.fh[int(pt[1])][int(pt[0])]) if md.mode == "control" and i > 0
+                            else world.floor_at(pt[0], pt[1]))
+            if md.mode != "control":
+                for k in range(int(m.cart_len / 4.0) + 2):
+                    x, y, _yaw = maps.track_at(md.track, k * 4.0)
+                    world.field(("cart", k), x, y, 0.0)
+            for i, sec in enumerate(md.sections or [{"packs": md.packs}]):
+                for n, (x, y, _big) in enumerate(sec["packs"]):
+                    world.field(("pack", i, n), x, y, float(world.fh[int(y)][int(x)]))
         self.renderer.set_map(md)
         self.renderer.warm_up()
+        self._fly_area, self._fly_t0 = -1, 0.0
         self._counted = False
         self._hero_time = {}
         self.fire = self.alt = False
@@ -245,12 +281,103 @@ class VanguardGame(ArcadeGame):
         self.screen = "match"
         self.screen_t = 0.0
         mine = (md.mode == "control") or cfg["side"] == "attack"
-        m.banner(md.name, "Take the point" if md.mode == "control" else
-                 ("Escort the cart" if mine else "Stop the cart"), (255, 255, 255), 4.0)
+        m.banner(md.name, (m.area_name() or "Take the point") if md.mode == "control" else
+                 ("" if joined else ("Escort the cart" if mine else "Stop the cart")), (255, 255, 255), 4.0)
+        if joined:
+            on.built(m)
+        elif on is not None:
+            on.begin(m)
+
+    # --- online -------------------------------------------------------------------------------------------------------
+    def host_game(self, password: str, internet: bool, port: int | None = None) -> bool:
+        """Open a lobby others can join. False (and ``net_error`` says why) when the port cannot be taken."""
+        self.leave_online(quiet=True)
+        on = online.HostGame(self, self.net_name, password, internet, port)
+        if on.error:
+            self.net_error = on.error
+            on.close()
+            return False
+        self.online, self.net_error = on, ""
+        self.menu.open("lobby")
+        self.progress_changed.emit()
+        return True
+
+    def join_game(self, address: str, password: str = "") -> None:
+        self.leave_online(quiet=True)
+        self.net_addr, self.net_error = address.strip(), ""
+        self.online = online.JoinGame(self, self.net_addr, self.net_name, password)
+        self.menu.open("lobby")
+        self.progress_changed.emit()
+
+    def leave_online(self, quiet: bool = False) -> None:
+        """Close the hosted game, or leave the joined one: back to the main menu."""
+        on, self.online = self.online, None
+        if on is None:
+            return
+        on.close()
+        self._drop_match()
+        if not quiet:
+            self.menu.open("main")
+            self.sfx.play("ui_back")
+
+    def online_lost(self, why: str) -> None:
+        """The host is gone (or never answered): say so on the Join screen."""
+        on, self.online = self.online, None
+        if on is not None:
+            on.close()
+        self.net_error = why or "The connection to the host was lost"
+        self._drop_match()
+        self.menu.open("join")
+
+    def online_load(self) -> None:
+        """Joined: the host started a match (or one is running): load its map."""
+        self.start_match()
+
+    def online_to_lobby(self) -> None:
+        """Joined or hosting: the match is over for everybody, the lobby is back."""
+        self._drop_match()
+        self.menu.open("lobby")
+
+    def _drop_match(self) -> None:
+        self.match = None
+        self.picker = self.show_scores = False
+        self.fire = self.alt = False
+        self.set_mouse_captured(False)
+        self.screen = "menu"
+        self.menu.close()
+
+    def net_tag(self, a) -> str:  # noqa: ANN001 - sim.Actor
+        """Online, what the scoreboard says beside a hero: who plays it."""
+        on = self.online
+        if on is None:
+            return ""
+        if a.idx == 0:
+            return "host"
+        if on.is_host:
+            seat = next((s for s in on.seats.values() if s.idx == a.idx), None)
+            peer = on.net.peers.get(seat.pid) if seat is not None else None
+            return f"{int(peer.ping * 1000)} ms" if peer is not None else "bot"
+        return f"{a.ping} ms" if a.human else "bot"
+
+    def _bg_step(self) -> None:
+        now = time.perf_counter()
+        dt, self._bg_last = min(now - self._bg_last, 0.1), now
+        if self.online is None or not self._paused or self._failed or dt <= 0.0:
+            return
+        self.time += dt
+        self.tick(dt)
+        self.update()
 
     def leave_match(self) -> None:
         """Back to the main menu; an unfinished match counts as a loss."""
         m = self.match
+        if self.online is not None:
+            if self.online.is_host:  # the host ends the match for everybody: the lobby again
+                self.online.end()
+                self.online_to_lobby()
+            else:
+                self.leave_online()
+            return
         if m is not None and not self._counted and m.time > 20.0:
             m.winner = 1 - m.player.team
             self._record()
@@ -302,7 +429,10 @@ class VanguardGame(ArcadeGame):
     def _pick(self, hid: str) -> None:
         m = self.match
         if m is not None and self.can_swap():
-            m.swap_hero(m.player, hid)
+            if self.online is not None and not self.online.is_host:
+                self.online.pick(self.online.team, hid)  # the host changes it
+            else:
+                m.swap_hero(m.player, hid)
             self.cfg["hero"] = hid
             self.sfx.play("ui_ok")
         self.picker = False
@@ -315,6 +445,10 @@ class VanguardGame(ArcadeGame):
         self.controls_requested.emit()
 
     def stop(self) -> None:
+        self._bg.stop()
+        if self.online is not None:
+            self.online.close()
+            self.online = None
         super().stop()
         self.renderer.close()
         self._src.clear()
@@ -327,9 +461,12 @@ class VanguardGame(ArcadeGame):
     def playing(self) -> bool:
         m = self.match
         return self.screen == "match" and m is not None and not self.menu.paused and not self.picker \
-            and m.phase != "over"
+            and m.phase != "over" and not self._paused
 
     def handle_escape(self) -> bool:
+        if self.chat.open:
+            self.chat.close()
+            return True
         if self.picker:
             self.picker = False
             return True
@@ -348,13 +485,61 @@ class VanguardGame(ArcadeGame):
     def _finish(self) -> None:
         if self.match is not None and not self._counted:
             self._record()
+        on = self.online
+        if on is not None:
+            if on.is_host:
+                on.end()
+            else:
+                on.m = on.start = on.tree = None
+            self.online_to_lobby()
+            return
         self.match = None
         self.screen = "menu"
         self.menu.close()
         self.menu.open("play")
         self.set_mouse_captured(False)
 
+    def _chat_place(self) -> str:
+        """Where chat can be typed just now: \"lobby\", \"match\" or \"\" (never offline)."""
+        if self.online is None or self.picker:
+            return ""
+        if self.menu.active:
+            return "lobby" if self.menu.page == "lobby" and self.menu.field is None and not self.menu.paused else ""
+        m = self.match
+        return "match" if self.screen == "match" and m is not None and m.phase != "over" else ""
+
+    def _chat_key(self, key: int, event) -> None:  # noqa: ANN001
+        """A key while the chat line is open: Enter sends, Tab switches Team / All (Esc: see handle_escape)."""
+        box = self.chat
+        if key in (K.Key_Return, K.Key_Enter):
+            if self.online is not None and box.text.strip():
+                self.online.say(box.text, box.scope)
+            box.close()
+        elif key == K.Key_Tab:
+            box.toggle()
+        elif key == K.Key_Backspace:
+            box.back()
+        elif event is not None and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            if key == K.Key_V:
+                clip = (QApplication.clipboard().text() or "").strip()
+                box.type(clip.splitlines()[0] if clip else "")
+        elif event is not None:
+            box.type(event.text())
+
     def key_pressed(self, key: int, event) -> None:  # noqa: ANN001
+        if self.chat.open:
+            if self._chat_place():
+                self._chat_key(key, event)
+                return
+            self.chat.close()
+        elif key in (K.Key_Return, K.Key_Enter):
+            place = self._chat_place()
+            rows = self.menu._rows() if place == "lobby" else ()
+            # (in the lobby Enter on START still starts the match: Space does everything else Enter did)
+            if place == "match" or (place == "lobby" and not (rows and rows[self.menu.sel % len(rows)] == "start")):
+                self.chat.start()
+                self.show_scores = False
+                return
         if self.picker:
             if K.Key_1 <= key <= K.Key_7:
                 self._pick(HERO_ORDER[key - K.Key_1])
@@ -362,7 +547,7 @@ class VanguardGame(ArcadeGame):
                 self.picker = False
             return
         if self.menu.active:
-            self.menu.key(key)
+            self.menu.key(key, event)
             return
         if self.screen != "match" or self.match is None:
             return
@@ -433,14 +618,14 @@ class VanguardGame(ArcadeGame):
         if not self.playing() or not p.alive:
             p.c = Controls()
             return
-        keys = self.keys
+        keys = () if self.chat.open else self.keys  # typing: no key moves the hero
         c.mf = (1.0 if K.Key_W in keys or K.Key_Up in keys else 0.0) - \
             (1.0 if K.Key_S in keys or K.Key_Down in keys else 0.0)
         c.ms = (1.0 if K.Key_D in keys else 0.0) - (1.0 if K.Key_A in keys else 0.0)
         c.jump = K.Key_Space in keys
         c.a1, c.a2, c.ult = K.Key_Shift in keys, K.Key_E in keys, K.Key_Q in keys
         c.reload, c.melee = K.Key_R in keys, K.Key_V in keys
-        c.fire, c.alt = self.fire, self.alt
+        c.fire, c.alt = (False, False) if self.chat.open else (self.fire, self.alt)  # typing: the mouse does not shoot
         zoom = 1.0 - 0.5 * p.zoom
         turn = (1.0 if K.Key_Right in keys else 0.0) - (1.0 if K.Key_Left in keys else 0.0)
         p.yaw = (p.yaw + dx * LOOK * zoom + turn * KEY_TURN * self.key_turn_speed * dt * zoom) % (2 * math.pi)
@@ -452,6 +637,10 @@ class VanguardGame(ArcadeGame):
     def _play_sounds(self) -> None:
         m = self.match
         p = m.player
+        if p.alive and p.frac < 0.3 and m.phase == "live" and not self.autopilot:  # low health: a heartbeat
+            if m.time >= self._beat or self._beat > m.time + 2.0:
+                self._beat = m.time + 0.62 + 1.2 * p.frac
+                self.sfx.play("low_hp")
         done: dict = {}
         for name, x, y, vol in m.sounds:
             if done.get(name, 0) >= 2:
@@ -467,6 +656,17 @@ class VanguardGame(ArcadeGame):
 
     def tick(self, dt: float) -> None:
         self.screen_t += dt
+        self.fly_in()  # (a new place's fly-in starts with the round, painted or not)
+        on = self.online
+        if on is not None:
+            if not self._bg.isActive():
+                self._bg.start()
+            on.service(dt)  # the line, whatever is on screen (a bad message is dropped in there, never raised)
+            if self.online is not on:
+                return
+            if not on.is_host and on.state == "closed":
+                self.online_lost(on.error)
+                return
         want = self.playing() and self.isActiveWindow()
         if want != self.mouse_captured and (not want or self.isVisible()):
             self.set_mouse_captured(want)
@@ -477,16 +677,23 @@ class VanguardGame(ArcadeGame):
         if self.screen != "match" or self.match is None:
             return
         m = self.match
-        if self.menu.paused:
+        if self.menu.paused and on is None:
             self.take_mouse_delta()
             return
         if self.picker and not self.can_swap():
             self.picker = False
         self._drive(dt)
+        if on is not None and not on.is_host and self.autopilot and m.you >= 0 \
+                and (m.auto is None or m.auto.a is not m.player):
+            from .bots import Brain
+
+            m.auto = Brain(m.player, SKILL[m.difficulty], m.rng)  # tests: a bot plays the joined player's hero
         before = m.phase
         if m.phase == "prep" and int(m.phase_t) != int(m.phase_t - dt) and m.phase_t < 3.5:
             self.sfx.play("tick")
         m.update(dt)
+        if on is not None:
+            on.after(dt)
         self._play_sounds()
         if m.phase != "over":
             hid = m.player.hero.id
@@ -508,7 +715,9 @@ class VanguardGame(ArcadeGame):
                 if self.menu.paused:
                     self.menu.paint(p, w, h, self.time)
             elif self.screen == "loading":
-                self.menu.paint_loading(p, w, h, self.screen_t, self.cfg["map"], self.cfg["mode"], self._tip)
+                on = self.online
+                st = on.start if on is not None and not on.is_host and on.start else self.cfg
+                self.menu.paint_loading(p, w, h, self.screen_t, st["map"], st["mode"], self._tip)
             else:
                 self._paint_showroom(p, w, h)
                 self.menu.paint(p, w, h, self.time)
@@ -537,21 +746,22 @@ class VanguardGame(ArcadeGame):
                     k = i - (n - 1) / 2
                     x, y = 12.0 - abs(k) * 0.28, 12.0 - k * 0.96
                     ang, bob = M.actor_pose(0.0, 0.0, 0.05 * math.sin(t * 0.7 + i), 0.0, False, 0.0, t + i * 1.7)
-                    rows.append(M.hero_model(hid, hero.scale).rows((x, 0.3, y), M.yaw_basis(k * 0.1), ang, bob,
-                                                                 ALLY_RGB, 0.0))
+                    rows.append(M.hero_model(hid, hero.scale).draw((x, 0.3, y), M.yaw_basis(k * 0.1), ang, bob,
+                                                                 ALLY_RGB, 0.0, pose=M.show_pose(t + i * 1.7)))
                 cam = (12.0 + 9.4, 12.0 + 0.15 * math.sin(t * 0.2), 1.9, math.pi - 0.2, -0.08)
                 fov = math.radians(62)
             else:
                 hero = HEROES[feat]
                 ang, bob = M.actor_pose(0.0, 0.0, 0.0, 0.0, False, 0.0, t)
-                rows.append(M.hero_model(feat, hero.scale).rows((12.0, 0.3, 12.0), M.yaw_basis(0.5 * math.sin(t * 0.5)),
-                                                               ang, bob, ALLY_RGB, 0.0))
+                rows.append(M.hero_model(feat, hero.scale).draw((12.0, 0.3, 12.0), M.yaw_basis(0.5 * math.sin(t * 0.5)),
+                                                               ang, bob, ALLY_RGB, 0.0, pose=M.show_pose(t)))
                 side = 0.12 if self.menu.page == "heroes" else -0.31
                 cam = (12.0 + 6.4, 12.0, 1.55, math.pi + side, -0.05)
                 fov = math.radians(56)
             r.set_camera(*cam)
-            img = r.render(w, h, fov, t, self._dpr(), np.concatenate(rows), vignette=0.7)
-            p.drawImage(QRectF(0, 0, w, h), img)
+            rows, ms = scene.rows_and_meshes(rows)
+            img = r.render(w, h, fov, t, self._dpr(), rows, vignette=0.7, meshes=ms)
+            p.drawImage(QPointF(0, 0), img)  # one pixel of the picture on one of the screen, never stretched
         except RuntimeError:
             g = QLinearGradient(0, 0, 0, h)
             g.setColorAt(0, QColor(24, 36, 80))
@@ -563,8 +773,11 @@ class VanguardGame(ArcadeGame):
         me = m.player
         r = self.renderer
         fov = math.radians(self.settings["fov"])
-        first = me.alive and m.phase != "over"
-        if first:
+        fly = self.fly_in()
+        first = me.alive and m.phase != "over" and fly is None
+        if fly is not None:  # control: a new place of the point, shown from above on the way to the player's eyes
+            r.set_camera(*self._fly_camera(m, me, fly))
+        elif first:
             fov = 2 * math.atan(math.tan(fov / 2) * (1.0 - 0.5 * me.zoom))
             r.set_camera(me.x, me.y, me.view_z + me.eye, me.yaw, me.pitch)
         else:  # looking down at where they fell (or, at the end, at the objective)
@@ -577,14 +790,21 @@ class VanguardGame(ArcadeGame):
             k = min(wd / 7.0, 1.0) * 0.9
             cx, cy, cz = fx + math.cos(q) * d * k, fy + math.sin(q) * d * k, fz + 1.2 + (cz - fz - 1.2) * k
             r.set_camera(cx, cy, cz, q + math.pi, -math.atan2(cz - fz - 1.0, max(d * k, 0.3)))
-        fr = scene.build(m, me, m.time, r, first, tuple(self.sway))
+        # (the last of a fly-in is already through the player's own eyes)
+        fr = scene.build(m, me, m.time, r, first or (fly is not None and fly > 0.86 and me.alive), tuple(self.sway))
         hurt = 0.0
         if me.alive:
             hurt = max(0.0, 0.3 - (m.time - me.hurt_t)) * 1.2 + max(0.0, 0.35 - me.frac) * 1.6
         img = r.render(w, h, fov, m.time, self._dpr(), fr.rows, fr.alpha, fr.add, fr.glows, fr.lights, fr.vm,
-                       fr.casters, hurt=min(hurt, 1.0), vm_fov=scene.VM_FOV)
-        p.drawImage(QRectF(0, 0, w, h), img)
+                       fr.casters, hurt=min(hurt, 1.0), vm_fov=scene.VM_FOV, meshes=fr.meshes,
+                       cast_meshes=fr.cast_meshes, vm_mesh=fr.vm_mesh)
+        p.drawImage(QPointF(0, 0), img)  # one to one with the screen's pixels
         hud.draw(p, w, h, self)
+        if self.online is not None:
+            hud.net_line(p, w, h, self)
+            if m.phase != "over":
+                s = h / 780.0
+                hud.chat(p, h, self, 24 * s, h - 138 * s, 430 * s, m.player.team)
         if m.phase == "over":
             hud.result(p, w, h, self)
         elif self.picker:
@@ -592,6 +812,35 @@ class VanguardGame(ArcadeGame):
             hud.hero_picker(p, w, h, self, (me.next_hero or me.hero).id, self.picker_hover, note)
         elif self.show_scores:
             hud.scoreboard(p, w, h, self)
+
+    def fly_in(self) -> float | None:
+        """Control: how far (0-1) the fly-in over this round's place has got, or None when there is none."""
+        m = self.match
+        if m is None or m.mode != "control" or len(m.areas) < 2 or m.phase == "over":
+            return None
+        if m.area != self._fly_area:
+            self._fly_area, self._fly_t0 = m.area, self.screen_t
+        k = (self.screen_t - self._fly_t0) / FLY_TIME
+        return k if k < 1.0 else None
+
+    @staticmethod
+    def _fly_camera(m, me, k: float) -> tuple:  # noqa: ANN001
+        px, py, _r = m.md.point
+        # over the roofs round the point to above the player's (roofless) spawn room, then straight down into it
+        h, e = min(k / 0.7, 1.0), max((k - 0.5) / 0.5, 0.0)
+        h, e = h * h * (3.0 - 2.0 * h), e * e * (3.0 - 2.0 * e)
+        home = math.atan2(me.y - py, me.x - px)
+        a = home + 1.7 * (1.0 - h)
+        d = 24.0 + (math.hypot(me.x - px, me.y - py) - 24.0) * h
+        cx, cy = px + math.cos(a) * d, py + math.sin(a) * d
+        y0, y1 = m.md.view or (0, m.md.h)
+        cx, cy = max(min(cx, m.md.w - 2.0), 2.0), max(min(cy, y1 - 2.0), y0 + 2.0)
+        cz = (m.point_z + 18.0) * (1.0 - e) + (me.view_z + me.eye) * e
+        # looking at the point, then the way the player looks
+        tx = px + (me.x + math.cos(me.yaw) * 8.0 - px) * e
+        ty = py + (me.y + math.sin(me.yaw) * 8.0 - py) * e
+        tz = m.point_z + 1.0 + (me.view_z + me.eye - m.point_z - 1.0) * e
+        return cx, cy, cz, math.atan2(ty - cy, tx - cx), math.atan2(tz - cz, max(math.hypot(tx - cx, ty - cy), 0.5))
 
     # --- the home card --------------------------------------------------------------------------------------------
     _thumb: dict = {}

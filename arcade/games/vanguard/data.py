@@ -26,10 +26,12 @@ CONTROL_RATE = 1.15  # % per second for the owner
 ROUNDS_TO_WIN = 2
 # escort
 CART_RADIUS = 5.5
-CART_SPEED = (0.0, 0.9, 1.15, 1.35)  # by attackers pushing (three or more: the last)
+CART_SPEED = (0.0, 1.0, 1.25, 1.5)  # by attackers pushing (three or more: the last)
 CART_ROLLBACK = 0.5
 ESCORT_TIME = 150.0
 ESCORT_BONUS = 70.0
+HYBRID_CAP_TIME = 8.0  # s for one attacker to take the hybrid point (faster with more, up to three)
+HYBRID_BONUS = 60.0  # s added when the point falls and the cart sets off
 PREP_TIME = 8.0
 
 TEAM_NAMES = ("TIDE", "EMBER")
@@ -122,7 +124,7 @@ _add(Hero(
     "A site foreman in a load-lifter frame. Dozer makes ground and keeps it: a wall where the team needs one, a "
     "plough through whoever stands in the way.",
     350, 250, 0, 5.0,
-    Weapon("Rivet Driver", "proj", 24, 5.5, 50, 1.8, "Heavy automatic rivets. Steady damage at any range.",
+    Weapon("Rivet Driver", "proj", 33, 5.5, 50, 1.8, "Heavy automatic rivets. Steady damage at any range.",
            spread=0.7, head=1.5, speed=75.0, tracer=(255, 190, 70), sound="rivet"),
     Ability("bulldoze", "Bulldoze", 9.0,
             "Lower the blade and run: much faster for 2.2 s, shots from the front mostly bounce off, and enemies "
@@ -142,7 +144,7 @@ _add(Hero(
     "A furnace keeper who wears the furnace. Caldera wins the close fight: soak a volley, hand it back as a blast, "
     "and leave the floor too hot to stand on.",
     400, 150, 0, 5.2,
-    Weapon("Slag Thrower", "cone", 95, 0, 100, 1.6,
+    Weapon("Slag Thrower", "cone", 54, 0, 100, 1.6,
            "A short stream of molten slag. Burns everyone in front of you and sets them alight.",
            rng=11.0, cone=10.0, use=20.0, tracer=(255, 130, 40), sound="flame"),
     Ability("heat_sink", "Heat Sink", 10.0,
@@ -163,7 +165,7 @@ _add(Hero(
     "A long-range marksman who measures twice and fires once. Flint picks a perch, marks the target and makes "
     "every round count.",
     225, 0, 0, 5.5,
-    Weapon("Transit Rifle", "hitscan", 42, 3.2, 10, 1.5,
+    Weapon("Transit Rifle", "hitscan", 39, 3.2, 10, 1.5,
            "A precise semi-automatic rifle. Head shots do double. Hold the right button to steady the sight.",
            spread=0.25, head=2.0, near=32.0, far=55.0, far_mult=0.6, tracer=(150, 255, 230), sound="rifle"),
     Ability("vault_boots", "Vault Boots", 6.0, "Spring-heeled boots throw you high into the air: reach a roof "
@@ -183,10 +185,10 @@ _add(Hero(
     "wren", "WREN", "damage", "The Courier",
     "The fastest pair of skates in the league. Wren gets in behind, empties a magazine, and is gone before anyone "
     "turns round.",
-    150, 0, 50, 6.1,
-    Weapon("Stitch SMG", "hitscan", 8.5, 2.6, 32, 1.2,
+    175, 0, 75, 6.1,
+    Weapon("Stitch SMG", "hitscan", 9.5, 2.6, 32, 1.2,
            "Four-round bursts. Deadly close, weak at range.",
-           spread=1.5, head=2.0, near=12.0, far=24.0, far_mult=0.35, burst=4, burst_gap=0.055,
+           spread=1.5, head=2.0, near=12.0, far=24.0, far_mult=0.45, burst=4, burst_gap=0.055,
            tracer=(255, 150, 220), sound="smg"),
     Ability("dash", "Slipstream", 3.5, "Dash 7 m the way you are moving. Holds two charges.", charges=2),
     Ability("second_wind", "Second Wind", 11.0,
@@ -278,12 +280,12 @@ SKILL = {
     "Elite": (0.018, 0.18, 12.0, 1.0, 1.0),
 }
 
-MODES = ("control", "escort")
-MODE_LABEL = {"control": "CONTROL", "escort": "ESCORT"}
+MODES = ("control", "escort", "hybrid")
+MODE_LABEL = {"control": "CONTROL", "escort": "ESCORT", "hybrid": "HYBRID"}
 MODE_BLURB = {
-    "control": "Take the point and hold it to 100%. Best of three rounds. A contested point goes to overtime.",
-    "escort": "Attackers walk the cart along its track through two checkpoints before time runs out. "
-              "Defenders stop it.",
+    "control": "Take the point and hold it to 100%. Best of three, a different place each round.",
+    "escort": "Walk the cart through its checkpoints; defenders stop it. Two halves: the better push wins.",
+    "hybrid": "Take the point in thirds that stay yours, then walk the cart home. Two halves.",
 }
 
 

@@ -34,6 +34,7 @@ class World:
         self.has_slab = bool((md.sb < NO_SLAB / 2).any())
         self.room_owner: dict[int, int | None] = {}
         self.closed: set[int] = set()  # rooms whose doors are shut
+        self.rows = (0, md.h)  # the rows of the map that are in play (control: one section a round)
         self.fields: dict = {}
         self._build_nav()
 
@@ -44,13 +45,25 @@ class World:
             return self.room[cy][cx]
         return 0
 
+    def room_touch(self, x: float, y: float, r: float) -> int:
+        """The room a body at (x, y) is in, or is still half inside (so that a hero can always finish leaving a
+        room that stopped being its team's while it stood in the doorway)."""
+        rm = self.room_at(x, y)
+        if rm:
+            return rm
+        for cy in (int(y - r), int(y + r)):
+            for cx in (int(x - r), int(x + r)):
+                if 0 <= cx < self.w and 0 <= cy < self.h and self.room[cy][cx]:
+                    return self.room[cy][cx]
+        return 0
+
     def free(self, x: float, y: float, z: float, r: float, hgt: float, team: int, cur_room: int,
              step: float = STEP) -> bool:
         """Can a body of radius ``r`` and height ``hgt`` with its feet at ``z`` stand at (x, y)?"""
         if x - r < 0.0 or y - r < 0.0:
             return False
         x0, x1, y0, y1 = int(x - r), int(x + r), int(y - r), int(y + r)
-        if x1 >= self.w or y1 >= self.h:
+        if x1 >= self.w or y1 >= self.rows[1] or y0 < self.rows[0]:
             return False
         top = z + step
         head = z + hgt

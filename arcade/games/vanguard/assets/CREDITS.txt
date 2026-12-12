@@ -1,0 +1,77 @@
+VANGUARD - asset credits
+
+Everything in this folder was made for this game. Nothing was downloaded and there is no third-party
+material here: no scanned textures, no model packs, no fonts, no sounds.
+Each file can be rebuilt with the script named beside it (the scripts are in assets/src/).
+
+TEXTURES (assets/tex/, 512 x 512, tiling, drawn with numpy by make_textures.py)
+  tex/brick_a.png, tex/brick_n.png - brick: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/cloth_a.png, tex/cloth_n.png - cloth: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/cobble_a.png, tex/cobble_n.png - cobble: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/concrete_a.png, tex/concrete_n.png - concrete: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/grass_a.png, tex/grass_n.png - grass: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/leather_a.png, tex/leather_n.png - leather: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/metal_a.png, tex/metal_n.png - metal: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/paint_a.png, tex/paint_n.png - paint: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/plaster_a.png, tex/plaster_n.png - plaster: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/rock_a.png, tex/rock_n.png - rock: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/rooftile_a.png, tex/rooftile_n.png - rooftile: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/sand_a.png, tex/sand_n.png - sand: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/skin_a.png, tex/skin_n.png - skin: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/slab_a.png, tex/slab_n.png - slab: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/snow_a.png, tex/snow_n.png - snow: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+  tex/wood_a.png, tex/wood_n.png - wood: colour detail (_a); normal, roughness and cavity shade (_n) - made for this game - make_textures.py
+
+ENVIRONMENT KIT (headless Blender 5.3, envkit.py with kit.py)
+  env_balcony.npz - made for this game - envkit.py
+  env_coping.npz - made for this game - envkit.py
+  env_cornice.npz - made for this game - envkit.py
+  env_eave.npz - made for this game - envkit.py
+  env_eave_corner.npz - made for this game - envkit.py
+  env_flowerbox.npz - made for this game - envkit.py
+  env_nosing.npz - made for this game - envkit.py
+  env_pine.npz - made for this game - envkit.py
+  env_plinth.npz - made for this game - envkit.py
+  env_quoin.npz - made for this game - envkit.py
+  env_rock_a.npz - made for this game - envkit.py
+  env_rock_b.npz - made for this game - envkit.py
+  env_rock_c.npz - made for this game - envkit.py
+  env_shutter.npz - made for this game - envkit.py
+  env_tree_a.npz - made for this game - envkit.py
+  env_tree_big.npz - made for this game - envkit.py
+  env_win.npz - made for this game - envkit.py
+  env_win_arch.npz - made for this game - envkit.py
+  env_win_chalet.npz - made for this game - envkit.py
+
+HEROES AND FIRST-PERSON WEAPONS (headless Blender 5.3, heroes.py with kit.py; the rig is rig.json, export_rig.py)
+  hero_beacon.npz - made for this game - heroes.py
+  hero_caldera.npz - made for this game - heroes.py
+  hero_dozer.npz - made for this game - heroes.py
+  hero_flint.npz - made for this game - heroes.py
+  hero_nitra.npz - made for this game - heroes.py
+  hero_tonic.npz - made for this game - heroes.py
+  hero_wren.npz - made for this game - heroes.py
+  view_beacon.npz - made for this game - heroes.py
+  view_caldera.npz - made for this game - heroes.py
+  view_dozer.npz - made for this game - heroes.py
+  view_flint.npz - made for this game - heroes.py
+  view_nitra.npz - made for this game - heroes.py
+  view_tonic.npz - made for this game - heroes.py
+  view_wren.npz - made for this game - heroes.py
+
+LANDMARKS AND THE CART (headless Blender 5.3, build_assets.py with kit.py)
+  cart.npz - made for this game - build_assets.py
+  clock.npz - made for this game - build_assets.py
+  dome.npz - made for this game - build_assets.py
+  idol.npz - made for this game - build_assets.py
+
+MAP PICTURES (the game's own renderer, make_previews.py)
+  preview_frostline.png - made for this game - make_previews.py
+  preview_frostline_h.png - made for this game - make_previews.py
+  preview_lantern.png - made for this game - make_previews.py
+  preview_marigold.png - made for this game - make_previews.py
+  preview_mossgate.png - made for this game - make_previews.py
+  preview_sundown.png - made for this game - make_previews.py
+  preview_sundown_h.png - made for this game - make_previews.py
+
+Sounds are synthesised at start-up by sounds.py; there are no sound files.

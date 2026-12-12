@@ -39,6 +39,9 @@ def build(sfx) -> None:  # noqa: ANN001 - audio.SoundBank
     add("hit", tone(1100, 0.045, "square", 0.3, decay=50), 0.4)
     add("hit_head", concat(tone(1500, 0.04, "square", 0.3, decay=50), tone(2100, 0.07, "square", 0.3, decay=30)), 0.45)
     add("hurt", mix(noise(0.1, 0.4, 22, 6, seed=8), tone(150, 0.12, "sine", 0.4, slide_to=80)), 0.5)
+    # low health: two soft thumps, a heartbeat
+    add("low_hp", concat(tone(70, 0.11, "sine", 0.5, slide_to=48, decay=14),
+                         tone(62, 0.16, "sine", 0.4, slide_to=40, decay=11)), 0.6)
     add("elim", _arp((880, 1320, 1760), 0.07, "triangle", 0.35, 0.3), 0.7)
     add("death", mix(tone(330, 0.7, "saw", 0.3, slide_to=55, decay=3), noise(0.5, 0.3, 5, 8, seed=21)), 0.6)
     add("down", mix(tone(260, 0.25, "triangle", 0.3, slide_to=110, decay=8), noise(0.12, 0.2, 20, 6, seed=23)), 0.4)

@@ -9,7 +9,8 @@ import random
 
 from . import kits
 from .data import (ARMOR_BLOCK, ASSIST_WINDOW, BOT_NAMES, CAPTURE_TIME, CART_RADIUS, CART_ROLLBACK, CART_SPEED,
-                   CONTROL_RATE, ESCORT_BONUS, ESCORT_TIME, GRAVITY, HEROES, JUMP, MELEE_CD, MELEE_DMG, MELEE_RANGE,
+                   CONTROL_RATE, ESCORT_BONUS, ESCORT_TIME, GRAVITY, HEROES, HYBRID_BONUS, HYBRID_CAP_TIME, JUMP,
+                   MELEE_CD, MELEE_DMG, MELEE_RANGE,
                    OVERHEALTH_DECAY, PACK_BIG, PACK_SMALL, POINT_UNLOCK, PREP_TIME, REGEN_DELAY, REGEN_RATE, RESPAWN,
                    ROUNDS_TO_WIN, SHIELD_DELAY, SHIELD_RATE, SKILL, STEP, ULT_PASSIVE, Hero, pick_team)
 from .maps import MapData, track_at, track_length
@@ -57,6 +58,11 @@ class Actor:
         self.dmg_mult = 1.0
         self.view_z = 0.0
         self.hurt_dirs: list = []  # [world angle the hit came from, time left]
+        self.remote = False  # online: a joined player's hero (the host feeds it that player's controls)
+        self.out = False  # online with the bots turned off: a seat nobody has taken
+        self.bot_name = name
+        self.tp = 0  # counts the times the hero was put somewhere (a spawn): a joined player's view follows
+        self.told: dict = {}
         self.set_hero(hero)
 
     def set_hero(self, hero: Hero) -> None:
@@ -125,10 +131,11 @@ class Actor:
 
 
 class Projectile:
-    __slots__ = ("age", "dmg", "g", "kind", "life", "owner", "team", "vx", "vy", "vz", "x", "y", "z")
+    __slots__ = ("age", "dmg", "g", "kind", "launch", "life", "nid", "owner", "team", "vx", "vy", "vz", "x", "y", "z")
 
     def __init__(self, owner: Actor, kind: str, pos: tuple, vel: tuple, g: float, dmg: float, life: float = 6.0):
         self.owner, self.team, self.kind = owner, owner.team, kind
+        self.nid = 0  # online: its name on the wire
         self.x, self.y, self.z = pos
         self.vx, self.vy, self.vz = vel
         self.g, self.dmg, self.life, self.age = g, dmg, life, 0.0
@@ -140,6 +147,7 @@ class Barrier:
     def __init__(self, owner: Actor, x: float, y: float, z: float, yaw: float, w: float, h: float, hp: float,
                  life: float) -> None:
         self.owner, self.team = owner, owner.team
+        self.nid = 0
         self.x, self.y, self.z, self.yaw, self.w, self.h = x, y, z, yaw, w, h
         self.hp = self.max_hp = hp
         self.life = life
@@ -165,6 +173,7 @@ class Gadget:
     def __init__(self, owner: Actor, kind: str, x: float, y: float, z: float, hp: float, life: float,
                  radius: float, height: float) -> None:
         self.owner, self.team, self.kind = owner, owner.team, kind
+        self.nid = 0
         self.x, self.y, self.z = x, y, z
         self.hp = self.max_hp = hp
         self.life, self.age = life, 0.0
@@ -175,10 +184,11 @@ class Gadget:
 
 
 class Zone:
-    __slots__ = ("age", "kind", "life", "owner", "r", "team", "tick_t", "x", "y", "z")
+    __slots__ = ("age", "kind", "life", "nid", "owner", "r", "t_end", "team", "tick_t", "x", "y", "z")
 
     def __init__(self, owner: Actor, kind: str, x: float, y: float, z: float, r: float, life: float) -> None:
         self.owner, self.team, self.kind = owner, owner.team, kind
+        self.nid = 0
         self.x, self.y, self.z, self.r, self.life = x, y, z, r, life
         self.age = self.tick_t = 0.0
 
@@ -193,7 +203,8 @@ class Fx:
 
 class Match:
     def __init__(self, md: MapData, world: World, mode: str, player_hero: str, difficulty: str = "Regular",
-                 attack: bool = True, seed: int | None = None, autopilot: bool = False) -> None:
+                 attack: bool = True, seed: int | None = None, autopilot: bool = False,
+                 online: bool = False, halves: int = 2, area_order: list | None = None) -> None:
         from .bots import Brain
 
         self.md, self.world, self.mode = md, world, mode
@@ -205,10 +216,10 @@ class Match:
         names = list(BOT_NAMES)
         self.rng.shuffle(names)
         teams = (pick_team(self.rng, player_hero), pick_team(self.rng))
-        skill_enemy = SKILL[difficulty]
-        skill_ally = SKILL["Veteran" if difficulty == "Elite" else "Regular"]
-        if autopilot:
-            skill_ally = skill_enemy
+        skill_enemy = skill_ally = SKILL[difficulty]  # the bots of both teams are as good as each other
+        self.skills = (skill_ally, skill_enemy)
+        self.fair = online  # online: the bots of both teams hit as hard as each other
+        self.wire: list | None = None  # hosting, with players joined: the one-shot things, for them (to, kind, ...)
         for team in (0, 1):
             for i, hid in enumerate(teams[team]):
                 is_player = team == 0 and i == 0
@@ -216,7 +227,7 @@ class Match:
                 if not is_player or autopilot:
                     sk = skill_ally if team == 0 else skill_enemy
                     a.brain = Brain(a, sk, self.rng)
-                    a.dmg_mult = sk[4] if team == 1 else 1.0
+                    a.dmg_mult = sk[4]
                 self.actors.append(a)
         self.player = self.actors[0]
         self.team_lists = ([a for a in self.actors if a.team == 0], [a for a in self.actors if a.team == 1])
@@ -235,10 +246,9 @@ class Match:
         self.elim_text: list = []  # [text, time left] for the player
         self.calls: list = []  # [text, ours, time left]: ultimates called out
         self._vis: dict = {}
-        self.packs = [{"x": x, "y": y, "z": world.fh[int(y)][int(x)], "big": big, "t": 0.0}
-                      for x, y, big in md.packs]
+        self.packs: list = []
         self.phase = "prep"
-        self.phase_t = PREP_TIME + (6.0 if mode == "escort" else 0.0)  # escort: the defenders get a start
+        self.phase_t = PREP_TIME + (6.0 if mode != "control" else 0.0)  # escort: the defenders get a start
         self.winner: int | None = None
         self.over_t = 0.0
         self.live_t = 0.0
@@ -263,6 +273,22 @@ class Match:
         self.no_push = 0.0
         self.cart_moving = 0.0
         self.best_d = 0.0
+        # escort and hybrid: two halves, the teams swap sides; who pushed further, or got there faster, wins
+        self.halves = 2 if halves >= 2 and mode != "control" else 1
+        self.half = 1
+        self.half_log: list = []  # one per half played: [attacking team, reached the end, progress, seconds]
+        # hybrid: the attackers take the point (thirds lock in), then the cart sets off from it
+        self.point_phase = mode == "hybrid"
+        self.cap_lock = 0.0
+        # control: a different place for the point each round, the same order for both teams
+        self.areas = list(md.areas) if mode == "control" and md.areas else ([("", md.point)] if md.point else [])
+        order = list(range(len(self.areas)))
+        random.Random(seed).shuffle(order)
+        self.area_order = [i for i in (area_order or order) if 0 <= i < len(self.areas)] or order
+        self.area = -1
+        self.point_z = 0.0
+        self.round_log: list = []  # control, per round played: [place, winning team]
+        self.set_area(self.area_order[0] if self.area_order else -1)
         self._set_rooms()
         for a in self.actors:
             self.spawn(a)
@@ -271,8 +297,34 @@ class Match:
     def team_room(self, team: int) -> int:
         if self.mode == "control":
             return self.md.control_rooms[team]
-        att, dfn = self.md.phases[min(self.cp, len(self.md.phases) - 1)]
+        att, dfn = self.md.phases[min(self.stage(), len(self.md.phases) - 1)]
         return att if team == self.attack_team else dfn
+
+    def stage(self) -> int:
+        """Which stretch of the map is being fought over (it picks the spawn rooms): hybrid counts its point as one."""
+        return self.cp + (1 if self.mode == "hybrid" and not self.point_phase else 0)
+
+    def set_area(self, i: int) -> None:
+        """Control: play the point at place ``i`` of the map: its own section, with its own spawn rooms, packs and
+        scenery (the other two are shut off behind it)."""
+        md = self.md
+        if 0 <= i < len(self.areas) and i != self.area:
+            self.area = i
+            if self.mode == "control":
+                md.use_area(i)  # its point, spawn rooms, packs and scenery
+                self.world.rows = md.view or (0, md.h)  # nobody leaves the section in play
+            if md.point:
+                x, y = md.point[0], md.point[1]
+                # the floor the point lies on: the ground for the added places (two of them are under a roof)
+                self.point_z = float(self.world.fh[int(y)][int(x)]) if self.mode == "control" and i > 0 \
+                    else self.world.floor_at(x, y)
+        elif self.packs:
+            return
+        self.packs = [{"x": x, "y": y, "z": float(self.world.fh[int(y)][int(x)]), "big": big, "t": 0.0,
+                       "key": ("pack", max(self.area, 0), n)} for n, (x, y, big) in enumerate(md.packs)]
+
+    def area_name(self) -> str:
+        return self.areas[self.area][0] if 0 <= self.area < len(self.areas) else ""
 
     def _set_rooms(self) -> None:
         w = self.world
@@ -281,13 +333,52 @@ class Match:
             w.room_owner = {self.md.control_rooms[0]: 0, self.md.control_rooms[1]: 1}
             w.closed = set(self.md.control_rooms) if self.phase == "prep" else set()
         else:
-            cp = min(self.cp, len(self.md.phases) - 1)
+            cp = min(self.stage(), len(self.md.phases) - 1)
             for i in range(cp + 1):
                 w.room_owner[self.md.phases[i][0]] = self.attack_team
             w.room_owner[self.md.phases[cp][1]] = 1 - self.attack_team
             w.closed = {self.md.phases[0][0]} if self.phase == "prep" else set()
 
+    def lists(self) -> None:
+        """Who is in each team (again, after a seat was emptied or taken)."""
+        self.team_lists = ([a for a in self.actors if a.team == 0 and not a.out],
+                           [a for a in self.actors if a.team == 1 and not a.out])
+
+    def seat_bot(self, a: Actor) -> None:
+        """A bot plays ``a`` (from now on, or again after the player who had it left)."""
+        from .bots import Brain
+
+        sk = self.skills[a.team]
+        a.brain = Brain(a, sk, self.rng)
+        a.dmg_mult = sk[4]
+        a.name, a.remote, a.c = a.bot_name, False, Controls()
+        if a.out:
+            a.out = False
+            a.respawn_t = 2.0
+            self.lists()
+        elif a.alive:
+            a.brain.respawned(self)
+
+    def seat_human(self, a: Actor, name: str, remote: bool = True) -> None:
+        a.brain, a.dmg_mult = None, 1.0
+        a.name, a.remote, a.c = name, remote, Controls()
+        if a.out:
+            a.out = False
+            a.respawn_t = 2.0
+            self.lists()
+
+    def seat_out(self, a: Actor) -> None:
+        """Nobody plays ``a`` (the bots are turned off): it is not in the match."""
+        a.brain, a.remote, a.out, a.alive = None, False, True, False
+        a.name, a.c = a.bot_name, Controls()
+        a.death_t, a.respawn_t = 99.0, 0.0
+        a.fx.clear()
+        self.lists()
+
     def spawn(self, a: Actor) -> None:
+        if a.out:
+            return
+        a.tp += 1
         if a.next_hero is not None:
             a.set_hero(a.next_hero)
             a.next_hero = None
@@ -323,21 +414,89 @@ class Match:
         pos = (a.x, a.y, a.z, a.yaw, a.pitch)
         a.set_hero(hero)
         a.x, a.y, a.z, a.yaw, a.pitch = pos
-        self.sound("swap")
+        self.tell(a, "snd", "swap", 1.0)
         return True
 
     # --- small helpers --------------------------------------------------------------------------------------------
-    def sound(self, name: str, x: float | None = None, y: float | None = None, vol: float = 1.0) -> None:
+    def sound(self, name: str, x: float | None = None, y: float | None = None, vol: float = 1.0,
+              who: Actor | None = None) -> None:
         self.sounds.append((name, x, y, vol))
+        if self.wire is not None:
+            self.wire.append((None, "s", name, x, y, vol, -1 if who is None else who.idx))
 
     def banner(self, text: str, sub: str = "", col: tuple = (255, 255, 255), dur: float = 3.0) -> None:
         self.banners.append([text, sub, col, dur, dur])
         del self.banners[:-3]
+        if self.wire is not None:
+            self.wire.append((None, "banner", text, sub, col, dur))
 
     def add_fx(self, kind: str, a: tuple, b: tuple | None = None, col: tuple = (255, 255, 255), life: float = 0.3,
-               size: float = 1.0) -> None:
+               size: float = 1.0, who: Actor | None = None) -> None:
         if len(self.fx) < 220:
-            self.fx.append(Fx(kind, a, b, col, life, size))
+            self.fx.append(Fx("ptracer" if who is not None and who.is_player else kind, a, b, col, life, size))
+        if self.wire is not None:
+            self.wire.append((None, "fx", kind, a, b, col, life, size, -1 if who is None else who.idx))
+
+    # --- what one player sees and hears (and, online, what goes to the joined players) ------------------------------
+    def tell(self, a: Actor, kind: str, *data) -> None:  # noqa: ANN002
+        """A hit marker, a hurt mark, a line of text, a sound: for whoever plays ``a``, nobody else."""
+        if a.is_player:
+            self.note(kind, *data)
+        elif a.remote and self.wire is not None:
+            if kind in ("hit", "hurt", "healed"):  # a flame or a burn says it every frame: ten a second is plenty
+                key = (kind, data[:1]) if kind == "hit" else kind
+                if self.time - a.told.get(key, -9.0) < 0.1:
+                    return
+                a.told[key] = self.time
+            self.wire.append((a.idx, kind, *data))
+
+    def say(self, kind: str, *data) -> None:  # noqa: ANN002
+        """Something every player is shown in their own team's words (a capture, a round, an ultimate called)."""
+        self.note(kind, *data)
+        if self.wire is not None:
+            self.wire.append((None, kind, *data))
+
+    def anim(self, a: Actor, what: str) -> None:
+        """Online: ``a`` starts a pose the joined players must see (c: an ability, m: a melee swing)."""
+        if self.wire is not None:
+            self.wire.append((None, "an", a.idx, what))
+
+    def note(self, kind: str, *data) -> None:  # noqa: ANN002
+        """``tell`` or ``say`` arriving at a player: here, or on a joined player's machine."""
+        me = self.player
+        if kind == "hit":
+            self.hit_t, self.hit_head = 0.2, bool(data[0])
+            if data[1] > 0.0:
+                self.sounds.append(("hit_head" if data[0] else "hit", None, None, data[1]))
+        elif kind == "hurt":
+            me.hurt_dirs.append([data[0], 1.2])
+            del me.hurt_dirs[:-6]
+            if data[1]:
+                self.sounds.append(("hurt", None, None, 0.7))
+        elif kind == "healed":
+            self.heal_t = 0.25
+        elif kind == "text":
+            self.elim_text.append([data[0], data[1]])
+            del self.elim_text[:-3]
+        elif kind == "kill":
+            self.kill_t = 0.5
+            self.sounds.append(("elim", None, None, 1.0))
+        elif kind == "snd":
+            self.sounds.append((data[0], None, None, data[1]))
+        elif kind == "sided":  # team, banner for that team, banner for the other, (sound, sound)
+            mine = data[0] == me.team
+            b = data[1] if mine else data[2]
+            if b:
+                self.banners.append([b[0], b[1], tuple(b[2]), b[3], b[3]])
+                del self.banners[:-3]
+            snd = data[3][0 if mine else 1]
+            if snd:
+                self.sounds.append((snd, None, None, 1.0))
+        elif kind == "call":  # team, text: an ultimate
+            mine = data[0] == me.team
+            self.calls.append([data[1], mine, 3.0])
+            del self.calls[:-3]
+            self.sounds.append(("ult_ally" if mine else "ult_enemy", None, None, 1.0))
 
     def visible(self, a: Actor, b) -> bool:  # noqa: ANN001 - an Actor or a Gadget
         """Can ``a`` see ``b``? Remembered for a moment: bots and auras ask this a lot."""
@@ -357,9 +516,9 @@ class Match:
         return self.team_lists[a.team]
 
     def objective_pos(self) -> tuple[float, float, float]:
-        if self.mode == "control":
+        if self.mode == "control" or self.point_phase:
             x, y, _r = self.md.point
-            return x, y, self.world.floor_at(x, y)
+            return x, y, self.point_z
         x, y, _yaw = track_at(self.md.track, self.cart_d)
         return x, y, 0.0
 
@@ -413,15 +572,10 @@ class Match:
             src.stats.damage += amt
             if not kits.ULT_ACTIVE.intersection(src.fx):
                 src.ult = min(src.ult + amt, src.hero.ult.cost)
-            if src.is_player:
-                self.hit_t = 0.2
-                self.hit_head = head
-                self.sound("hit_head" if head else "hit", None, None, 0.6 if kind == "dot" else 1.0)
-            if tgt.is_player:
-                tgt.hurt_dirs.append([math.atan2(src.y - tgt.y, src.x - tgt.x), 1.2])
-                del tgt.hurt_dirs[:-6]
-                if kind != "dot" or self.rng.random() < 0.3:
-                    self.sound("hurt", None, None, 0.7)
+            self.tell(src, "hit", head, 0.6 if kind == "dot" else 1.0)
+            if tgt.is_player or tgt.remote:
+                self.tell(tgt, "hurt", round(math.atan2(src.y - tgt.y, src.x - tgt.x), 2),
+                          kind != "dot" or self.rng.random() < 0.3)
         if tgt.hp <= 0.0:
             self.kill(src, tgt, how, head)
         return amt
@@ -441,8 +595,7 @@ class Match:
                 src.stats.healing += done
                 if not kits.ULT_ACTIVE.intersection(src.fx):
                     src.ult = min(src.ult + done, src.hero.ult.cost)
-                if src.is_player:
-                    self.heal_t = 0.25
+                self.tell(src, "healed")
             if self.rng.random() < 0.08 + done * 0.01:
                 self.add_fx("heal", (tgt.x + self.rng.uniform(-0.3, 0.3), tgt.y + self.rng.uniform(-0.3, 0.3),
                                      tgt.z + self.rng.uniform(0.6, 1.6)), None, (120, 255, 170), 0.7, 0.16)
@@ -452,7 +605,11 @@ class Match:
         tgt.alive = False
         tgt.hp = 0.0
         tgt.death_t = 0.0
-        tgt.respawn_t = RESPAWN + (0.0 if self.mode != "escort" else (1.5 if tgt.team == self.attack_team else -1.5))
+        # escort and hybrid: the attackers, who have the longer walk, are back sooner than the defenders
+        tgt.respawn_t = RESPAWN + (0.0 if self.mode == "control" else (-0.5 if tgt.team == self.attack_team else 1.0))
+        for a in self.team_lists[tgt.team]:  # those who fell in the same fight come back together, as a group
+            if a is not tgt and not a.alive and 0.0 < tgt.respawn_t - a.respawn_t < 3.5:
+                a.respawn_t = tgt.respawn_t
         tgt.stats.deaths += 1
         tgt.fx.clear()
         tgt.firing = False
@@ -469,26 +626,26 @@ class Match:
                 self.actors[idx].stats.assists += 1
                 self.actors[idx].stats.elims += 1
                 credited.add(idx)
-                if self.actors[idx].is_player:
-                    self.elim_text.append([f"ASSIST  {tgt.name}", 2.4])
+                self.tell(self.actors[idx], "text", f"ASSIST  {tgt.name}", 2.4)
         self.feed.append({"k": src.name if src else "", "kt": src.team if src else -1, "kh": src.hero.id if src else "",
                           "v": tgt.name, "vt": tgt.team, "vh": tgt.hero.id, "how": how, "head": head,
                           "t": self.time})
         del self.feed[:-6]
+        if self.wire is not None:
+            self.wire.append((None, "feed", dict(self.feed[-1])))
         col = (255, 120, 90) if tgt.team else (110, 190, 255)
         for _ in range(8):
             self.add_fx("spark", (tgt.x + self.rng.uniform(-0.4, 0.4), tgt.y + self.rng.uniform(-0.4, 0.4),
                                   tgt.z + self.rng.uniform(0.4, 1.7)), None, col, 0.7, 0.3)
-        if src is not None and src.is_player:
-            self.kill_t = 0.5
-            self.elim_text.append([f"ELIMINATED  {tgt.name}", 2.6])
-            self.sound("elim")
+        if src is not None and src is not tgt:
+            self.tell(src, "kill")
+            self.tell(src, "text", f"ELIMINATED  {tgt.name}", 2.6)
         if tgt.is_player:
-            self.sound("death")
+            self.note("snd", "death", 1.0)
             tgt.hurt_dirs.clear()
         else:
+            self.tell(tgt, "snd", "death", 1.0)
             self.sound("down", tgt.x, tgt.y, 0.8)
-        del self.elim_text[:-3]
 
     def explode(self, src: Actor, x: float, y: float, z: float, radius: float, dmg: float, how: str,
                 knock: float = 0.0, self_mult: float = 0.0, col: tuple = (255, 170, 60), skip: Actor | None = None,
@@ -599,9 +756,7 @@ class Match:
         for d, _i, t, head in hits:
             if isinstance(t, Gadget):
                 self.hurt_gadget(t, w.dmg)
-                if a.is_player:
-                    self.hit_t, self.hit_head = 0.2, False
-                    self.sound("hit")
+                self.tell(a, "hit", False, 1.0)
             elif t.team == a.team:
                 self.heal(a, t, w.heal)
             else:
@@ -660,10 +815,8 @@ class Match:
             d = self.hitscan(a, ox, oy, oz, dx, dy, dz)
             col = (255, 255, 255) if "deadline" in a.fx else w.tracer
             self.add_fx("tracer", self.muzzle(a), (ox + dx * d, oy + dy * d, oz + dz * d), col, 0.09,
-                        0.05 if w.dmg < 20 else 0.08)
-            if a.is_player:
-                self.fx[-1].kind = "ptracer"
-        self.sound(w.sound, a.x, a.y, 1.0 if a.is_player else 0.75)
+                        0.05 if w.dmg < 20 else 0.08, a)
+        self.sound(w.sound, a.x, a.y, 1.0 if a.is_player else 0.75, a)
 
     def _cone_tick(self, a: Actor, dt: float) -> None:
         """The slag thrower and the mist sprayer: everyone in the cone in front, each tick."""
@@ -730,7 +883,7 @@ class Match:
                 a.tick_t -= dt
                 if a.tick_t <= 0.0:
                     a.tick_t = 0.22
-                    self.sound(w.sound, a.x, a.y, 0.9 if a.is_player else 0.6)
+                    self.sound(w.sound, a.x, a.y, 0.9 if a.is_player else 0.6, a)
         elif a.burst_left > 0:
             a.burst_t -= dt * rate
             while a.burst_left > 0 and a.burst_t <= 0.0:
@@ -748,11 +901,12 @@ class Match:
             a.ammo = max(a.ammo, 0.0)
             a.reload_t = 0.05 if rush else w.reload
             if not rush:
-                self.sound("reload", a.x, a.y, 0.8 if a.is_player else 0.35)
+                self.sound("reload", a.x, a.y, 0.8 if a.is_player else 0.35, a)
 
     def _melee(self, a: Actor) -> None:
         a.melee_cd = MELEE_CD
         a.melee_anim = 0.3
+        self.anim(a, "m")
         dx, dy = math.cos(a.yaw), math.sin(a.yaw)
         best, bd = None, MELEE_RANGE
         for t in self.enemies(a):
@@ -775,13 +929,14 @@ class Match:
 
     # --- one hero, one frame --------------------------------------------------------------------------------------
     def _update_actor(self, a: Actor, dt: float) -> None:
+        if a.out:
+            return
         if not a.alive:
             a.death_t += dt
             a.respawn_t -= dt
             if a.respawn_t <= 0.0 and self.phase in ("live", "prep"):
                 self.spawn(a)
-                if a.is_player:
-                    self.sound("respawn")
+                self.tell(a, "snd", "respawn", 1.0)
             return
         c = a.c
         fx = a.fx
@@ -802,13 +957,12 @@ class Match:
                 if a.cd[i] <= 0.0:
                     a.chg[i] += 1
                     a.cd[i] = ab.cd if a.chg[i] < ab.charges else 0.0
-                    if a.is_player:
-                        self.sound("ready", None, None, 0.5)
+                    self.tell(a, "snd", "ready", 0.5)
         if live:
             before = a.ult_ready
             a.ult = min(a.ult + ULT_PASSIVE * dt, h.ult.cost)
-            if a.ult_ready and not before and a.is_player:
-                self.sound("ult_ready")
+            if a.ult_ready and not before:
+                self.tell(a, "snd", "ult_ready", 1.0)
         # health over time
         if "burn" in fx:
             self.damage(a.burn_src, a, a.burn_dps * dt, "dot", False, "Burn")
@@ -850,7 +1004,10 @@ class Match:
         a.zoom += (want_zoom - a.zoom) * min(dt * 14.0, 1.0)
         self._weapon(a, dt, can_act and "bulldoze" not in fx)
         self._move(a, dt, stunned or "windup" in fx)
-        # how it looks
+        self._looks(a, dt)
+
+    def _looks(self, a: Actor, dt: float) -> None:
+        """How the hero looks this frame: the walk, the kick of a shot, the poses fading."""
         sp = math.hypot(a.vx, a.vy)
         a.move_amt += (min(sp / 5.0, 1.0) * (1.0 if a.on_ground else 0.3) - a.move_amt) * min(dt * 10.0, 1.0)
         a.walk += sp * dt * 2.1
@@ -919,7 +1076,7 @@ class Match:
         a.blocked = False
         was_ground = a.on_ground
         for _ in range(n):
-            room = w.room_at(a.x, a.y)
+            room = w.room_touch(a.x, a.y, r)
             nx = a.x + mvx * hdt
             if w.free(nx, a.y, a.z, r, hgt, team, room):
                 a.x = nx
@@ -1058,7 +1215,7 @@ class Match:
                     if 1e-6 < d2 < 2.56:
                         d = math.sqrt(d2)
                         nx, ny = a.x + dx / d * (1.6 - d), a.y + dy / d * (1.6 - d)
-                        if w.free(nx, ny, a.z, a.radius, a.height, a.team, w.room_at(a.x, a.y)):
+                        if w.free(nx, ny, a.z, a.radius, a.height, a.team, w.room_touch(a.x, a.y, a.radius)):
                             a.x, a.y = nx, ny
         for a in self.team_lists[0]:
             if not a.alive:
@@ -1073,9 +1230,9 @@ class Match:
                     d = math.sqrt(d2)
                     push = (m - d) * 0.5
                     ux, uy = dx / d * push, dy / d * push
-                    if w.free(a.x - ux, a.y - uy, a.z, a.radius, a.height, a.team, w.room_at(a.x, a.y)):
+                    if w.free(a.x - ux, a.y - uy, a.z, a.radius, a.height, a.team, w.room_touch(a.x, a.y, a.radius)):
                         a.x, a.y = a.x - ux, a.y - uy
-                    if w.free(b.x + ux, b.y + uy, b.z, b.radius, b.height, b.team, w.room_at(b.x, b.y)):
+                    if w.free(b.x + ux, b.y + uy, b.z, b.radius, b.height, b.team, w.room_touch(b.x, b.y, b.radius)):
                         b.x, b.y = b.x + ux, b.y + uy
 
     # --- the objective ----------------------------------------------------------------------------------------------
@@ -1089,7 +1246,7 @@ class Match:
 
     def _control(self, dt: float) -> None:
         px, py, pr = self.md.point
-        on = self._near(px, py, self.world.floor_at(px, py), pr)
+        on = self._near(px, py, self.point_z, pr)
         self.on_point = on
         for t in (0, 1):
             self.touch[t] = 0.0 if on[t] else self.touch[t] + dt
@@ -1107,10 +1264,8 @@ class Match:
                 self.cap += dt / CAPTURE_TIME * (1.0, 1.5, 2.0)[min(on[t], 3) - 1]
                 if self.cap >= 1.0:
                     self.owner, self.cap, self.cap_team = t, 0.0, -1
-                    mine = t == self.player.team
-                    self.banner("POINT CAPTURED" if mine else "POINT LOST",
-                                "Hold it" if mine else "Take it back", (110, 190, 255) if mine else (255, 110, 90))
-                    self.sound("capture_us" if mine else "capture_them")
+                    self.say("sided", t, ("POINT CAPTURED", "Hold it", (110, 190, 255), 3.0),
+                             ("POINT LOST", "Take it back", (255, 110, 90), 3.0), ("capture_us", "capture_them"))
             else:
                 self.cap = max(self.cap - dt / 1.5, 0.0)
         elif not self.contested:
@@ -1137,18 +1292,23 @@ class Match:
 
     def _round_won(self, team: int) -> None:
         self.wins[team] += 1
+        self.round_log.append([self.area, team])
         self.overtime = False
-        mine = team == self.player.team
         if self.wins[team] >= ROUNDS_TO_WIN:
             self._finish(team)
             return
         self.phase, self.phase_t = "between", 6.0
-        self.banner("ROUND WON" if mine else "ROUND LOST", f"{self.wins[0]} - {self.wins[1]}",
-                    (110, 190, 255) if mine else (255, 110, 90), 5.0)
-        self.sound("round_win" if mine else "round_lose")
+        self.say("sided", team, ("ROUND WON", f"{self.wins[team]} - {self.wins[1 - team]}", (110, 190, 255), 5.0),
+                 ("ROUND LOST", f"{self.wins[1 - team]} - {self.wins[team]}", (255, 110, 90), 5.0),
+                 ("round_win", "round_lose"))
 
     def _next_round(self) -> None:
+        if self.mode != "control":
+            self._second_half()
+            return
         self.round += 1
+        if self.area_order:
+            self.set_area(self.area_order[(self.round - 1) % len(self.area_order)])
         self.owner, self.cap_team, self.cap = -1, -1, 0.0
         self.score = [0.0, 0.0]
         self.ot_t = 0.0
@@ -1165,7 +1325,7 @@ class Match:
             ult = a.ult
             self.spawn(a)
             a.ult = ult
-        self.banner(f"ROUND {self.round}", "Take the point", (255, 255, 255), 3.0)
+        self.banner(f"ROUND {self.round}", self.area_name() or "Take the point", (255, 255, 255), 3.5)
 
     def _escort(self, dt: float) -> None:
         cx, cy, _yaw = track_at(self.md.track, self.cart_d)
@@ -1178,7 +1338,7 @@ class Match:
         last_cp = self.md.checkpoints[self.cp - 1] if self.cp > 0 else 0.0
         self.cart_moving = 0.0
         if att > 0 and dfn == 0:
-            self.cart_moving = CART_SPEED[min(att, 3)]
+            self.cart_moving = CART_SPEED[min(att, 3)] * self.md.cart_rate
             self.cart_d += self.cart_moving * dt
             self.no_push = 0.0
             for a in self.team_lists[self.attack_team]:
@@ -1193,31 +1353,135 @@ class Match:
         if self.cart_d >= self.md.checkpoints[self.cp]:
             self.cp += 1
             if self.cp >= len(self.md.checkpoints):
-                self.cart_d = self.cart_len
+                self.cart_d = self.best_d = self.cart_len
                 self.cp = len(self.md.checkpoints) - 1
-                self._finish(self.attack_team)
+                self._half_over(True)
                 return
-            self.time_left += ESCORT_BONUS
+            bonus = ESCORT_BONUS + self.md.escort_bonus
+            self.time_left += bonus
             self.overtime = False
             self.ot_t = 0.0
             self._set_rooms()
-            mine = self.attack_team == self.player.team
-            self.banner("CHECKPOINT REACHED" if mine else "CHECKPOINT LOST", f"+{int(ESCORT_BONUS)} seconds",
-                        (110, 190, 255) if mine else (255, 110, 90))
-            self.sound("checkpoint")
+            sub = f"+{int(bonus)} seconds"
+            self.say("sided", self.attack_team, ("CHECKPOINT REACHED", sub, (110, 190, 255), 3.0),
+                     ("CHECKPOINT LOST", sub, (255, 110, 90), 3.0), ("checkpoint", "checkpoint"))
+        self._half_clock(dt)
+
+    def half_progress(self) -> float:
+        """How far this half's attackers have got: under 1 while the hybrid point stands (its locked thirds), then
+        1 + the furthest the cart was pushed, in metres."""
+        if self.mode == "hybrid" and self.point_phase:
+            return self.cap_lock * 0.99
+        return self.best_d + (1.0 if self.mode == "hybrid" else 0.0)
+
+    def _half_clock(self, dt: float) -> None:
+        """The half's time running out, overtime while an attacker holds on, and in the second half the mark the
+        first one set: pass it and the match is won, fail to beat its time and it is lost."""
+        att = self.attack_team
+        if self.half == 2 and self.half_log:
+            _team, done1, prog1, secs1 = self.half_log[0]
+            if not done1 and self.half_progress() > prog1 + 0.02:
+                self._half_over(False)
+                return
+            if done1 and self.live_t >= secs1:  # they got there faster
+                self._half_over(False)
+                return
         if not self.overtime:
             self.time_left -= dt
         if self.time_left <= 0.0:
             self.time_left = 0.0
             fuse = max(0.6, 3.0 - self.ot_t * 0.1)
-            if self.touch[self.attack_team] < fuse:
+            if self.touch[att] < fuse:
                 if not self.overtime:
                     self.overtime = True
                     self.banner("OVERTIME", "", (255, 196, 64), 2.0)
                     self.sound("overtime")
                 self.ot_t += dt
             else:
-                self._finish(1 - self.attack_team)
+                self._half_over(False)
+
+    def _half_over(self, done: bool) -> None:
+        att = self.attack_team
+        self.half_log.append([att, bool(done), round(self.half_progress(), 2), round(self.live_t, 1)])
+        self.overtime = False
+        if self.halves < 2:
+            self._finish(att if done else 1 - att)
+            return
+        if self.half == 1:
+            self.phase, self.phase_t = "between", 7.0
+            self.world.closed = set()
+            how = "The cart is home" if done else "Time is up"
+            self.banner("HALF TIME", how + ": the teams swap sides", (255, 255, 255), 6.0)
+            self.sound("checkpoint")
+            return
+        (t1, done1, prog1, secs1), (_t2, done2, prog2, secs2) = self.half_log[0], self.half_log[1]
+        if done1 != done2:
+            win = t1 if done1 else att
+        elif done1:
+            win = t1 if secs1 <= secs2 else att
+        elif abs(prog1 - prog2) > 0.02:
+            win = t1 if prog1 > prog2 else att
+        else:  # nobody got further: the team that won more fights takes it
+            fb = [sum(a.stats.final for a in self.actors if a.team == t) for t in (0, 1)]
+            win = 0 if fb[0] >= fb[1] else 1
+        self._finish(win)
+
+    def _second_half(self) -> None:
+        self.half = 2
+        self.attack_team = 1 - self.attack_team
+        self.cart_d = self.best_d = 0.0
+        self.cp = 0
+        self.time_left = ESCORT_TIME
+        self.no_push = self.cart_moving = 0.0
+        self.pushers = 0
+        self.point_phase = self.mode == "hybrid"
+        self.cap = self.cap_lock = 0.0
+        self.ot_t = self.live_t = 0.0
+        self.touch = [99.0, 99.0]
+        self.projectiles.clear()
+        self.barriers.clear()
+        self.gadgets.clear()
+        self.zones.clear()
+        self.delayed.clear()
+        self.phase, self.phase_t = "prep", PREP_TIME + 6.0
+        self._set_rooms()
+        for a in self.actors:
+            ult = a.ult
+            self.spawn(a)
+            a.ult = ult
+        self.say("sided", self.attack_team, ("SECOND HALF", "Your turn to attack", (255, 255, 255), 3.5),
+                 ("SECOND HALF", "Your turn to defend", (255, 255, 255), 3.5), ("", ""))
+
+    def _hybrid_point(self, dt: float) -> None:
+        """Hybrid, first part: the attackers take the point. Every third they fill is theirs for good."""
+        px, py, pr = self.md.point
+        on = self._near(px, py, self.point_z, pr)
+        att, dfn = on[self.attack_team], on[1 - self.attack_team]
+        self.on_point = on
+        self.pushers = att
+        self.contested = att > 0 and dfn > 0
+        self.cap_team = self.attack_team
+        self.touch[self.attack_team] = 0.0 if att else self.touch[self.attack_team] + dt
+        if att > 0 and dfn == 0:
+            self.cap = min(self.cap + dt / HYBRID_CAP_TIME * (1.0, 1.5, 2.0)[min(att, 3) - 1], 1.0)
+            third = math.floor(self.cap * 3.0 + 1e-6) / 3.0
+            if third > self.cap_lock + 1e-6 and third < 0.99:
+                self.cap_lock = third
+                self.sound("unlock")
+        elif att == 0:
+            self.cap = max(self.cap - dt / 6.0, self.cap_lock)
+        if self.cap >= 1.0:
+            self.point_phase = False
+            self.cap_lock = 1.0
+            self.time_left += HYBRID_BONUS + self.md.escort_bonus
+            self.overtime = False
+            self.ot_t = 0.0
+            self.no_push = 0.0
+            self._set_rooms()
+            self.say("sided", self.attack_team, ("POINT CAPTURED", "Now escort the cart", (110, 190, 255), 3.5),
+                     ("POINT LOST", "Stop the cart", (255, 110, 90), 3.5), ("capture_us", "capture_them"))
+            return
+        self._half_clock(dt)
 
     def _finish(self, team: int) -> None:
         self.winner = team
@@ -1225,7 +1489,7 @@ class Match:
         self.over_t = 0.0
         self.overtime = False
         self.world.closed = set()
-        self.sound("victory" if team == self.player.team else "defeat")
+        self.say("sided", team, None, None, ("victory", "defeat"))
         for a in self.actors:
             a.c = Controls()
             a.firing = False
@@ -1233,6 +1497,17 @@ class Match:
     # --- one frame ----------------------------------------------------------------------------------------------------
     def update(self, dt: float) -> None:
         self.time += dt
+        self._fade(dt)
+        if self.phase == "over":
+            self.over_t += dt
+            for f in self.fx:
+                f.t += dt
+            self.fx = [f for f in self.fx if f.t < f.life]
+            return
+        self._run(dt)
+
+    def _fade(self, dt: float) -> None:
+        """The marks and lines on the player's screen running out."""
         if self.hit_t > 0.0:
             self.hit_t -= dt
         if self.kill_t > 0.0:
@@ -1248,12 +1523,8 @@ class Match:
             cl[2] -= dt
         self.calls = [cl for cl in self.calls if cl[2] > 0.0]
         self.banners = [b for b in self.banners if b[3] > 0.0]
-        if self.phase == "over":
-            self.over_t += dt
-            for f in self.fx:
-                f.t += dt
-            self.fx = [f for f in self.fx if f.t < f.life]
-            return
+
+    def _run(self, dt: float) -> None:
         if self.phase == "prep":
             self.phase_t -= dt
             if self.phase_t <= 0.0:
@@ -1262,17 +1533,22 @@ class Match:
                 self.sound("go")
                 if self.mode == "control":
                     self.banner("DOORS OPEN", "The point opens in a moment", (255, 255, 255), 2.5)
+                elif self.point_phase:
+                    self.say("sided", self.attack_team, ("TAKE THE POINT", "", (255, 255, 255), 2.5),
+                             ("HOLD THE POINT", "", (255, 255, 255), 2.5), ("", ""))
                 else:
-                    self.banner("ESCORT THE CART" if self.attack_team == self.player.team else "STOP THE CART",
-                                "", (255, 255, 255), 2.5)
+                    self.say("sided", self.attack_team, ("ESCORT THE CART", "", (255, 255, 255), 2.5),
+                             ("STOP THE CART", "", (255, 255, 255), 2.5), ("", ""))
         elif self.phase == "between":
             self.phase_t -= dt
             if self.phase_t <= 0.0:
                 self._next_round()
-        for a in self.actors:
+        self._flip = not getattr(self, "_flip", False)  # neither team always thinks and shoots first
+        order = self.actors[::-1] if self._flip else self.actors
+        for a in order:
             if a.brain is not None and a.alive:
                 a.brain.update(self, dt)
-        for a in self.actors:
+        for a in order:
             self._update_actor(a, dt)
         self._separate()
         self._update_projectiles(dt)
@@ -1281,6 +1557,8 @@ class Match:
             self.live_t += dt
             if self.mode == "control":
                 self._control(dt)
+            elif self.point_phase:
+                self._hybrid_point(dt)
             else:
                 self._escort(dt)
 

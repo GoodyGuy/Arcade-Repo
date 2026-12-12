@@ -17,6 +17,7 @@ from . import models as M
 
 # materials (the world shader draws each one's pattern)
 PLASTER, PAVING, COBBLE, WOOD, GRASS, SAND, METAL, ROOF, CRATE, ROCK, CONCRETE, TRIM, STRIPE, GRAVEL = range(14)
+BRICK, SNOW, WATER, STONE, ICE, TIMBER = range(14, 20)
 NO_SLAB = 1.0e9
 
 
@@ -39,12 +40,33 @@ class MapData:
         self.packs: list[tuple] = []  # (x, y, big)
         self.props: list = []  # instance rows
         self.point: tuple | None = None  # (x, y, radius)
+        self.areas: list = []  # control: the places the point can be, one a round: (name, (x, y, radius))
         self.track: list[tuple] = []
         self.checkpoints: list[float] = []  # distances along the track (the last is its end)
         self.phases: list[tuple] = []  # (attackers' room, defenders' room) per stretch of the track
         self.control_rooms = (1, 2)
         self.sky: dict = {}
+        self.lights: list = []  # lamps that light what is near them: (x, y, z, (r, g, b), radius)
+        self.glows: list = []  # their halos: (x, y, z, radius, r, g, b, strength)
+        self.fx_rows: list = []  # see-through scenery
+        self.meshes: list = []  # landmark meshes: (name, x, y, z, yaw, scale)
+        self.escort_bonus = 0.0  # seconds a checkpoint adds on top of the usual bonus (a long track needs more)
+        self.cart_rate = 1.0  # the cart's speed on this map, as a share of the usual
         self.overview = (0.0, 0.0, 30.0)  # where the menu's camera looks: (x, y, distance)
+        # control: one section of the map per place of the point (maps_areas.compose), walled off from the others.
+        # Only the one in play is drawn and walked: ``view`` is its rows, the lists above are its own.
+        self.sections: list = []
+        self.view: tuple | None = None
+
+    def use_area(self, i: int) -> None:
+        """Control: place ``i`` of the point is the one in play from now on."""
+        if 0 <= i < len(self.sections):
+            s = self.sections[i]
+            self.point, self.control_rooms, self.view = s["point"], s["rooms"], s["rows"]
+            self.props, self.fx_rows, self.packs = s["props"], s["fx_rows"], s["packs"]
+            self.lights, self.glows, self.meshes = s["lights"], s["glows"], s["meshes"]
+        elif 0 <= i < len(self.areas):
+            self.point = self.areas[i][1]
 
     def inside(self, x: int, y: int) -> bool:
         return 0 <= x < self.w and 0 <= y < self.h
@@ -204,8 +226,10 @@ def marigold_market() -> MapData:
     # cover
     b.fill(27, 14, 28, 16, 1.1, (GRASS, (96, 160, 84)), (TRIM, (232, 222, 200)))
     b.fill(27, 28, 28, 30, 1.1, (GRASS, (96, 160, 84)), (TRIM, (232, 222, 200)))
+    # (the crate beside the street gate is a low one: on a tall one a head met the gate's beam, and a bot that had
+    # jumped up there could not get off again)
     for x, y, h in ((25, 20, 1.1), (25, 21, 1.7), (25, 23, 1.1), (16, 19, 1.2), (16, 20, 1.2), (19, 24, 1.2),
-                    (20, 24, 1.7), (12, 6, 1.2), (20, 8, 1.2), (21, 8, 1.2), (6, 35, 1.1), (9, 37, 1.1),
+                    (20, 24, 1.2), (12, 6, 1.2), (20, 8, 1.2), (21, 8, 1.2), (6, 35, 1.1), (9, 37, 1.1),
                     (29, 9, 1.2), (22, 36, 1.2), (30, 34, 1.2)):
         b.crate(x, y, h, (200, 152, 92) if (x + y) % 2 else (150, 170, 190))
     b.fill(26, 33, 29, 34, 4.1, (TRIM, (236, 226, 204)))  # a parapet on the terrace
@@ -280,6 +304,8 @@ def sundown_spur() -> MapData:
     b.door(1, 9, 25, 10, 29, wood)
     b.door(1, 4, 21, 7, 22, wood)
     b.door(1, 4, 32, 7, 33, wood)
+    # a tool shed hides the south door from the yard: its way out is the covered walk (nobody sees all three doors)
+    b.fill(10, 32, 12, 35, 3.4, (ROOF, (150, 84, 60)), (WOOD, (150, 104, 72)))
     # --- the cut to the town, the street ---
     b.path([track[1], track[2]], 9.0, 0.0, sand)
     b.fill(50, 11, 84, 23, 0.0, sand)
@@ -302,6 +328,9 @@ def sundown_spur() -> MapData:
                                           (63.0, 31.0, -math.pi / 2)])
     b.door(2, 60, 27, 64, 28, wood)
     b.door(2, 66, 30, 67, 33, wood)
+    b.door(2, 57, 30, 58, 33, wood)  # a third way out: the alley west of the room, up to the boardwalk
+    b.fill(53, 27, 57, 34, 1.0, board)
+    b.slab(53, 29, 57, 34, 3.4, 3.8, (WOOD, (150, 100, 70)))
     b.fill(67, 29, 80, 34, 1.0, board)
     # --- the cut to the foundry, the yard ---
     b.path([track[3], track[4]], 9.0, 0.0, sand)
@@ -320,6 +349,10 @@ def sundown_spur() -> MapData:
                                              (109.0, 48.5, -math.pi / 2)])
     b.door(4, 105, 46, 108, 47, metal)
     b.door(4, 110, 46, 113, 47, metal)
+    b.door(4, 114, 48, 115, 51, metal)  # a third way out: the store behind the room, round its corner into the yard
+    b.fill(115, 47, 120, 52, 0.0, conc)
+    b.fill(118, 45, 120, 47, 0.0, conc)
+    b.slab(115, 47, 120, 52, 3.2, 3.6, (METAL, (120, 134, 150)))
     b.fill(104, 45, 114, 46, 0.0, conc)
     b.fill(88, 38, 96, 45, 3.0, (METAL, (150, 156, 166)), (CONCRETE, (150, 146, 142)))  # a loading deck
     b.stairs(96, 40, 102, 43, 3.0, 0.0, "x", (METAL, (150, 156, 166)))
@@ -363,6 +396,7 @@ def sundown_spur() -> MapData:
               "sun_col": (1.0, 0.72, 0.46), "amb_sky": (0.46, 0.44, 0.62), "amb_gnd": (0.40, 0.26, 0.20),
               "fog": (0.94, 0.66, 0.46), "fog_d": 150.0, "kind": 1.0, "cloud": 0.4}
     md.overview = (62.0, 24.0, 44.0)
+    md.cart_rate = 0.82  # a short, open line: at full speed even bot teams brought the cart home in 7 halves of 10
     return md
 
 
@@ -409,5 +443,73 @@ MAP_INFO = {
 MAPS_BY_MODE = {"control": ["marigold"], "escort": ["sundown"]}
 
 
+# control: three places on each map, one a round: the map's own arena first, then two more sections of the same
+# town, each with its own spawn rooms, routes, cover and packs (maps_areas.py builds them and joins the three).
+AREAS = {
+    "marigold": ("BANDSTAND", "THE ARCADE", "THE TERRACE"),
+    "lantern": ("CLOCK SQUARE", "MARKET HALL", "THE PIER"),
+    "mossgate": ("STONE HEAD COURT", "TEMPLE TERRACE", "RIVER BANK"),
+}
+
+
+def track_from(track: list, d: float) -> list:
+    """The track from distance ``d`` on."""
+    out = [track_at(track, d)[:2]]
+    run = 0.0
+    for (ax, ay), (bx, by) in zip(track, track[1:], strict=False):
+        run += math.hypot(bx - ax, by - ay)
+        if run > d + 1e-6:
+            out.append((bx, by))
+    return out
+
+
+def _hybrid(src: str, key: str, name: str) -> MapData:
+    """An escort map played as hybrid: the point is where its first checkpoint was (the attackers must take it
+    before the cart, which waits there, will move); the rest of the track and its spawn rooms are the escort's."""
+    md = MAPS[src]()
+    d0 = md.checkpoints[0]
+    x, y, _yaw = track_at(md.track, d0)
+    md.key, md.name, md.mode = key, name, "hybrid"
+    md.point = (x, y, 5.0)
+    md.track = track_from(md.track, d0)
+    md.checkpoints = [c - d0 for c in md.checkpoints[1:]]
+    md.cart_rate = 1.0  # (the point comes first here: the escort's own trim is not needed)
+    return md
+
+
+def window(md: MapData) -> tuple[MapData, int]:
+    """The part of the map that is in play, as a map of its own (for whoever draws it), and the row it starts at."""
+    if not md.view:
+        return md, 0
+    y0, y1 = md.view
+    sub = MapData(f"{md.key}@{y0}", md.name, md.mode, md.w, y1 - y0)
+    for k in ("fh", "top_mat", "top_col", "side_mat", "side_col", "sb", "st", "slab_mat", "slab_col", "room", "door"):
+        setattr(sub, k, getattr(md, k)[y0:y1])
+    sub.rooms = {rid: {"spawns": [(x, y - y0, yaw) for x, y, yaw in r["spawns"]]} for rid, r in md.rooms.items()
+                 if y0 <= r["rect"][1] < y1}
+    sub.props = [r[:2] + [r[2] - y0] + r[3:] for r in md.props]
+    sub.sky = md.sky
+    return sub, y0
+
+
 def build(key: str) -> MapData:
-    return MAPS[key]() if key in MAPS else showroom()
+    if key not in MAPS:
+        return showroom()
+    md = MAPS[key]()
+    if key in AREAS:
+        from . import maps_areas
+        md = maps_areas.compose(md)
+    return md
+
+
+from . import maps_more as _more  # noqa: E402 - the newer maps use the builder above
+
+_more.register(MAPS, MAP_INFO, MAPS_BY_MODE)
+MAPS["sundown_h"] = lambda: _hybrid("sundown", "sundown_h", "SUNDOWN FOUNDRY")
+MAPS["frostline_h"] = lambda: _hybrid("frostline", "frostline_h", "FROSTLINE GORGE")
+MAP_INFO["sundown_h"] = ("SUNDOWN FOUNDRY", "hybrid", "Sundown Spur from the depot gate: take the yard, then ride to the foundry.")
+MAP_INFO["frostline_h"] = ("FROSTLINE GORGE", "hybrid", "Frostline Halt from the square: take it, then cross the gorge.")
+MAPS_BY_MODE["hybrid"] = ["sundown_h", "frostline_h"]
+from . import maps_hybrid as _hybrid_maps  # noqa: E402 - the map built for hybrid (first in its list)
+
+_hybrid_maps.register(MAPS, MAP_INFO, MAPS_BY_MODE)

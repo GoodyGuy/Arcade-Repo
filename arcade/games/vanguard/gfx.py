@@ -16,28 +16,39 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import time
 
 import numpy as np
+from PySide6.QtCore import Qt
 from PySide6.QtGui import (QImage, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QOpenGLExtraFunctions,
                            QSurfaceFormat)
 from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFramebufferObjectFormat,
-                              QOpenGLShader, QOpenGLShaderProgram, QOpenGLVertexArrayObject)
+                              QOpenGLShader, QOpenGLShaderProgram, QOpenGLTexture, QOpenGLVertexArrayObject)
 
+from . import maps as MAPS
 from .maps import NO_SLAB, MapData
+from . import dress as DRESS
+from . import meshes as MESH
 from .models import ROW
 
 log = logging.getLogger(__name__)
 F32 = np.float32
 VERT = 13  # position 3, normal 3, colour 3, material / occlusion / wall top / wall bottom
 MAX_LIGHTS = 8
+TEX_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "tex")
+# the layers of the texture arrays, in the order the shaders name them (assets/src/make_textures.py makes the files)
+TEX_NAMES = ("plaster", "slab", "cobble", "wood", "grass", "sand", "metal", "rooftile", "rock", "concrete", "brick",
+             "snow", "cloth", "leather", "paint", "skin", "moss", "water")
 GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_FLOAT = 0x0004, 0x0005, 0x1406
 GL_DEPTH_TEST, GL_CULL_FACE, GL_BLEND, GL_STENCIL_TEST = 0x0B71, 0x0B44, 0x0BE2, 0x0B90
 GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT, GL_STENCIL_BUFFER_BIT = 0x4000, 0x0100, 0x0400
 GL_LEQUAL, GL_LESS, GL_ALWAYS, GL_NOTEQUAL = 0x0203, 0x0201, 0x0207, 0x0205
 GL_KEEP, GL_REPLACE = 0x1E00, 0x1E01
 GL_ZERO, GL_ONE, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA = 0, 1, 0x0302, 0x0303
+GL_ONE_MINUS_DST_ALPHA = 0x0305
 GL_RGB8, GL_R32F = 0x8051, 0x822E
+GL_RGBA16F, GL_RGBA8, GL_LINEAR = 0x881A, 0x8058, 0x2601
 GL_TEXTURE_2D, GL_TEXTURE0 = 0x0DE1, 0x84C0
 GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER, GL_NEAREST = 0x2801, 0x2800, 0x2600
 GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE = 0x2802, 0x2803, 0x812F
@@ -48,6 +59,10 @@ uniform vec3 u_cam; uniform vec3 u_sun; uniform vec3 u_sun_col; uniform vec3 u_a
 uniform vec3 u_fog; uniform float u_fogd; uniform float u_shadows; uniform vec2 u_sh_size;
 uniform mat4 u_lvp_s; uniform mat4 u_lvp_d; uniform sampler2D u_sh_s; uniform sampler2D u_sh_d;
 uniform vec4 u_lpos[8]; uniform vec3 u_lcol[8]; uniform int u_nl;
+uniform vec2 u_fogh; uniform float u_hdr; uniform float u_soft;
+uniform sampler2DArray u_tex_a; uniform sampler2DArray u_tex_n; uniform float u_texq;  // 1: colour detail, 2: relief too, 3: a second scale
+float g_gloss = 0.0;
+float g_toon = 0.0;  // heroes: light in two soft steps
 float sh_tap(sampler2D t, vec2 uv, float z, float size) {
     vec2 st = uv * size - 0.5; vec2 f = fract(st); vec2 b = (floor(st) + 0.5) / size; float px = 1.0 / size;
     float s00 = step(z, texture(t, b).r), s10 = step(z, texture(t, b + vec2(px, 0.0)).r);
@@ -59,6 +74,12 @@ float sh_map(sampler2D t, mat4 m, vec3 p, float bias, float size) {
     vec3 c = q.xyz * 0.5 + 0.5;
     if (c.x <= 0.0 || c.x >= 1.0 || c.y <= 0.0 || c.y >= 1.0 || c.z >= 1.0) return 1.0;
     float z = c.z - bias, o = 0.8 / size;
+    if (u_soft < 0.5) return sh_tap(t, c.xy, z, size);
+    if (u_soft > 1.5 && size > 1500.0) {  // the map's own shadows, with a soft edge
+        float s = 0.0, w = 1.7 / size;
+        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) s += sh_tap(t, c.xy + vec2(float(i), float(j)) * w, z, size);
+        return s / 9.0;
+    }
     return 0.25 * (sh_tap(t, c.xy + vec2(-o, -o * 0.4), z, size) + sh_tap(t, c.xy + vec2(o, o * 0.4), z, size)
                  + sh_tap(t, c.xy + vec2(-o * 0.4, o), z, size) + sh_tap(t, c.xy + vec2(o * 0.4, -o), z, size));
 }
@@ -70,7 +91,11 @@ vec3 shade(vec3 alb, vec3 p, vec3 n, float ao, float emis) {
         sh = min(sh_map(u_sh_s, u_lvp_s, q, 0.0007, u_sh_size.x), sh_map(u_sh_d, u_lvp_d, q, 0.0012, u_sh_size.y));
     }
     float diff = smoothstep(-0.08, 0.3, nd) * 0.68 + max(nd, 0.0) * 0.32;
-    vec3 c = alb * (mix(u_amb_gnd, u_amb_sky, n.y * 0.5 + 0.5) * ao + u_sun_col * diff * sh * (0.6 + 0.4 * ao));
+    if (g_toon > 0.5) diff = smoothstep(-0.04, 0.2, nd) * 0.62 + smoothstep(0.46, 0.7, nd) * 0.38;
+    vec3 amb = mix(u_amb_gnd, u_amb_sky, n.y * 0.5 + 0.5);
+    // light off the sunlit ground and walls reaches the faces turned away from the sun
+    amb += u_sun_col * (0.10 * (1.0 - abs(n.y)) * max(-dot(n.xz, normalize(u_sun.xz + 1e-4)), 0.0) + 0.05 * max(-n.y, 0.0));
+    vec3 c = alb * (amb * ao + u_sun_col * diff * sh * (0.6 + 0.4 * ao));
     for (int i = 0; i < 8; i++) {
         if (i >= u_nl) break;
         vec3 d = u_lpos[i].xyz - p; float dist = length(d);
@@ -79,12 +104,19 @@ vec3 shade(vec3 alb, vec3 p, vec3 n, float ao, float emis) {
     }
     vec3 v = normalize(u_cam - p);
     float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
-    c += alb * u_amb_sky * rim * 0.4;
+    c += alb * (u_amb_sky * 0.4 + u_sun_col * 0.25 * sh * smoothstep(-0.2, 0.5, nd)) * rim * ao;
+    if (g_gloss > 0.0) {
+        float sp = pow(max(dot(n, normalize(u_sun + v)), 0.0), mix(10.0, 90.0, g_gloss));
+        c += u_sun_col * sp * sh * g_gloss * (0.35 + 0.65 * ao) * step(0.0, nd);
+        c += u_amb_sky * g_gloss * 0.25 * pow(1.0 - max(dot(n, v), 0.0), 4.0) * ao;
+    }
     return c + alb * emis;
 }
 vec3 finish(vec3 c, vec3 p) {
-    float f = 1.0 - exp(-pow(length(p - u_cam) / u_fogd, 1.5));
+    float hf = exp(-max(p.y - u_fogh.x, 0.0) * u_fogh.y);  // mist lies low
+    float f = 1.0 - exp(-pow(length(p - u_cam) / u_fogd, 1.5) * (0.5 + hf));
     c = mix(c, u_fog, min(f, 0.92));
+    if (u_hdr > 0.5) return c;  // the last pass does the rest
     float l = dot(c, vec3(0.299, 0.587, 0.114));
     c = mix(vec3(l), c, 1.14);
     vec3 e = max(c - 0.8, 0.0);
@@ -110,11 +142,50 @@ void main() {
 
 _WORLD_FS = "#version 330 core\n" + _LIGHT + """
 in vec3 v_pos; in vec3 v_nrm; in vec3 v_col; flat in vec4 v_info; in float v_ao;
-uniform float u_dusk;
+uniform float u_dusk; uniform float u_time; uniform float u_snowy;
+uniform float u_winpaint;  // 1: paint the windows on the walls (no scenery kit); 0: the kit has real ones
 out vec4 o;
 float line(float x, float w) {  // 1 on a line at every whole number of x
     float d = abs(fract(x - 0.5) - 0.5), fw = fwidth(x);
     return 1.0 - smoothstep(w - fw, w + fw, d);
+}
+float box(vec2 q, vec2 h) {
+    vec2 e = fwidth(q);
+    return (1.0 - smoothstep(h.x - e.x, h.x + e.x, abs(q.x))) * (1.0 - smoothstep(h.y - e.y, h.y + e.y, abs(q.y)));
+}
+// windows on a tall wall, in metres: style 1 = arched warehouse lights, 2 = chalet windows with shutters and a box
+void windows(inout vec3 c, inout float emis, vec2 uv, float y, float room, float bay, float storey, vec2 hw,
+             vec3 frame, float fade, int style) {
+    if (room < 0.9 || fade <= 0.0 || u_winpaint < 0.5) return;
+    float fy = y / storey;
+    vec2 cell = vec2(floor(uv.x / bay), floor(fy));
+    if (style == 1 && hash(cell + 11.0) < 0.22) return;
+    vec2 q = vec2((fract(uv.x / bay) - 0.5) * bay, (fract(fy) - 0.56) * storey);
+    float fr = box(q, hw + 0.1), gl = box(q, hw);
+    if (style == 1) {
+        float r = hw.x;
+        float d = length(vec2(q.x, max(q.y - (hw.y - r), 0.0)));
+        float e = fwidth(d);
+        gl *= 1.0 - smoothstep(r - e, r + e, d);
+        fr *= 1.0 - smoothstep(r + 0.1 - e, r + 0.1 + e, d);
+    }
+    float lit = step(mix(0.9, 0.42, u_dusk), hash(cell + 3.0));
+    vec3 glass = mix(vec3(0.16, 0.24, 0.36), vec3(0.50, 0.68, 0.84), clamp(q.y / (2.0 * hw.y) + 0.5, 0.0, 1.0));
+    glass = mix(glass, mix(vec3(1.0, 0.80, 0.46), vec3(1.0, 0.62, 0.34), hash(cell + 7.0)), lit * 0.88);
+    float mull = max(1.0 - smoothstep(0.02, 0.04, abs(q.x)), 1.0 - smoothstep(0.02, 0.04, abs(q.y - hw.y * 0.3)));
+    glass *= 1.0 - 0.6 * mull;
+    if (style == 2) {
+        vec3 sc = mix(vec3(0.20, 0.42, 0.36), vec3(0.62, 0.20, 0.18), step(0.5, hash(vec2(cell.y, floor(uv.x / (bay * 4.0))))));
+        float sh = box(vec2(abs(q.x) - hw.x - 0.24, q.y), vec2(0.15, hw.y + 0.04));
+        sc *= 0.82 + 0.18 * step(0.5, fract(q.y * 5.0));
+        c = mix(c, sc, sh * fade);
+        float fb = box(q - vec2(0.0, -hw.y - 0.16), vec2(hw.x + 0.16, 0.1));
+        vec3 fl = mix(vec3(0.86, 0.22, 0.30), vec3(0.98, 0.78, 0.30), step(0.6, hash(floor(uv * vec2(9.0, 7.0)))));
+        c = mix(c, mix(vec3(0.24, 0.5, 0.26), fl, step(0.45, hash(floor(uv * vec2(11.0, 9.0) + 3.0)))), fb * fade);
+    }
+    c = mix(c, frame, fr * fade);
+    c = mix(c, glass, gl * fade);
+    emis += lit * gl * fade * mix(0.08, 0.95, u_dusk);
 }
 void main() {
     vec3 n = normalize(v_nrm);
@@ -126,11 +197,14 @@ void main() {
     float fade = clamp(1.0 - dist / 70.0, 0.0, 1.0);  // fine patterns fade out far away instead of shimmering
     vec3 c = v_col * (0.95 + 0.1 * vnoise(uv * 0.35));
     float emis = 0.0;
+    float lay = -1.0; vec2 tt = uv, ts = vec2(1.0); bool freeform = false;  // the surface's texture: layer, place, scale
     float ao = v_ao;
+    float w2 = 0.0; vec3 c2 = vec3(0.0); vec2 t2 = vec2(0.0); float lay2 = -1.0;  // a second surface grown over the first
     if (m == 0) {  // plaster: windows on tall walls, a plinth, a cornice
+        lay = 0.0; ts = vec2(0.4); tt = uv * ts; freeform = true;
         if (wall) {
             float hgt = top - bot, y = p.y - bot;
-            if (hgt > 4.4) {
+            if (hgt > 4.4 && u_winpaint > 0.5) {
                 float fy = y / 3.0; vec2 cell = vec2(floor(uv.x / 2.4), floor(fy));
                 vec2 q = vec2(fract(uv.x / 2.4) - 0.5, fract(fy) - 0.56);
                 if (top - p.y > 0.9) {
@@ -154,31 +228,39 @@ void main() {
         }
     } else if (m == 1) {  // paving
         vec2 t = uv / 1.5;
+        lay = 1.0; ts = vec2(1.0 / 1.5); tt = t;
         c *= 0.94 + 0.12 * hash(floor(t));
         c *= 1.0 - 0.2 * max(line(t.x, 0.02), line(t.y, 0.02)) * fade;
     } else if (m == 2) {  // cobbles
         vec2 t = vec2(uv.x / 0.7, uv.y / 0.35); t.x += 0.5 * mod(floor(t.y), 2.0);
+        lay = 2.0; ts = vec2(1.0 / 0.7, 1.0 / 0.35); tt = t;
         c *= 0.88 + 0.22 * hash(floor(t));
         c *= 1.0 - 0.24 * max(line(t.x, 0.05), line(t.y, 0.07)) * fade;
     } else if (m == 3) {  // planks
         vec2 t = vec2(uv.x / 2.2, uv.y / 0.28); t.x += 0.37 * floor(t.y);
+        lay = 3.0; ts = vec2(1.0 / 2.2, 1.0 / 0.28); tt = t;
         c *= 0.9 + 0.2 * hash(vec2(floor(t.y), floor(t.x)));
         c *= 1.0 - 0.26 * max(line(t.y, 0.035), line(t.x, 0.006)) * fade;
     } else if (m == 4) {  // grass
+        lay = 4.0; ts = vec2(0.45); tt = uv * ts; freeform = true;
         c *= 0.86 + 0.26 * vnoise(uv * 1.7) + 0.1 * (hash(floor(uv * 14.0)) - 0.5) * fade;
     } else if (m == 5) {  // sand
+        lay = 5.0; ts = vec2(0.3); tt = uv * ts; freeform = true;
         c *= 0.93 + 0.12 * vnoise(uv * 0.9) + 0.05 * sin(uv.x * 5.0 + vnoise(uv) * 6.0) * fade;
     } else if (m == 6) {  // metal plate
         vec2 t = uv / 2.0;
+        lay = 6.0; ts = vec2(0.5); tt = t;
         c *= 0.95 + 0.08 * hash(floor(t));
         c *= 1.0 - 0.3 * max(line(t.x, 0.012), line(t.y, 0.012)) * fade;
         vec2 r = abs(fract(t) - 0.5);
         c *= 1.0 - 0.25 * (1.0 - smoothstep(0.02, 0.035, length(r - 0.42))) * fade;
     } else if (m == 7) {  // roof tiles
         vec2 t = vec2(uv.x / 0.5, uv.y / 0.5); t.x += 0.5 * mod(floor(t.y), 2.0);
+        lay = 7.0; ts = vec2(2.0); tt = t;
         c *= 0.82 + 0.3 * fract(t.y) * mix(1.0, 0.6, 1.0 - fade) + 0.1 * hash(floor(t));
         c *= 1.0 - 0.15 * line(t.x, 0.04) * fade;
     } else if (m == 8) {  // crate
+        lay = 3.0; ts = vec2(1.0, 4.0); tt = uv * ts;
         vec2 q = fract(uv);
         float edge = min(min(q.x, 1.0 - q.x), min(q.y, 1.0 - q.y));
         float frame = 1.0 - smoothstep(0.09, 0.1, edge);
@@ -187,22 +269,144 @@ void main() {
         c = mix(c, c * 0.7, max(frame, brace));
         c = mix(c, c * 1.25, (1.0 - smoothstep(0.015, 0.02, edge)) * 0.6);
     } else if (m == 9) {  // rock: strata on the faces
+        lay = 8.0; ts = vec2(0.28); tt = uv * ts; freeform = true;
         if (wall) {
             float band = p.y * 0.9 + vnoise(uv * vec2(0.22, 0.0) + 4.0) * 1.6;
             c *= 0.84 + 0.3 * hash(vec2(floor(band), 7.0));
             c *= 1.0 - 0.2 * line(band, 0.03) * fade;
             c *= 0.94 + 0.1 * vnoise(uv * 2.2);
+            if (u_snowy > 0.5) {  // snow lies on the ledges and hangs over the top
+                float cap = smoothstep(0.75, 0.25, top - p.y + vnoise(uv * 1.3) * 0.5);
+                float ledge = smoothstep(0.80, 0.95, fract(band)) * step(0.55, hash(vec2(floor(band), floor(uv.x * 0.35))));
+                c = mix(c, vec3(0.93, 0.96, 1.0), max(cap, ledge * 0.8));
+            }
         } else {
             c *= 0.88 + 0.2 * vnoise(uv * 0.8);
         }
     } else if (m == 10) {  // concrete
         vec2 t = uv / 3.0;
+        lay = 9.0; ts = vec2(1.0 / 3.0); tt = t;
         c *= 0.95 + 0.07 * hash(floor(t)) + 0.05 * (hash(floor(uv * 9.0)) - 0.5) * fade;
         c *= 1.0 - 0.22 * max(line(t.x, 0.008), line(t.y, 0.008)) * fade;
     } else if (m == 12) {  // hazard stripes
+        lay = 6.0; ts = vec2(0.5); tt = uv * ts;
         c = mix(c, vec3(0.12), step(0.5, fract((uv.x + uv.y) * 0.8)));
     } else if (m == 13) {
+        lay = 9.0; ts = vec2(0.5); tt = uv * ts;
         c *= 0.85 + 0.3 * hash(floor(uv * 6.0));
+    } else if (m == 14) {  // brick: courses, a stone plinth, arched lights high up
+        vec2 t = vec2(uv.x / 0.56, uv.y / 0.26); t.x += 0.5 * mod(floor(t.y), 2.0);
+        lay = 10.0; ts = vec2(1.0 / 0.56, 1.0 / 0.26); tt = t;
+        float k = hash(floor(t));
+        c *= 0.82 + 0.3 * k;
+        c = mix(c, c * vec3(1.12, 0.92, 0.86), step(0.8, k) * 0.6);
+        c = mix(c, vec3(0.60, 0.58, 0.56) * (0.5 + 0.5 * dot(v_col, vec3(0.6))), max(line(t.x, 0.05), line(t.y, 0.09)) * fade * 0.55);
+        if (wall) {
+            float hgt = top - bot, y = p.y - bot;
+            if (hgt > 4.4) {
+                windows(c, emis, uv, y - 1.2, top - p.y, 3.4, 3.6, vec2(0.6, 1.0), vec3(0.24, 0.24, 0.28), fade, 1);
+                c = mix(c, c * 0.78, (1.0 - smoothstep(0.05, 0.07, abs(top - p.y - 0.7))) * fade);
+            }
+            c = mix(c, vec3(0.46, 0.46, 0.52) * (0.9 + 0.1 * hash(floor(uv * vec2(1.2, 2.0)))), 1.0 - smoothstep(0.58, 0.62, y));
+            c = mix(c, vec3(0.74, 0.72, 0.70), (1.0 - smoothstep(0.2, 0.24, top - p.y)) * 0.8);
+        }
+    } else if (m == 15) {  // snow: soft drifts, glitter near the eye, tracks of blue in the hollows
+        lay = 11.0; ts = vec2(0.3); tt = uv * ts; freeform = true;
+        float n = vnoise(uv * 0.45) * 0.6 + vnoise(uv * 1.7 + 4.0) * 0.4;
+        c *= mix(vec3(0.86, 0.91, 1.0), vec3(1.0), smoothstep(0.25, 0.7, n));
+        c += step(0.992, hash(floor(uv * 34.0))) * 0.35 * clamp(1.0 - dist / 22.0, 0.0, 1.0);
+        if (wall) c *= 0.93 + 0.07 * vnoise(uv * vec2(0.7, 3.0));
+    } else if (m == 16) {  // water: moving ripples that catch the sky and the sun
+        vec2 w = uv * 0.8 + vec2(u_time * 0.22, u_time * 0.11);
+        float n = vnoise(w) * 0.6 + vnoise(w * 2.3 - u_time * 0.27) * 0.4;
+        float n2 = vnoise(w * 4.7 + u_time * 0.4);
+        vec3 deep = c * 0.72, lite = c * 1.2 + u_amb_sky * 0.3;
+        c = mix(deep, lite, smoothstep(0.3, 0.75, n));
+        vec3 v = normalize(u_cam - p);
+        vec3 wn = normalize(vec3((n - 0.5) * 0.5, 1.0, (n2 - 0.5) * 0.5));
+        if (u_texq > 0.5 && !wall) {  // the water's own texture: two swells crossing, the sun's net on the bed
+            vec2 wa = uv * 0.21 + u_time * vec2(0.021, 0.013), wb = uv.yx * 0.37 + u_time * vec2(-0.017, 0.026);
+            vec4 ra = texture(u_tex_n, vec3(wa, 17.0)), rb = texture(u_tex_n, vec3(wb, 17.0));
+            vec2 rip = (ra.rg - 0.5) * 2.0 + (rb.rg - 0.5) * 1.4;
+            wn = normalize(vec3(rip.x * 0.55, 1.0, -rip.y * 0.55));
+            float net = texture(u_tex_a, vec3(wa * 1.9 + rip * 0.03, 17.0)).r * texture(u_tex_a, vec3(wb * 1.6 - rip * 0.03, 17.0)).r;
+            c *= 0.82 + 0.5 * dot(rip, normalize(u_sun.xz + vec2(1e-4)));
+            c += (lite - deep) * smoothstep(0.3, 0.62, net) * 0.5 * fade;
+        }
+        float spec = pow(max(dot(reflect(-u_sun, wn), v), 0.0), 60.0);
+        float fres = pow(1.0 - max(v.y, 0.0), 3.0);
+        c = mix(c, mix(u_fog, u_amb_sky * 1.6, 0.6), fres * 0.6);
+        emis += spec * 1.6 + smoothstep(0.80, 0.86, n * 0.6 + n2 * 0.4) * 0.18 * fade;
+        ao = mix(ao, 1.0, 0.5);
+    } else if (m == 17) {  // old dressed stone: big blocks, moss in the joints and low on the walls
+        vec2 t = wall ? vec2(uv.x / 1.5, uv.y / 0.75) : uv / 2.0;
+        if (wall) t.x += 0.5 * mod(floor(t.y), 2.0);
+        float k = hash(floor(t));
+        lay = 1.0; ts = wall ? vec2(1.0 / 1.5, 1.0 / 0.75) : vec2(0.5); tt = t;
+        c *= 0.84 + 0.24 * k;
+        float joint = max(line(t.x, 0.035), line(t.y, wall ? 0.05 : 0.035));
+        float damp = clamp((c.g - c.b) * 7.0, 0.0, 1.0);  // warm stone grows moss; cold grey stone does not
+        float mossy = smoothstep(0.56, 0.82, vnoise(uv * 0.55 + 7.0) + (wall ? 0.4 - (p.y - bot) * 0.25 : joint * 0.35));
+        c = mix(c, c * 0.62, joint * fade);
+        if (u_texq > 0.5) {  // moss with its own texture, laid over the stone's after that is on
+            lay2 = 16.0; t2 = uv * 0.62 + (wall ? 0.0 : 0.37);
+            float pile = texture(u_tex_a, vec3(t2, 16.0)).g;
+            w2 = smoothstep(0.34, 0.62, mossy * damp + (pile - 0.5) * 0.9 * step(0.02, mossy * damp)) * 0.92;
+            c2 = vec3(0.23, 0.31, 0.14) * (0.8 + 0.4 * vnoise(uv * 0.9 + 3.0));
+        } else {
+            c = mix(c, vec3(0.34, 0.44, 0.22) * (0.8 + 0.4 * vnoise(uv * 3.0)), mossy * 0.7 * damp);
+        }
+        if (wall) c = mix(c, c * 1.18, (1.0 - smoothstep(0.3, 0.34, top - p.y)) * (1.0 - step(0.5, fract(uv.x * 1.2))) * fade);
+    } else if (m == 18) {  // ice: glassy, with white cracks
+        float n = vnoise(uv * 0.6);
+        c *= 0.9 + 0.16 * n;
+        float crack = line(vnoise(uv * 0.35 + 3.0) * 5.0, 0.03) + line(vnoise(uv.yx * 0.5 + 9.0) * 4.0, 0.025);
+        c = mix(c, vec3(0.94, 0.98, 1.0), clamp(crack, 0.0, 1.0) * 0.55 * fade);
+        vec3 v = normalize(u_cam - p);
+        emis += pow(max(dot(reflect(-u_sun, n * 0.0 + vec3(0.0, 1.0, 0.0)), v), 0.0), 40.0) * 0.9;
+        c = mix(c, u_amb_sky * 1.5, pow(1.0 - max(v.y, 0.0), 3.0) * 0.45);
+    } else if (m == 19) {  // timber houses: boards over a stone footing, shuttered windows, a snowy sill
+        if (wall) {
+            float hgt = top - bot, y = p.y - bot;
+            float bd = uv.y / 0.3;
+            lay = 3.0; ts = vec2(1.0 / 3.1, 1.0 / 0.3); tt = vec2(uv.x / 3.1 + floor(bd) * 0.37, bd);
+            c *= 0.86 + 0.2 * hash(vec2(floor(bd), floor(uv.x / 3.1 + floor(bd) * 0.37)));
+            c *= 1.0 - 0.3 * line(bd, 0.05) * fade;
+            if (hgt > 4.4) {
+                windows(c, emis, uv, y - 0.7, top - p.y, 2.6, 2.9, vec2(0.42, 0.56), vec3(0.95, 0.93, 0.88), fade, 2);
+                c = mix(c, c * 0.6, (1.0 - smoothstep(0.07, 0.09, abs(fract((y - 0.5) / 2.9) - 0.5) * 2.9 - 1.33)) * 0.0);
+            }
+            vec2 st = vec2(uv.x / 0.8 + 0.5 * mod(floor(uv.y / 0.4), 2.0), uv.y / 0.4);
+            vec3 foot = vec3(0.56, 0.58, 0.64) * (0.8 + 0.3 * hash(floor(st))) * (1.0 - 0.3 * max(line(st.x, 0.05), line(st.y, 0.07)) * fade);
+            c = mix(c, foot, 1.0 - smoothstep(0.86, 0.9, y));
+        } else {
+            c *= 0.9 + 0.2 * vnoise(uv * 0.8);
+        }
+    }
+    if (lay >= 0.0 && u_texq > 0.5) {  // the surface's own texture: colour detail, relief, how rough it is
+        vec2 gx = dFdx(uv) * ts, gy = dFdy(uv) * ts;  // from the plain place: staggered rows would break the mip choice
+        vec3 d = textureGrad(u_tex_a, vec3(tt, lay), gx, gy).rgb;
+        if (freeform && u_texq > 2.5) d = mix(d, texture(u_tex_a, vec3(tt.yx * 0.31 + 0.37, lay)).rgb, 0.45);  // hides the repeat
+        c *= d * 2.0;
+        if (u_texq > 1.5) {
+            vec4 nm = textureGrad(u_tex_n, vec3(tt, lay), gx, gy);
+            vec3 tx = wall ? (abs(n.x) > 0.5 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)) : vec3(1.0, 0.0, 0.0);
+            vec3 ty = wall ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+            n = normalize(n + tx * (nm.r * 2.0 - 1.0) - ty * (nm.g * 2.0 - 1.0));
+            ao *= nm.a;
+            g_gloss = (1.0 - nm.b) * (m == 6 || m == 12 ? 0.9 : 0.45);
+        }
+    }
+    if (w2 > 0.0) {  // what grows over it: its own colour and relief, no joints showing through
+        c = mix(c, c2 * texture(u_tex_a, vec3(t2, lay2)).rgb * 2.0, w2);
+        if (u_texq > 1.5) {
+            vec4 nm = texture(u_tex_n, vec3(t2, lay2));
+            vec3 tx = wall ? (abs(v_nrm.x) > 0.5 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)) : vec3(1.0, 0.0, 0.0);
+            vec3 ty = wall ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+            n = normalize(mix(n, normalize(v_nrm) + tx * (nm.r * 2.0 - 1.0) - ty * (nm.g * 2.0 - 1.0), w2));
+            ao *= mix(1.0, nm.a, w2 * 0.6);
+            g_gloss *= 1.0 - w2;
+        }
     }
     if (wall) {
         ao *= mix(0.66, 1.0, smoothstep(0.0, 0.8, p.y - bot));
@@ -218,9 +422,11 @@ layout(location = 0) in vec3 a_uvw;
 layout(location = 1) in vec4 i_pos; layout(location = 2) in vec4 i_ax; layout(location = 3) in vec4 i_ay;
 layout(location = 4) in vec4 i_az; layout(location = 5) in vec4 i_col; layout(location = 6) in vec4 i_par;
 uniform mat4 u_vp; uniform float u_grow; uniform vec3 u_eye; uniform float u_only;
-out vec3 v_pos; out vec3 v_nrm; out vec4 v_col; out vec4 v_par; out vec3 v_loc;
+out vec3 v_pos; out vec3 v_nrm; out vec4 v_col; out vec4 v_par; out vec3 v_loc; flat out float v_span;
 void main() {
     vec3 hs = vec3(i_ax.w, i_ay.w, i_az.w) * 0.5;
+    // the middle one of its three sizes: what it spans on screen (a beam is thin, a wall or a shell is not)
+    v_span = 2.0 * (hs.x + hs.y + hs.z - max(hs.x, max(hs.y, hs.z)) - min(hs.x, min(hs.y, hs.z)));
     vec3 e = sign(a_uvw) * max(abs(a_uvw) - 0.5, 0.0) * 2.0;
     vec3 f = clamp(a_uvw * 2.0, -1.0, 1.0);
     vec3 loc, n;
@@ -258,6 +464,7 @@ out vec4 o;
 void main() {
     vec3 n = normalize(v_nrm);
     vec3 c = v_col.rgb * (0.9 + 0.1 * n.y);
+    g_gloss = 0.22;
     if (v_par.w > 0.5 && v_par.w < 1.5) c = mix(c, vec3(0.1, 0.1, 0.12), step(0.5, fract((v_loc.x + v_loc.y + v_loc.z) * 1.6)));
     o = vec4(finish(shade(c, v_pos, n, 1.0, v_col.a), v_pos), 1.0);
 }
@@ -273,13 +480,146 @@ out vec4 o;
 void main() { o = vec4(gl_FragCoord.z, 0.0, 0.0, 1.0); }
 """
 
+_MESH_VS = """#version 330 core
+layout(location = 0) in vec3 a_pos; layout(location = 1) in vec3 a_nrm; layout(location = 2) in vec4 a_col;
+layout(location = 3) in vec3 a_par;
+uniform mat4 u_vp; uniform mat4 u_joint[16]; uniform float u_grow; uniform vec3 u_eye;
+out vec3 v_pos; out vec3 v_nrm; out vec4 v_col; out vec3 v_mp;
+out vec3 v_rp; out vec3 v_rn; out vec3 v_ax; out vec3 v_ay;  // the rest pose, for the surface texture
+void main() {
+    // the part number: a joint, and for skin that bends a second joint with its weight
+    int p = int(a_par.x + 0.5);
+    mat4 m = u_joint[p & 31];
+    float w = float(p >> 10) / 255.0;
+    if (w > 0.0) m = m * (1.0 - w) + u_joint[(p >> 5) & 31] * w;
+    vec3 wp = (m * vec4(a_pos, 1.0)).xyz;
+    vec3 wn = normalize(mat3(m) * a_nrm);
+    if (u_grow > 0.0) wp += wn * u_grow * (0.6 + length(wp - u_eye) * 0.045);
+    v_pos = wp; v_nrm = wn; v_col = a_col; v_mp = a_par;
+    v_rp = a_pos; v_rn = a_nrm; v_ax = normalize(mat3(m) * vec3(1.0, 0.0, 0.0)); v_ay = normalize(mat3(m) * vec3(0.0, 1.0, 0.0));
+    gl_Position = u_vp * vec4(wp, 1.0);
+}
+"""
+
+_MESH_FS = "#version 330 core\n" + _LIGHT + """
+in vec3 v_pos; in vec3 v_nrm; in vec4 v_col; in vec3 v_mp;
+in vec3 v_rp; in vec3 v_rn; in vec3 v_ax; in vec3 v_ay;
+uniform vec3 u_team; uniform vec3 u_fx;  // flash, extra glow, light wrap
+out vec4 o;
+void main() {
+    vec3 n = normalize(v_nrm);
+    // the picture is drawn upside down (see the projection), which swaps front and back: a face seen from behind
+    // is the one GL calls front-facing
+    if (gl_FrontFacing) n = -n;
+    vec3 c = v_col.rgb;
+    float gloss = v_mp.y;
+    float kind = floor(v_mp.z / 16.0 + 0.01);  // the surface kind rides on the glow
+    float em = v_mp.z - kind * 16.0;
+    if (gloss >= 2.0) { gloss -= 2.0; c = u_team; }
+    c = mix(c, vec3(1.0), u_fx.x * 0.1);
+    float ao = v_col.a;
+    // what it is made of: paint, cloth, leather, metal, rubber, glass, skin, hair; laid on from three sides in the rest pose
+    float lay = kind < 0.5 ? 14.0 : kind < 1.5 ? 12.0 : kind < 2.5 ? 13.0 : kind < 3.5 ? 6.0 : kind < 4.5 ? 13.0 : kind < 5.5 ? -1.0 : 15.0;
+    bool env = kind > 7.5;  // scenery (dress.py): plaster, wood, stone, roof tile, rock, leaves
+    if (env) lay = kind < 8.5 ? 0.0 : kind < 9.5 ? 3.0 : kind < 10.5 ? 9.0 : kind < 11.5 ? 7.0 : kind < 12.5 ? 8.0 : 4.0;
+    if (lay >= 0.0 && u_texq > 0.5) {
+        float sc = kind < 0.5 ? 2.2 : kind < 1.5 ? 9.0 : kind < 2.5 ? 5.0 : kind < 3.5 ? 2.5 : kind < 4.5 ? 9.0 : 3.5;
+        if (env) sc = kind < 8.5 ? 0.4 : kind < 9.5 ? 0.8 : kind < 10.5 ? 0.5 : kind < 11.5 ? 1.0 : kind < 12.5 ? 0.3 : 0.5;
+        // kept light: the heroes stay clean colour blocks, the material only shows close up
+        float dk = kind < 0.5 ? 0.3 : kind < 1.5 ? 0.45 : kind < 2.5 ? 0.3 : kind < 3.5 ? 0.5 : kind < 4.5 ? 0.15 : kind < 6.5 ? 0.12 : 0.5;
+        float bk = kind < 0.5 ? 0.05 : kind < 1.5 ? 0.15 : kind < 2.5 ? 0.12 : kind < 3.5 ? 0.12 : kind < 4.5 ? 0.06 : kind < 6.5 ? 0.0 : 0.25;
+        float near = clamp(1.6 - length(u_cam - v_pos) / 14.0, 0.0, 1.0);  // far away it would only shimmer
+        dk *= near; bk *= near;
+        if (env) { dk = kind > 12.5 ? 0.7 : 1.0; bk = 0.12; }
+        vec3 w = pow(abs(normalize(v_rn)), vec3(4.0)); w /= w.x + w.y + w.z;
+        vec3 q = v_rp * sc;
+        c *= mix(vec3(1.0), 2.0 * (texture(u_tex_a, vec3(q.zy, lay)).rgb * w.x + texture(u_tex_a, vec3(q.xz, lay)).rgb * w.y
+                                 + texture(u_tex_a, vec3(q.xy, lay)).rgb * w.z), dk);
+        if (u_texq > 1.5) {
+            vec4 a = texture(u_tex_n, vec3(q.zy, lay)), b = texture(u_tex_n, vec3(q.xz, lay)), e = texture(u_tex_n, vec3(q.xy, lay));
+            vec3 pm = w.x * vec3(0.0, 1.0 - a.g * 2.0, a.r * 2.0 - 1.0) + w.y * vec3(b.r * 2.0 - 1.0, 0.0, 1.0 - b.g * 2.0)
+                    + w.z * vec3(e.r * 2.0 - 1.0, 1.0 - e.g * 2.0, 0.0);
+            vec3 bn = normalize(n + (v_ax * pm.x + v_ay * pm.y + cross(v_ax, v_ay) * pm.z) * bk * 4.0);
+            n = dot(bn, n) > 0.0 ? bn : n;
+            float rough = a.b * w.x + b.b * w.y + e.b * w.z;
+            ao *= mix(1.0, a.a * w.x + b.a * w.y + e.a * w.z, bk * 3.0);
+            gloss = clamp(gloss * (1.5 - rough), 0.0, 1.0);
+        }
+    }
+    if (kind > 4.5 && kind < 5.5) gloss = max(gloss, 0.92);  // glass
+    g_gloss = gloss; g_toon = env ? 0.0 : 1.0;
+    vec3 lit = shade(c, v_pos, n, ao, em + u_fx.y);
+    if (kind > 4.5 && kind < 5.5)  // a visor shows the sky at its edge
+        lit += u_amb_sky * pow(1.0 - max(dot(n, normalize(u_cam - v_pos)), 0.0), 2.0) * 0.55;
+    // a hit lights the hero's edge: under steady damage it keeps its own colours instead of going white
+    lit += vec3(1.0, 0.95, 0.85) * pow(1.0 - max(dot(n, normalize(u_cam - v_pos)), 0.0), 2.0) * u_fx.x * 0.45;
+    o = vec4(finish(lit, v_pos), 1.0);
+}
+"""
+
+_MLINE_FS = """#version 330 core
+uniform vec4 u_line; out vec4 o;
+void main() { o = u_line; }
+"""
+
+_DOWN_FS = """#version 330 core
+in vec2 v_ndc; uniform sampler2D u_tex; uniform vec2 u_px; uniform float u_thr; out vec4 o;
+void main() {
+    vec2 uv = v_ndc * 0.5 + 0.5;
+    vec3 c = (texture(u_tex, uv + u_px * vec2(-1.0, -1.0)).rgb + texture(u_tex, uv + u_px * vec2(1.0, -1.0)).rgb
+            + texture(u_tex, uv + u_px * vec2(-1.0, 1.0)).rgb + texture(u_tex, uv + u_px * vec2(1.0, 1.0)).rgb) * 0.25;
+    if (u_thr > 0.0) {  // only what is brighter than the picture can show
+        c = min(c, vec3(2.2));
+        float l = max(c.r, max(c.g, c.b));
+        c *= max(l - u_thr, 0.0) / max(l, 1e-4);
+    }
+    o = vec4(c, 1.0);
+}
+"""
+
+_UP_FS = """#version 330 core
+in vec2 v_ndc; uniform sampler2D u_tex; uniform vec2 u_px; out vec4 o;
+void main() {
+    vec2 uv = v_ndc * 0.5 + 0.5;
+    vec3 c = (texture(u_tex, uv + u_px * vec2(-0.5, -0.5)).rgb + texture(u_tex, uv + u_px * vec2(0.5, -0.5)).rgb
+            + texture(u_tex, uv + u_px * vec2(-0.5, 0.5)).rgb + texture(u_tex, uv + u_px * vec2(0.5, 0.5)).rgb) * 0.25;
+    o = vec4(c, 1.0);
+}
+"""
+
+_COMP_FS = """#version 330 core
+in vec2 v_ndc; uniform sampler2D u_tex; uniform sampler2D u_bloom; uniform vec2 u_px; uniform float u_bloomk;
+uniform float u_sharp; uniform vec3 u_lift; uniform vec3 u_gain; uniform float u_sat; uniform float u_con;
+out vec4 o;
+float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+void main() {
+    vec2 uv = v_ndc * 0.5 + 0.5;
+    vec3 c = texture(u_tex, uv).rgb;
+    if (u_sharp > 0.0) {
+        vec3 b = (texture(u_tex, uv + vec2(u_px.x, 0.0)).rgb + texture(u_tex, uv - vec2(u_px.x, 0.0)).rgb
+                + texture(u_tex, uv + vec2(0.0, u_px.y)).rgb + texture(u_tex, uv - vec2(0.0, u_px.y)).rgb) * 0.25;
+        c = max(c + clamp(c - b, -0.2, 0.2) * u_sharp, 0.0);
+    }
+    c += texture(u_bloom, uv).rgb * u_bloomk;
+    c = c * u_gain + u_lift * (1.0 - c);  // the map's own grade: tinted shadows, tinted light
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    c = mix(vec3(l), c, u_sat);
+    c = mix(vec3(0.42), c, u_con);
+    c = max(c, 0.0);
+    vec3 e = max(c - 0.66, 0.0);  // a soft shoulder: bright things roll off towards white, never clip
+    c = min(c, 0.66) + e / (1.0 + e * 2.94);
+    c += (hash(gl_FragCoord.xy) - 0.5) / 255.0;
+    o = vec4(c, 1.0);
+}
+"""
+
 _DEPTH_WORLD_VS = """#version 330 core
 layout(location = 0) in vec3 a_pos; uniform mat4 u_vp;
 void main() { gl_Position = u_vp * vec4(a_pos, 1.0); }
 """
 
 _ALPHA_FS = """#version 330 core
-in vec3 v_pos; in vec3 v_nrm; in vec4 v_col; in vec4 v_par; in vec3 v_loc;
+in vec3 v_pos; in vec3 v_nrm; in vec4 v_col; in vec4 v_par; in vec3 v_loc; flat in float v_span;
 uniform vec3 u_cam; uniform float u_time; uniform float u_add;
 out vec4 o;
 void main() {
@@ -307,6 +647,10 @@ void main() {
         if (abs(n.y) < 0.5) a = 0.0;
     } else if (pat == 3) {  // a beam or a blast: soft and bright in the middle
         a = a * (0.35 + 0.65 * pow(abs(dot(n, v)), 1.5));
+    } else if (pat == 5) {  // the soft shadow under someone's feet
+        float r = length(v_loc.xz);
+        a = a * (1.0 - smoothstep(0.15, 1.0, r)); a *= a;
+        if (n.y < 0.5) a = 0.0;
     } else if (pat == 4) {  // a spawn room's door
         float s = 0.5 + 0.5 * sin(v_pos.y * 9.0 - u_time * 4.0);
         a = a * (0.5 + 0.5 * s + fres);
@@ -314,7 +658,17 @@ void main() {
         a = a * (0.7 + 0.6 * fres);
     }
     a = clamp(a, 0.0, 1.0);
-    o = u_add > 0.5 ? vec4(c * a, 1.0) : vec4(c, a);
+    // how much of the view it takes (its size over its distance): a wall, a shell or a cloud the eye is at
+    // thins out, so the fight behind it still reads; far away nothing changes
+    float dist = length(u_cam - v_pos);
+    float fill = smoothstep(0.25, 1.0, v_span / max(dist, 0.05));
+    if (u_add > 0.5) {
+        a *= 0.75 * (1.0 - 0.7 * fill) * smoothstep(0.4, 3.5, dist);
+        o = vec4(c * a, a);  // alpha: the share of the pixel's budget it takes (see the renderer)
+    } else {
+        if (pat != 2 && pat != 5) { a *= 1.0 - 0.6 * fill; c = mix(c, c / max(max(c.r, max(c.g, c.b)), 1.0), fill); }
+        o = vec4(c, a);
+    }
 }
 """
 
@@ -328,7 +682,7 @@ void main() {
     vec3 c = a_p.xyz + normalize(u_cam - a_p.xyz + vec3(1e-4)) * min(a_p.w * 0.5, dist * 0.5);
     vec3 p = c + (u_right * u + u_up * v) * a_p.w;
     v_q = vec2(u, v);
-    v_c = vec4(a_c.rgb, a_c.a * smoothstep(0.1, a_p.w * 1.5 + 0.2, dist));
+    v_c = vec4(a_c.rgb, a_c.a * 0.8 * smoothstep(0.2, a_p.w * 3.0 + 1.2, dist));
     gl_Position = u_vp * vec4(p, 1.0);
 }
 """
@@ -339,7 +693,7 @@ void main() {
     float r2 = dot(v_q, v_q);
     float k = exp(-r2 * 4.5) - exp(-4.5);
     if (k <= 0.0) discard;
-    o = vec4(v_c.rgb * v_c.a * k, 1.0);
+    o = vec4(v_c.rgb * v_c.a * k, min(v_c.a * k, 1.0));
 }
 """
 
@@ -377,7 +731,44 @@ void main() {
         vec3 cc = mix(vec3(1.0), u_sun_col, 0.35) - vec3(0.14) * smoothstep(0.6, 0.95, n);
         c = mix(c, mix(cc, u_hor, 0.25), k * 0.85);
     }
-    if (u_kind > 1.5) {  // the showroom: a soft studio glow
+    if (u_kind > 4.5) {  // jungle: rounded tree tops in the haze, a far table mountain
+        float tm = 0.05 + 0.10 * smoothstep(0.35, 0.5, vnoise(vec2(az * 1.3, 2.0))) + 0.012 * vnoise(vec2(az * 30.0, 1.0));
+        if (el < tm) c = mix(vec3(0.36, 0.52, 0.56), u_fog, 0.62);
+        float h1 = 0.035 + 0.05 * ridge(az, 21.0, 9.0) + 0.012 * abs(sin(az * 70.0));
+        if (el < h1) c = mix(vec3(0.20, 0.44, 0.30), u_fog, 0.45);
+        float h2 = 0.012 + 0.035 * ridge(az, 5.0, 16.0) + 0.01 * abs(sin(az * 110.0 + 1.0));
+        if (el < h2) c = mix(vec3(0.12, 0.34, 0.20), u_fog, 0.22);
+    } else if (u_kind > 3.5) {  // alpine: two ranges of snow peaks
+        float a1 = ridge(az, 2.0, 2.6), h1 = 0.04 + 0.26 * a1 * a1 + 0.02 * vnoise(vec2(az * 23.0, 4.0));
+        if (el < h1) {
+            float snowline = h1 - 0.05 - 0.03 * vnoise(vec2(az * 40.0, el * 60.0));
+            vec3 rock = mix(vec3(0.44, 0.50, 0.66), vec3(0.60, 0.66, 0.80), vnoise(vec2(az * 60.0, el * 90.0)));
+            vec3 snow = mix(vec3(0.82, 0.88, 1.0), vec3(1.0, 0.98, 0.94), smoothstep(-0.3, 0.6, sin(az * 9.0 + el * 30.0)));
+            c = mix(mix(rock, snow, smoothstep(snowline - 0.02, snowline + 0.01, el)), u_fog, 0.42);
+        }
+        float h2 = 0.02 + 0.10 * ridge(az, 14.0, 6.0);
+        if (el < h2) c = mix(mix(vec3(0.30, 0.42, 0.50), vec3(0.92, 0.95, 1.0), smoothstep(h2 - 0.035, h2 - 0.01, el) * 0.8), u_fog, 0.25);
+        float h3 = 0.008 + 0.03 * ridge(az, 31.0, 14.0) + 0.012 * abs(sin(az * 90.0));
+        if (el < h3) c = mix(vec3(0.16, 0.30, 0.30), u_fog, 0.2);
+    } else if (u_kind > 2.5) {  // night harbour: stars, a far shore with lit windows, the sea
+        vec2 sg = vec2(az * 60.0, el * 90.0);
+        float star = step(0.985, hash(floor(sg))) * smoothstep(0.5, 0.1, length(fract(sg) - 0.5))
+                   * (0.6 + 0.4 * sin(u_time * 2.0 + hash(floor(sg) + 5.0) * 40.0));
+        c += vec3(0.9, 0.95, 1.0) * star * smoothstep(0.05, 0.4, el) * 0.9;
+        c += u_sun_col * (smoothstep(0.9993, 0.9996, dot(d, u_sun)) * 1.6);
+        float h1 = 0.018 + 0.05 * ridge(az, 8.0, 4.0);
+        h1 = floor(h1 * 140.0) / 140.0;
+        if (el < h1 && el > 0.006) {
+            c = mix(vec3(0.10, 0.11, 0.24), u_fog, 0.35);
+            vec2 wg = vec2(az * 190.0, el * 340.0);
+            c += vec3(1.0, 0.72, 0.36) * step(0.82, hash(floor(wg))) * step(0.25, fract(wg.x)) * step(0.3, fract(wg.y)) * 0.9;
+        }
+        if (el <= 0.006) {
+            c = mix(vec3(0.06, 0.12, 0.24), u_fog, 0.3);
+            c += vec3(1.0, 0.7, 0.4) * step(0.7, hash(vec2(floor(az * 190.0), 3.0))) * exp(el * 60.0) * 0.25
+               * (0.6 + 0.4 * sin(el * 900.0 + u_time * 3.0));
+        }
+    } else if (u_kind > 1.5) {  // the showroom: a soft studio glow
         c = mix(u_hor, u_zen, smoothstep(-0.3, 0.9, el)) + vec3(0.10, 0.08, 0.16) * pow(max(1.0 - abs(el), 0.0), 6.0);
     } else if (u_kind > 0.5) {  // far mesas
         float h1 = 0.03 + 0.12 * ridge(az, 3.0, 2.2), h2 = 0.015 + 0.07 * ridge(az, 11.0, 5.0);
@@ -541,9 +932,17 @@ class Renderer:
         self.fbo = self.resolve = None
         self.sh_s = self.sh_d = None
         self.samples = 4
+        self.quality = 2  # 0 low: no smoothing, no bloom; 1 medium; 2 high: soft shadow edges, wide bloom, sharpening
+        self._made = None
+        self.out = None
+        self.bloom: list = []
+        self.mesh_bufs: dict = {}
+        self.static_meshes: list = []
         self.shadow_quality = 2  # 0 off, 1 soft, 2 sharp
         self.outlines = True
         self.md: MapData | None = None
+        self._view: tuple | None = None  # the rows of the map that were uploaded
+        self._dressed = False  # the scenery kit is on the map (it brings the windows' glass with it)
         self._map_dirty = False
         self._shadow_dirty = True
         self.fov = math.radians(90)
@@ -554,6 +953,9 @@ class Renderer:
         self.F = np.array([1.0, 0.0, 0.0])
         self.gpu = ""
         self.ms = 0.0
+        self.tex_a = self.tex_n = None
+        self._tex_size = 0
+        self.tex_bytes = 0
         self.lvp_s = np.eye(4)
         self._light_view = np.eye(4)
         self._light_z = (0.0, 1.0)
@@ -585,8 +987,15 @@ class Renderer:
         self.p_glow = self._program(_GLOW_VS, _GLOW_FS)
         self.p_sky = self._program(_FULL_VS, _SKY_FS)
         self.p_over = self._program(_FULL_VS, _OVER_FS)
+        self.p_mesh = self._program(_MESH_VS, _MESH_FS)
+        self.p_mline = self._program(_MESH_VS, _MLINE_FS)
+        self.p_dmesh = self._program(_MESH_VS, _DEPTH_FS)
+        self.p_down = self._program(_FULL_VS, _DOWN_FS)
+        self.p_up = self._program(_FULL_VS, _UP_FS)
+        self.p_comp = self._program(_FULL_VS, _COMP_FS)
         self.loc = {id(p): {} for p in (self.p_world, self.p_part, self.p_line, self.p_alpha, self.p_dpart,
-                                        self.p_dworld, self.p_glow, self.p_sky, self.p_over)}
+                                        self.p_dworld, self.p_glow, self.p_sky, self.p_over, self.p_mesh,
+                                        self.p_mline, self.p_dmesh, self.p_down, self.p_up, self.p_comp)}
         self.world = _Buf()
         self.world.vao.create()
         self.world.vao.bind()
@@ -662,6 +1071,45 @@ class Renderer:
             return True
         return self.ctx.makeCurrent(self.surface)
 
+    def _textures(self) -> None:
+        """The surface textures (assets/tex, made by assets/src/make_textures.py) as two arrays: colour detail, and
+        relief + roughness + cavity. Low quality gets them at half size; without the files the game looks as before."""
+        size = 256 if self.quality == 0 else 512
+        if self._tex_size == size:
+            return
+        self._tex_size = size
+        for t in (self.tex_a, self.tex_n):
+            if t is not None:
+                t.destroy()
+        self.tex_a = self.tex_n = None
+        made = []
+        for suffix in ("_a", "_n"):
+            imgs = [QImage(os.path.join(TEX_DIR, name + suffix + ".png")) for name in TEX_NAMES]
+            if any(i.isNull() for i in imgs):
+                log.warning("Vanguard: surface textures missing in %s", TEX_DIR)
+                for t in made:
+                    t.destroy()
+                return
+            t = QOpenGLTexture(QOpenGLTexture.Target.Target2DArray)
+            t.setFormat(QOpenGLTexture.TextureFormat.RGBA8_UNorm)
+            t.setSize(size, size)
+            t.setLayers(len(imgs))
+            t.setMipLevels(int(math.log2(size)) + 1)
+            t.allocateStorage(QOpenGLTexture.PixelFormat.RGBA, QOpenGLTexture.PixelType.UInt8)
+            for layer, img in enumerate(imgs):
+                img = img.convertToFormat(QImage.Format.Format_RGBA8888)
+                if img.width() != size:
+                    img = img.scaled(size, size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                t.setData(0, layer, QOpenGLTexture.PixelFormat.RGBA, QOpenGLTexture.PixelType.UInt8, img.constBits().tobytes())
+            t.generateMipMaps()
+            t.setMinMagFilters(QOpenGLTexture.Filter.LinearMipMapLinear, QOpenGLTexture.Filter.Linear)
+            t.setWrapMode(QOpenGLTexture.WrapMode.Repeat)
+            if t.hasFeature(QOpenGLTexture.Feature.AnisotropicFiltering):
+                t.setMaximumAnisotropy(8.0 if self.quality > 0 else 2.0)
+            made.append(t)
+        self.tex_a, self.tex_n = made
+        self.tex_bytes = int(2 * len(TEX_NAMES) * size * size * 4 * 4 / 3)
+
     def set_map(self, md: MapData) -> None:
         """Show this map from now on (its mesh, scenery and shadows are made on the next frame or ``warm_up``)."""
         if md is not self.md:
@@ -685,10 +1133,22 @@ class Renderer:
                 for b in (self.world, self.props, self.dyn, self.alpha, self.add, self.vm, self.cast, self.glows):
                     b.vao.destroy()
                     b.vbo.destroy()
+                for b in self.mesh_bufs.values():
+                    if b is not None:
+                        b.vao.destroy()
+                        b.vbo.destroy()
+                self.mesh_bufs = {}
                 self.unit.destroy()
                 self.empty.destroy()
-                self.fbo = self.resolve = self.sh_s = self.sh_d = None
+                for t in (self.tex_a, self.tex_n):
+                    if t is not None:
+                        t.destroy()
+                self.tex_a = self.tex_n = None
+                self._tex_size = 0
+                self.fbo = self.resolve = self.sh_s = self.sh_d = self.out = None
+                self.bloom = []
                 self.ctx.doneCurrent()
+                self._made = None  # a frame asked for after this builds its targets again
         except Exception:  # noqa: BLE001 - closing must never fail
             log.debug("Vanguard renderer close", exc_info=True)
         self.ctx = None
@@ -702,25 +1162,124 @@ class Renderer:
         b.count = len(data)
 
     def _upload_map(self) -> None:
+        if self.md is not None and self.md.view != self._view:  # control: the next round's section of the map
+            self._map_dirty = True
         if not self._map_dirty or self.md is None:
             return
-        self._fill(self.world, build_mesh(self.md))
-        props = np.array(self.md.props, F32).reshape(-1, ROW) if self.md.props else _EMPTY
+        self._view = self.md.view
+        sub, oy = MAPS.window(self.md)  # what is in play, as a map of its own that starts at row ``oy``
+        mesh = build_mesh(sub)
+        mesh[:, 2] += oy
+        self._fill(self.world, mesh)
+        rows, placed = sub.props, list(getattr(self.md, "meshes", ()))
+        name = None
+        try:  # the environment kit over the boxes (dress.py); without it the map is the plain boxes
+            rows, name = DRESS.apply(sub)
+        except Exception:  # noqa: BLE001 - scenery must never stop a match
+            log.warning("Vanguard: the map's dressing could not be made", exc_info=True)
+            rows = [r for r in sub.props if r[20] < DRESS.MARK - 0.5]
+        self._dressed = bool(name)
+        if name:
+            placed.append((name, 0.0, float(oy), 0.0, 0.0, 1.0))
+        for old in [k for k in self.mesh_bufs if k.startswith("dress:") and k != name]:  # the last map's
+            b = self.mesh_bufs.pop(old)
+            if b is not None:
+                b.vao.destroy()
+                b.vbo.destroy()
+            MESH._cache.pop(old, None)
+        props = np.array(rows, F32).reshape(-1, ROW) if rows else _EMPTY
+        props[:, 2] += oy
         self._fill(self.props, props)
+        self.static_meshes = [d for d in (MESH.placed(*a) for a in placed) if d is not None]
         self._map_dirty = False
         self._shadow_dirty = True
 
     def _size(self, w: int, h: int) -> None:
-        if self.fbo is not None and self.fbo.width() == w and self.fbo.height() == h:
+        if self._made == (w, h, self.quality):
             return
+        self._made = (w, h, self.quality)
+        hdr = self.quality > 0
         fmt = QOpenGLFramebufferObjectFormat()
         fmt.setAttachment(QOpenGLFramebufferObject.Attachment.CombinedDepthStencil)
-        fmt.setInternalTextureFormat(GL_RGB8)
-        fmt.setSamples(self.samples)
+        fmt.setInternalTextureFormat(GL_RGBA16F if hdr else GL_RGBA8)  # alpha: the budget of what adds up
+        fmt.setSamples(self.samples if hdr else 0)
         self.fbo = QOpenGLFramebufferObject(w, h, fmt)
-        fmt2 = QOpenGLFramebufferObjectFormat()
-        fmt2.setInternalTextureFormat(GL_RGB8)
-        self.resolve = QOpenGLFramebufferObject(w, h, fmt2)
+        self.resolve = self._plain_fbo(w, h, GL_RGBA16F if hdr else GL_RGBA8)
+        self.out = self._plain_fbo(w, h, GL_RGBA8) if hdr else None
+        self.bloom = []
+        if hdr:
+            bw, bh = w, h
+            for _ in range(5 if self.quality > 1 else 3):
+                bw, bh = max(bw // 2, 2), max(bh // 2, 2)
+                self.bloom.append(self._plain_fbo(bw, bh, GL_RGBA16F))
+            if not (self.fbo.isValid() and self.out.isValid() and all(b.isValid() for b in self.bloom)):
+                self.quality = 0  # this card cannot do it: the plain picture instead
+                self._made = None
+                self._size(w, h)
+
+    def _plain_fbo(self, w: int, h: int, internal: int) -> QOpenGLFramebufferObject:
+        fmt = QOpenGLFramebufferObjectFormat()
+        fmt.setInternalTextureFormat(internal)
+        fbo = QOpenGLFramebufferObject(w, h, fmt)
+        f = self.f
+        f.glBindTexture(GL_TEXTURE_2D, fbo.texture())
+        for name, val in ((GL_TEXTURE_MIN_FILTER, GL_LINEAR), (GL_TEXTURE_MAG_FILTER, GL_LINEAR),
+                          (GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE), (GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)):
+            f.glTexParameteri(GL_TEXTURE_2D, name, val)
+        f.glBindTexture(GL_TEXTURE_2D, 0)
+        return fbo
+
+    # --- meshes ---------------------------------------------------------------------------------------------------
+    def _mesh_buf(self, name: str) -> _Buf | None:
+        if name in self.mesh_bufs:
+            return self.mesh_bufs[name]
+        b = None
+        data = MESH.load(name)
+        if data is not None:
+            f = self.f
+            b = _Buf()
+            b.vao.create()
+            b.vao.bind()
+            b.vbo.create()
+            b.vbo.bind()
+            raw = data["v"].tobytes()
+            b.vbo.allocate(raw, len(raw))
+            for loc, off, size in ((0, 0, 3), (1, 12, 3), (2, 24, 4), (3, 40, 3)):
+                f.glEnableVertexAttribArray(loc)
+                self.p_mesh.setAttributeBuffer(loc, GL_FLOAT, off, size, MESH.STRIDE * 4)
+            b.vao.release()
+            b.vbo.release()
+            b.count = len(data["v"])
+        self.mesh_bufs[name] = b
+        return b
+
+    def _draw_meshes(self, prog: QOpenGLShaderProgram, draws: list, vp: np.ndarray, grow: float = 0.0,
+                     only: float = 0.0, lit: bool = False) -> None:
+        """Every mesh in ``draws`` with ``prog`` (already set up when ``lit``); ``only``: just those flagged so."""
+        if not draws:
+            return
+        f = self.f
+        prog.bind()
+        self._mat(prog, "u_vp", vp)
+        f.glUniform1f(self._u(prog, "u_grow"), grow)
+        f.glUniform3f(self._u(prog, "u_eye"), *[float(v) for v in self.cam])
+        for d in draws:
+            if only and d.flag < only - 0.5:
+                continue
+            b = self._mesh_buf(d.name)
+            if b is None:
+                continue
+            m = d.mats
+            f.glUniformMatrix4fv(self._u(prog, "u_joint[0]"), len(m), 1, m.reshape(-1).tolist())  # 1: row-major
+            if lit:
+                f.glUniform3f(self._u(prog, "u_team"), float(d.team[0]), float(d.team[1]), float(d.team[2]))
+                f.glUniform3f(self._u(prog, "u_fx"), float(d.flash), float(d.glow), 0.0)
+            elif only:
+                c = self._line_cols[1 if d.flag > 1.5 else 0]
+                f.glUniform4f(self._u(prog, "u_line"), c[0], c[1], c[2], self._line_alpha)
+            b.vao.bind()
+            f.glDrawArrays(GL_TRIANGLES, 0, b.count)
+            b.vao.release()
 
     # --- shadows --------------------------------------------------------------------------------------------------
     def _shadow_fbo(self, size: int) -> QOpenGLFramebufferObject | None:
@@ -764,7 +1323,7 @@ class Renderer:
         view = np.eye(4)
         view[0, :3], view[1, :3], view[2, :3] = right, up, -fwd
         top = float(min(md.fh.max(), 16.0)) + 12.0
-        corners = np.array([(x, y, z, 1.0) for x in (0, md.w) for y in (-1.0, top) for z in (0, md.h)])
+        corners = np.array([(x, y, z, 1.0) for x in (0, md.w) for y in (-1.0, top) for z in (md.view or (0, md.h))])
         vc = corners @ view.T
         lo, hi = vc.min(0)[:3], vc.max(0)[:3]
         self._light_view = view
@@ -788,9 +1347,10 @@ class Renderer:
         f.glDrawArrays(GL_TRIANGLES, 0, self.world.count)
         self.world.vao.release()
         self._draw_parts(self.p_dpart, self.props, self.lvp_s)
+        self._draw_meshes(self.p_dmesh, self.static_meshes, self.lvp_s)
         self.sh_s.release()
 
-    def _shadow_dynamic(self, rows: np.ndarray) -> np.ndarray:
+    def _shadow_dynamic(self, rows: np.ndarray, meshes: list | None = None) -> np.ndarray:
         """The moving things' shadows around the camera; returns the matrix that finds a point in that picture."""
         view = self._light_view
         c = view[:3, :3] @ self.cam
@@ -809,6 +1369,8 @@ class Renderer:
         if len(rows):
             self._fill(self.cast, rows)
             self._draw_parts(self.p_dpart, self.cast, lvp)
+        if meshes:
+            self._draw_meshes(self.p_dmesh, meshes, lvp)
         self.sh_d.release()
         return lvp
 
@@ -882,6 +1444,10 @@ class Renderer:
         f.glUniform3f(self._u(prog, "u_amb_gnd"), *sky["amb_gnd"])
         f.glUniform3f(self._u(prog, "u_fog"), *sky["fog"])
         f.glUniform1f(self._u(prog, "u_fogd"), float(sky["fog_d"]))
+        fh = sky.get("fog_h", (0.0, 0.16))
+        f.glUniform2f(self._u(prog, "u_fogh"), float(fh[0]), float(fh[1]))
+        f.glUniform1f(self._u(prog, "u_hdr"), 1.0 if self.quality > 0 else 0.0)
+        f.glUniform1f(self._u(prog, "u_soft"), float(self.quality))
         on = self.sh_s is not None and self.sh_d is not None
         f.glUniform1f(self._u(prog, "u_shadows"), 1.0 if on else 0.0)
         if on:
@@ -890,6 +1456,9 @@ class Renderer:
             self._mat(prog, "u_lvp_d", lvp_d)
             prog.setUniformValue1i(self._u(prog, "u_sh_s"), 1)
             prog.setUniformValue1i(self._u(prog, "u_sh_d"), 2)
+        prog.setUniformValue1i(self._u(prog, "u_tex_a"), 4)
+        prog.setUniformValue1i(self._u(prog, "u_tex_n"), 5)
+        f.glUniform1f(self._u(prog, "u_texq"), float(self.quality + 1) if self.tex_a is not None else 0.0)
         f.glUniform1i(self._u(prog, "u_nl"), len(lights))
         for i, (X, Y, Z, col, rad) in enumerate(lights):
             f.glUniform4f(self._u(prog, f"u_lpos[{i}]"), float(X), float(Z), float(Y), float(rad))
@@ -899,7 +1468,8 @@ class Renderer:
                alpha: np.ndarray = _EMPTY, add: np.ndarray = _EMPTY, glows: list | None = None,
                lights: list | None = None, vm: np.ndarray = _EMPTY, casters: np.ndarray | None = None,
                hurt: float = 0.0, tint: tuple = (1.0, 0.1, 0.05), vignette: float = 0.55,
-               ally: tuple = (0.25, 0.7, 1.0), enemy: tuple = (1.0, 0.25, 0.2), vm_fov: float = 1.15) -> QImage:
+               ally: tuple = (0.25, 0.7, 1.0), enemy: tuple = (1.0, 0.25, 0.2), vm_fov: float = 1.15,
+               meshes: list | None = None, cast_meshes: list | None = None, vm_mesh: list | None = None) -> QImage:
         """One frame for a widget of ``w`` x ``h`` (drawn at ``dpr`` times that) from the camera set with
         ``set_camera``. ``rows`` are the solid moving things, ``alpha`` / ``add`` the see-through and glowing ones,
         ``vm`` the player's own weapon; ``glows`` are (x, y, z, radius, r, g, b, strength); ``lights`` are
@@ -908,8 +1478,10 @@ class Renderer:
         if not self._current():
             raise RuntimeError("Vanguard lost its graphics context")
         f = self.f
-        pw, ph = max(int(w * dpr), 16), max(int(h * dpr), 16)
+        # the widget's size in device pixels (rounded as Qt rounds it: 707 x 1.5 is 1061, not 1060)
+        pw, ph = max(int(w * dpr + 0.5), 16), max(int(h * dpr + 0.5), 16)
         self._size(pw, ph)
+        self._textures()
         self._upload_map()
         self._shadow_static()
         self.fov, self.view_w, self.view_h = fov, w, h
@@ -917,11 +1489,18 @@ class Renderer:
         lvp_d = self.lvp_s
         shadows = self.sh_s is not None and self.sh_d is not None
         if shadows:
-            lvp_d = self._shadow_dynamic(rows if casters is None else casters)
+            lvp_d = self._shadow_dynamic(rows if casters is None else casters,
+                                         meshes if cast_meshes is None else cast_meshes)
             f.glActiveTexture(GL_TEXTURE0 + 1)
             f.glBindTexture(GL_TEXTURE_2D, self.sh_s.texture())
             f.glActiveTexture(GL_TEXTURE0 + 2)
             f.glBindTexture(GL_TEXTURE_2D, self.sh_d.texture())
+            f.glActiveTexture(GL_TEXTURE0)
+        if self.tex_a is not None:
+            f.glActiveTexture(GL_TEXTURE0 + 4)
+            self.tex_a.bind()
+            f.glActiveTexture(GL_TEXTURE0 + 5)
+            self.tex_n.bind()
             f.glActiveTexture(GL_TEXTURE0)
         vp = self._vp(fov, 0.06, 400.0)
         self.fbo.bind()
@@ -939,20 +1518,28 @@ class Renderer:
         # the map and its scenery
         prog = self.p_world
         self._common(prog, vp, lights, lvp_d)
-        f.glUniform1f(self._u(prog, "u_dusk"), 1.0 if self.md.sky["kind"] == 1.0 else 0.0)
+        f.glUniform1f(self._u(prog, "u_dusk"), float(self.md.sky.get("lit", 1.0 if self.md.sky["kind"] == 1.0 else 0.0)))
+        f.glUniform1f(self._u(prog, "u_time"), float(t))
+        f.glUniform1f(self._u(prog, "u_winpaint"), 0.0 if self._dressed else 1.0)
+        f.glUniform1f(self._u(prog, "u_snowy"), float(self.md.sky.get("snow", 0.0)))
         self.world.vao.bind()
         f.glDrawArrays(GL_TRIANGLES, 0, self.world.count)
         self.world.vao.release()
         prog = self.p_part
         self._common(prog, vp, lights, lvp_d)
         self._draw_parts(prog, self.props, vp)
+        mprog = self.p_mesh
+        if self.static_meshes or meshes or vm_mesh:
+            self._common(mprog, vp, lights, lvp_d)
+            self._draw_meshes(mprog, self.static_meshes, vp, lit=True)
         # the moving things, marking the stencil so the outlines can go round them
-        if len(rows):
+        if len(rows) or meshes:
             self._fill(self.dyn, rows)
             f.glEnable(GL_STENCIL_TEST)
             f.glStencilFunc(GL_ALWAYS, 1, 0xFF)
             f.glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE)
             self._draw_parts(prog, self.dyn, vp)
+            self._draw_meshes(mprog, meshes or [], vp, lit=True)
             if self.outlines:
                 f.glStencilFunc(GL_NOTEQUAL, 1, 0xFF)
                 f.glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP)
@@ -963,12 +1550,17 @@ class Renderer:
                 f.glUniform3f(self._u(line, "u_enemy"), *enemy)
                 f.glUniform1f(self._u(line, "u_alpha"), 1.0)
                 self._draw_parts(line, self.dyn, vp, grow=0.022, only=1.0)
+                self._line_cols, self._line_alpha = (ally, enemy), 1.0
+                self._draw_meshes(self.p_mline, meshes or [], vp, grow=0.022, only=1.0)
+                line.bind()
                 # revealed enemies show through everything
                 f.glDisable(GL_DEPTH_TEST)
                 f.glEnable(GL_BLEND)
                 f.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
                 f.glUniform1f(self._u(line, "u_alpha"), 0.5)
                 self._draw_parts(line, self.dyn, vp, grow=0.012, only=3.0)
+                self._line_alpha = 0.5
+                self._draw_meshes(self.p_mline, meshes or [], vp, grow=0.012, only=3.0)
                 f.glDisable(GL_BLEND)
                 f.glEnable(GL_DEPTH_TEST)
             f.glDisable(GL_STENCIL_TEST)
@@ -1008,9 +1600,16 @@ class Renderer:
             f.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
             f.glUniform1f(self._u(prog, "u_add"), 0.0)
             self._draw_parts(prog, self.alpha, vp)
+        if len(add) or glows:
+            # Light that adds up shares one budget a pixel, kept in the picture's alpha: each layer adds only what
+            # the ones before left over, so a pile of beams, clouds and glows tends to one full layer, never white.
+            f.glColorMask(False, False, False, True)
+            f.glClearColor(0.0, 0.0, 0.0, 0.0)
+            f.glClear(GL_COLOR_BUFFER_BIT)
+            f.glColorMask(True, True, True, True)
+            f.glBlendFuncSeparate(GL_ONE_MINUS_DST_ALPHA, GL_ONE, GL_ONE_MINUS_DST_ALPHA, GL_ONE)
         if len(add):
             self._fill(self.add, add)
-            f.glBlendFunc(GL_ONE, GL_ONE)
             f.glUniform1f(self._u(prog, "u_add"), 1.0)
             self._draw_parts(prog, self.add, vp)
         if glows:
@@ -1024,20 +1623,21 @@ class Renderer:
             g[:, [1, 2]] = g[:, [2, 1]]
             g[:, 4:7] *= 1.0 / 255.0
             self._fill(self.glows, g)
-            f.glBlendFunc(GL_ONE, GL_ONE)
             self.glows.vao.bind()
             f.glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, len(g))
             self.glows.vao.release()
         f.glDisable(GL_BLEND)
         f.glDepthMask(True)
         # the player's own weapon, over everything
-        if len(vm):
+        if len(vm) or vm_mesh:
             f.glClear(GL_DEPTH_BUFFER_BIT)
             f.glDepthFunc(GL_LESS)
             self._fill(self.vm, vm)
             prog = self.p_part
             prog.bind()
-            self._draw_parts(prog, self.vm, self._vp(vm_fov, 0.02, 20.0))
+            vvp = self._vp(vm_fov, 0.02, 20.0)
+            self._draw_parts(prog, self.vm, vvp)
+            self._draw_meshes(mprog, vm_mesh or [], vvp, lit=True)
         # darker corners, red when hurt
         f.glDisable(GL_DEPTH_TEST)
         f.glEnable(GL_BLEND)
@@ -1050,14 +1650,74 @@ class Renderer:
         f.glDrawArrays(GL_TRIANGLES, 0, 3)
         self.empty.release()
         f.glDisable(GL_BLEND)
+        f.glColorMask(False, False, False, True)  # the budget is spent: the picture itself is solid
+        f.glClearColor(0.0, 0.0, 0.0, 1.0)
+        f.glClear(GL_COLOR_BUFFER_BIT)
+        f.glColorMask(True, True, True, True)
         self.fbo.release()
         QOpenGLFramebufferObject.blitFramebuffer(self.resolve, self.fbo)
-        img = self.resolve.toImage(False)
+        img = (self._post(pw, ph) if self.quality > 0 else self.resolve).toImage(False)
         self.ctx.doneCurrent()
         if dpr != 1.0:
             img.setDevicePixelRatio(dpr)
         self.ms = (time.perf_counter() - t0) * 1000
         return img
+
+    def _post(self, w: int, h: int) -> QOpenGLFramebufferObject:
+        """Bloom (what is brighter than white, blurred wide and added back), the map's grade and the tone curve."""
+        f = self.f
+        f.glDisable(GL_DEPTH_TEST)
+        f.glDisable(GL_BLEND)
+        f.glActiveTexture(GL_TEXTURE0)
+        self.empty.bind()
+        prog = self.p_down
+        prog.bind()
+        prog.setUniformValue1i(self._u(prog, "u_tex"), 0)
+        src = self.resolve
+        for i, dst in enumerate(self.bloom):
+            dst.bind()
+            f.glViewport(0, 0, dst.width(), dst.height())
+            f.glBindTexture(GL_TEXTURE_2D, src.texture())
+            f.glUniform2f(self._u(prog, "u_px"), 0.5 / src.width() * (2.0 if i == 0 else 1.0),
+                          0.5 / src.height() * (2.0 if i == 0 else 1.0))
+            f.glUniform1f(self._u(prog, "u_thr"), 1.1 if i == 0 else 0.0)
+            f.glDrawArrays(GL_TRIANGLES, 0, 3)
+            src = dst
+        prog = self.p_up
+        prog.bind()
+        prog.setUniformValue1i(self._u(prog, "u_tex"), 0)
+        f.glEnable(GL_BLEND)
+        f.glBlendFunc(GL_ONE, GL_ONE)
+        for i in range(len(self.bloom) - 1, 0, -1):
+            src, dst = self.bloom[i], self.bloom[i - 1]
+            dst.bind()
+            f.glViewport(0, 0, dst.width(), dst.height())
+            f.glBindTexture(GL_TEXTURE_2D, src.texture())
+            f.glUniform2f(self._u(prog, "u_px"), 1.0 / src.width(), 1.0 / src.height())
+            f.glDrawArrays(GL_TRIANGLES, 0, 3)
+        f.glDisable(GL_BLEND)
+        sky = self.md.sky
+        prog = self.p_comp
+        prog.bind()
+        self.out.bind()
+        f.glViewport(0, 0, w, h)
+        prog.setUniformValue1i(self._u(prog, "u_tex"), 0)
+        prog.setUniformValue1i(self._u(prog, "u_bloom"), 3)
+        f.glActiveTexture(GL_TEXTURE0 + 3)
+        f.glBindTexture(GL_TEXTURE_2D, self.bloom[0].texture())
+        f.glActiveTexture(GL_TEXTURE0)
+        f.glBindTexture(GL_TEXTURE_2D, self.resolve.texture())
+        f.glUniform2f(self._u(prog, "u_px"), 1.0 / w, 1.0 / h)
+        f.glUniform1f(self._u(prog, "u_bloomk"), float(sky.get("bloom", 0.55)) / len(self.bloom))
+        f.glUniform1f(self._u(prog, "u_sharp"), 0.35 if self.quality > 1 else 0.0)
+        f.glUniform3f(self._u(prog, "u_lift"), *sky.get("lift", (0.012, 0.014, 0.03)))
+        f.glUniform3f(self._u(prog, "u_gain"), *sky.get("gain", (0.97, 0.95, 0.92)))
+        f.glUniform1f(self._u(prog, "u_sat"), float(sky.get("sat", 1.16)))
+        f.glUniform1f(self._u(prog, "u_con"), float(sky.get("con", 1.06)))
+        f.glDrawArrays(GL_TRIANGLES, 0, 3)
+        self.empty.release()
+        self.out.release()
+        return self.out
 
     def vm_point(self, local: np.ndarray, vm_fov: float = 1.15, depth: float = 1.2) -> tuple[float, float, float]:
         """Where a point of the weapon model (eye axes: right, up, forward) is in the world as the main camera

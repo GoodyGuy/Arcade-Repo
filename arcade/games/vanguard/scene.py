@@ -9,8 +9,10 @@ import math
 import numpy as np
 
 from . import models as M
+from . import rig as RG
 from .data import ALLY_RGB, CART_RADIUS, ENEMY_RGB, GOLD
 from .maps import track_at
+from .meshes import MeshDraw, split
 
 F32 = np.float32
 _EMPTY = np.zeros((0, M.ROW), F32)
@@ -26,8 +28,39 @@ def _line(a: tuple, b: tuple, thick: float, col: tuple, alpha: float, emis: floa
                   pat=3)
 
 
+def _burst(add: list, at: tuple, n: int, reach: float, up: float, col: tuple, alpha: float, thick: float) -> None:
+    """``n`` short streaks flying out of ``at`` (the same ones every frame for the same place)."""
+    seed = at[0] * 12.9898 + at[1] * 78.233 + at[2] * 37.719
+    for i in range(n):
+        q = math.sin(seed + i * 2.399) * 43758.5453
+        az = (q - math.floor(q)) * 2.0 * math.pi
+        el = math.sin(seed * 1.7 + i * 1.1) * 0.9
+        ce = math.cos(el)
+        dx, dy, dz = math.cos(az) * ce, math.sin(az) * ce, math.sin(el) + up
+        add.append(_line((at[0] + dx * reach * 0.45, at[1] + dy * reach * 0.45, at[2] + dz * reach * 0.45),
+                         (at[0] + dx * reach, at[1] + dy * reach, at[2] + dz * reach), thick, col, alpha))
+
+
+def rows_and_meshes(items: list) -> tuple:
+    """A mixed list of what ``Model.draw`` returns as (one array of instance rows, the list of meshes)."""
+    rows, ms = split(items)
+    flat = [r if isinstance(r, np.ndarray) else np.array(r, F32).reshape(-1, M.ROW) for r in rows]
+    return (np.concatenate(flat) if flat else _EMPTY), ms
+
+
 class Frame:
-    __slots__ = ("add", "alpha", "casters", "glows", "lights", "rows", "vm")
+    __slots__ = ("add", "alpha", "cast_meshes", "casters", "glows", "lights", "meshes", "rows", "vm", "vm_mesh")
+
+
+def _anim(m, a, t: float):  # noqa: ANN001, ANN202
+    """The actor's eased pose for this frame (the easing lives on the match, one per actor)."""
+    store = getattr(m, "_anims", None)
+    if store is None:
+        store = m._anims = {}
+    an = store.get(a.idx)
+    if an is None:
+        an = store[a.idx] = RG.Anim()
+    return an.step(a, t)
 
 
 def build(m, viewer, t: float, renderer, first_person: bool = True, sway: tuple = (0.0, 0.0)) -> Frame:  # noqa: ANN001
@@ -45,10 +78,14 @@ def build(m, viewer, t: float, renderer, first_person: bool = True, sway: tuple 
         model = M.hero_model(a.hero.id, a.hero.scale)
         if a.alive:
             fx = a.fx
+            if a.on_ground:  # a soft shadow under the feet ties the hero to the ground
+                wd = 1.5 * a.hero.scale
+                alpha.append(M.inst(a.x, a.y, a.z + 0.035, wd, 0.02, wd, (8, 10, 18), mode=1, alpha=0.5, pat=5))
             ang, bob = M.actor_pose(a.walk, a.move_amt, a.pitch, a.kick, not a.on_ground, 1.0 if "stun" in fx else 0.0,
                                     t + a.idx * 1.3, max(a.cast_anim, a.melee_anim * 2.0))
             flag = 1.0 if mine else (3.0 if "reveal" in fx else 2.0)
-            r = model.rows((a.x, a.z, a.y), M.yaw_basis(a.yaw), ang, bob, rgb, flag, a.flash / 0.14)
+            r = model.draw((a.x, a.z, a.y), M.yaw_basis(a.yaw), ang, bob, rgb, flag, a.flash / 0.14,
+                           pose=_anim(m, a, t) if model.rig else None)
             if a is viewer and first_person:
                 own = r
             else:
@@ -115,31 +152,50 @@ def build(m, viewer, t: float, renderer, first_person: bool = True, sway: tuple 
                 c = a.hero.weapon.tracer
                 glows.append((mx, my, mz, 0.5, c[0], c[1], c[2], 0.9))
                 lights.append((mx, my, mz, (c[0] / 340, c[1] / 340, c[2] / 340), 5.0))
+                dx, dy, dz = a.aim()
+                add.append(_line((mx, my, mz), (mx + dx * 0.7, my + dy * 0.7, mz + dz * 0.7), 0.07, c, 0.9))
+                _burst(add, (mx, my, mz), 4, 0.32, 0.0, c, 0.8, 0.035)
         elif a.death_t < 2.4 and not (a is viewer and first_person):
             k = min(a.death_t / 0.45, 1.0)
             sink = max(a.death_t - 1.6, 0.0) * 1.4
+            if a.death_t < 0.55:  # knocked out: a burst in their team's colour
+                q = a.death_t / 0.55
+                at = (a.x, a.y, a.z + a.height * 0.55)
+                _burst(add, at, 9, 0.4 + 1.8 * q, 0.5, rgb, 1.0 - q, 0.03)
+                glows.append((*at, 1.2 + q, rgb[0], rgb[1], rgb[2], 0.9 * (1.0 - q)))
+                alpha.append(M.inst(a.x, a.y, a.z + 0.06, 1.0 + 4.0 * q, 0.04, 1.0 + 4.0 * q, rgb, mode=1,
+                                    alpha=0.8 * (1.0 - q), pat=2))
             ang, bob = M.actor_pose(0.0, 0.0, 0.0, 0.0, False, 0.0, 0.0)
-            rows.append(model.rows((a.x, a.z + 0.16 * k - sink, a.y), M.yaw_basis(a.yaw, -k * math.pi / 2), ang, 0.0,
-                                   rgb, 0.0, 0.0))
+            ke = k * k  # it goes over slowly, then fast
+            rows.append(model.draw((a.x, a.z + 0.16 * ke - sink, a.y), M.yaw_basis(a.yaw, -ke * math.pi / 2), ang, 0.0,
+                                   rgb, 0.0, 0.0, pose=_anim(m, a, t) if model.rig else None))
     # the objective
-    if m.mode == "control":
+    if m.mode == "control" or m.point_phase:
         px, py, pr = m.md.point
-        pz = m.world.fh[int(py) - 4][int(px)] + 0.56
-        col = (240, 240, 240) if m.owner < 0 else (ALLY_RGB if m.owner == vteam else ENEMY_RGB)
+        if m.mode == "control" and m.area <= 0:
+            pz = m.world.fh[int(py) - 4][int(px)] + 0.56
+        else:
+            pz = m.point_z + 0.08
+        if m.mode == "control":
+            col = (240, 240, 240) if m.owner < 0 else (ALLY_RGB if m.owner == vteam else ENEMY_RGB)
+            locked = m.phase != "live" or m.live_t < 12.0
+        else:  # hybrid: the attackers' colour as they take it
+            col = (ALLY_RGB if m.attack_team == vteam else ENEMY_RGB) if m.cap > 0.0 else (240, 240, 240)
+            locked = m.phase != "live"
         if m.contested:
             col = GOLD
-        locked = m.phase != "live" or m.live_t < 12.0
         alpha.append(M.inst(px, py, pz, pr * 2, 0.04, pr * 2, col, mode=1, alpha=0.35 if locked else 0.95, pat=2))
-        if m.owner >= 0:
+        if m.owner >= 0 and m.mode == "control":
             add.append(M.inst(px, py, pz + 9.0, 0.5, 18.0, 0.5, col, mode=1, alpha=0.3, pat=3))
-    elif m.md.track:
+    if m.mode != "control" and m.md.track:
         cx, cy, cyaw = track_at(m.md.track, m.cart_d)
         att_mine = m.attack_team == vteam
         rgb = ALLY_RGB if att_mine else ENEMY_RGB
         hover = 0.06 * math.sin(t * 2.4)
-        rows.append(M.cart_model().rows((cx, 0.05 + hover, cy), M.yaw_basis(cyaw), None, 0.0, rgb))
+        rows.append(M.cart_model().draw((cx, 0.05 + hover, cy), M.yaw_basis(cyaw), None, 0.0, rgb))
         col = GOLD if m.contested else (rgb if m.pushers else (230, 230, 230))
-        alpha.append(M.inst(cx, cy, 0.07, CART_RADIUS * 2, 0.04, CART_RADIUS * 2, col, mode=1, alpha=0.9, pat=2))
+        if not m.point_phase:
+            alpha.append(M.inst(cx, cy, 0.07, CART_RADIUS * 2, 0.04, CART_RADIUS * 2, col, mode=1, alpha=0.9, pat=2))
         glows.append((cx, cy, 2.5 + hover, 1.2, rgb[0], rgb[1], rgb[2], 0.7))
         for sx in (-0.8, 0.8):
             for sz in (-1.3, 1.3):
@@ -149,6 +205,8 @@ def build(m, viewer, t: float, renderer, first_person: bool = True, sway: tuple 
     # spawn-room doors
     for rid, room in m.md.rooms.items():
         owner = m.world.room_owner.get(rid)
+        if m.mode == "control" and owner is None:  # a room of a section that is not in play
+            continue
         if owner is None and m.md.mode != "control" and rid not in m.world.closed:
             col, al = (200, 200, 210), 0.5
         else:
@@ -156,8 +214,9 @@ def build(m, viewer, t: float, renderer, first_person: bool = True, sway: tuple 
             al = 0.75 if rid in m.world.closed else 0.4
         for x0, y0, x1, y1, h in room["doors"]:
             wide_x = (x1 - x0) > (y1 - y0)
-            alpha.append(M.inst((x0 + x1) / 2, (y0 + y1) / 2, h + 1.5, (x1 - x0) if wide_x else 0.1, 3.0,
-                                0.1 if wide_x else (y1 - y0), col, 0.0, emis=0.3, rad=0.02, alpha=al, pat=4))
+            # (a box's first size runs along the map's y at yaw 0, its third along x)
+            alpha.append(M.inst((x0 + x1) / 2, (y0 + y1) / 2, h + 1.5, 0.1 if wide_x else (y1 - y0), 3.0,
+                                (x1 - x0) if wide_x else 0.1, col, 0.0, emis=0.3, rad=0.02, alpha=al, pat=4))
     # health packs
     for pk in m.packs:
         x, y, z = pk["x"], pk["y"], pk["z"]
@@ -286,23 +345,48 @@ def build(m, viewer, t: float, renderer, first_person: bool = True, sway: tuple 
                                                          c[2] / 300 * (1 - k)), 8.0))
         elif kind == "heal":
             glows.append((f.a[0], f.a[1], f.a[2] + k * 0.7, f.size, c[0], c[1], c[2], 1.0 - k))
-        else:  # spark, puff
+        elif kind == "spark":  # a hit: a flash and bits flying off it
+            glows.append((f.a[0], f.a[1], f.a[2], f.size * (0.6 + k), c[0], c[1], c[2], 1.0 - k))
+            _burst(add, f.a, 5, 0.25 + 0.9 * k, 0.35, c, 1.0 - k, 0.012 + f.size * 0.03)
+        else:  # puff
             glows.append((f.a[0], f.a[1], f.a[2] + (k * 0.4 if kind == "puff" else 0.0), f.size * (0.6 + k), c[0],
                           c[1], c[2], (1.0 - k) * (0.7 if kind == "puff" else 1.0)))
     out = Frame()
+    rows, out.meshes = split(rows)
+    own_mesh = isinstance(own, MeshDraw)
+    out.cast_meshes = out.meshes + [own] if own_mesh else out.meshes
+    if own_mesh:
+        own = None
     flat = [r if isinstance(r, np.ndarray) else np.array(r, F32).reshape(-1, M.ROW) for r in rows]
     out.rows = np.concatenate(flat) if flat else _EMPTY
     out.casters = np.concatenate([out.rows, own]) if own is not None else out.rows
     out.alpha = np.array(alpha, F32).reshape(-1, M.ROW) if alpha else _EMPTY
     out.add = np.array(add, F32).reshape(-1, M.ROW) if add else _EMPTY
+    md = m.md
+    if md.glows:
+        glows += md.glows
+    if md.lights:
+        lights += md.lights
+    if md.fx_rows:
+        alpha += md.fx_rows
     out.glows = glows
     out.lights = lights
-    out.vm = _view_model(viewer, renderer, t, sway) if (first_person and viewer.alive) else _EMPTY
+    vm = _view_model(viewer, renderer, t, sway) if (first_person and viewer.alive) else _EMPTY
+    out.vm, out.vm_mesh = (_EMPTY, [vm]) if isinstance(vm, MeshDraw) else (vm, [])
     if first_person and viewer.alive and viewer.kick > 0.6 and viewer.hero.weapon.kind != "cone":
         if muzzle is None:
             muzzle = renderer.vm_point(M.view_model(viewer.hero.id).muzzle + np.array(M.VIEW_POS), VM_FOV)
         c = viewer.hero.weapon.tracer
         glows.append((*muzzle, 0.2, c[0], c[1], c[2], 1.0))
+        R, U, F = renderer.R, renderer.U, renderer.F  # the flash at the player's own muzzle: a little star
+        k = (viewer.kick - 0.6) / 0.4
+        for i in range(4):
+            q = i * math.pi / 4 + viewer.ammo * 0.7
+            d = (R * math.cos(q) + U * math.sin(q)) * 0.06 * k
+            out.add = np.concatenate([out.add, np.array(_line(
+                (muzzle[0] - d[0], muzzle[1] - d[2], muzzle[2] - d[1]),
+                (muzzle[0] + d[0] + F[0] * 0.05, muzzle[1] + d[2] + F[2] * 0.05, muzzle[2] + d[1] + F[1] * 0.05),
+                0.012, c, 0.9 * k), F32).reshape(-1, M.ROW)])
         lights.append((viewer.x, viewer.y, viewer.z + viewer.eye, (c[0] / 400, c[1] / 400, c[2] / 400), 6.0))
     return out
 
@@ -341,7 +425,10 @@ def _view_model(a, renderer, t: float, sway: tuple) -> np.ndarray:  # noqa: ANN0
         U, F = U * ct - F * st, F * ct + U * st
     origin = renderer.cam + renderer.R * ox + renderer.U * oy + renderer.F * oz
     basis = np.stack([R, U, F], 1)
-    rows = model.rows(origin, basis)
+    rows = model.draw(origin, basis)
     if "deadline" in a.fx or "rush" in a.fx:
-        rows[:, 19] += 0.5
+        if isinstance(rows, MeshDraw):
+            rows.glow = 0.12
+        else:
+            rows[:, 19] += 0.5
     return rows

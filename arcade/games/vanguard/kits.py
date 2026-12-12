@@ -328,19 +328,16 @@ def cast(m, a, slot: int) -> bool:  # noqa: ANN001
     if not CASTS[ab.id](m, a):
         return False
     a.cast_anim = 1.0
+    m.anim(a, "c")
     if slot == 2:
         a.ult = 0.0
         a.stats.ults += 1
-        mine = a.team == m.player.team
-        m.calls.append([f"{a.hero.name}  {ab.name.upper()}", mine, 3.0])
-        del m.calls[:-3]
-        m.sound("ult_ally" if mine else "ult_enemy", None, None, 1.0)
+        m.say("call", a.team, f"{a.hero.name}  {ab.name.upper()}")
     else:
         a.chg[slot] -= 1
         if a.cd[slot] <= 0.0:
             a.cd[slot] = ab.cd
-        if a.is_player:
-            m.sound("cast", None, None, 0.6)
+        m.tell(a, "snd", "cast", 0.6)
     return True
 
 
@@ -419,8 +416,7 @@ def impact(m, p, target, wall, head: bool) -> None:  # noqa: ANN001
             m.damage(a, target, p.dmg * (a.hero.weapon.head if head else 1.0), "hit", head, a.hero.weapon.name)
         elif target is not None:
             m.hurt_gadget(target, p.dmg)
-            if a.is_player:
-                m.hit_t, m.hit_head = 0.2, False
+            m.tell(a, "hit", False, 0.0)
         elif wall is not None:
             wall.hp -= p.dmg
             wall.flash = 0.12
