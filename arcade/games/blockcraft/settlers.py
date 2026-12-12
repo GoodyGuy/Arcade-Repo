@@ -12,7 +12,10 @@
 * **Trading.** The use button on a settler opens their offers: what they want for what they give, how many are left
   (stock runs out; they restock at their station), which offers a higher level opens (trades raise their level),
   and prices that move: up with each sale of the same thing, down again as they restock, and better the better a
-  player stands with the village. The coin is the Brass Mark; some trades are barter.
+  player stands with the village. The currency is the emerald (a Brass Mark of an older save is one); some trades
+  are barter. Thirteen trades, each with its work block; a settler with none takes a free work block of the village
+  (one a player sets down too), and one who loses theirs before ever trading loses the trade; a daydreamer never
+  takes one.
 * **Standing.** Trading and killing monsters in a village raise it; striking a settler or a guard lowers it a lot
   (and the guards turn on whoever did it); low enough, no one trades and the guards attack on sight.
 * **A wandering trader** comes by now and then with a pack camel and things from far away, and leaves again.
@@ -32,7 +35,7 @@ from app.arcade.games.blockcraft import entities as E
 from app.arcade.games.blockcraft import gui as G
 from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft.entities import Mob
-from app.arcade.games.blockcraft.villages import JOBS, STYLE_NAMES
+from app.arcade.games.blockcraft.villages import JOB_OF_STATION, JOBS, REACH, STATION, STYLE_NAMES
 
 DAY = 1200.0  # seconds of a whole day (play.DAY_SECONDS)
 LEVEL_XP = (0, 10, 30, 70, 150)  # experience a settler needs for each level
@@ -41,7 +44,7 @@ FOOD_FOR_CHILD = 12
 NO_TRADE = -30  # standing at or under which no one in the village trades with a player
 HATED = -50  # ... and the guards attack on sight
 DMG_MAX = (1 << 62) - 1
-_C = B.COIN
+_C = B.GEM  # (emeralds: items.RENAMED turns an older save's Brass Marks into them)
 # a trade's offers: (level, wanted, how many, second wanted, how many, given, how many, what it is, stock, xp);
 # "what it is": a damage number, or a word: "book" (a rune book), "map_v" / "map_r" (a map to a village / a ruin),
 # an enchant ("keen2" ...) or a potion ("p:kind:level:longer")
@@ -87,11 +90,39 @@ TRADES = {
                      (2, _C, 5, B.COMPASS, 1, B.MAP, 1, "map_v", 3, 5), (3, _C, 3, 0, 0, B.COMPASS, 1, 0, 6, 10),
                      (3, _C, 7, B.COMPASS, 1, B.MAP, 1, "map_r", 3, 10), (4, B.GLASS, 8, 0, 0, _C, 1, 0, 10, 15),
                      (5, _C, 10, 0, 0, B.SEEKER, 1, 0, 2, 25)],
+    "fletcher": [(1, B.STICK, 32, 0, 0, _C, 1, 0, 12, 2), (1, _C, 1, 0, 0, B.ARROW, 16, 0, 12, 1),
+                 (2, B.FLINT, 20, 0, 0, _C, 1, 0, 12, 5), (2, _C, 2, 0, 0, B.BOW, 1, 0, 4, 5),
+                 (3, B.STRING, 14, 0, 0, _C, 1, 0, 10, 10), (3, _C, 1, B.GRAVEL, 10, B.FLINT, 10, 0, 8, 10),
+                 (4, B.FEATHER, 24, 0, 0, _C, 1, 0, 10, 15), (4, _C, 7, 0, 0, B.BOW, 1, "draw2", 3, 15),
+                 (5, _C, 12, 0, 0, B.BOW, 1, "draw3", 2, 25)],
+    "butcher": [(1, B.CHICKEN, 14, 0, 0, _C, 1, 0, 12, 2), (1, B.PORK, 7, 0, 0, _C, 1, 0, 12, 2),
+                (1, _C, 1, 0, 0, B.COOKED_PORK, 5, 0, 12, 1), (2, B.COAL, 15, 0, 0, _C, 1, 0, 12, 5),
+                (2, _C, 1, 0, 0, B.COOKED_CHICKEN, 8, 0, 12, 5), (3, B.BEEF, 10, 0, 0, _C, 1, 0, 10, 10),
+                (4, B.RAW_RABBIT, 6, 0, 0, _C, 1, 0, 10, 15), (4, _C, 1, 0, 0, B.STEAK, 5, 0, 12, 15),
+                (5, _C, 2, 0, 0, B.COOKED_VENISON, 6, 0, 8, 25)],
+    "tanner": [(1, B.LEATHER, 6, 0, 0, _C, 1, 0, 12, 2), (1, _C, 2, 0, 0, B.LEAD, 1, 0, 6, 1),
+               (2, B.RABBIT_HIDE, 9, 0, 0, _C, 1, 0, 12, 5), (2, _C, 5, 0, 0, B.BARDING0, 1, 0, 3, 5),
+               (3, B.PELT, 4, 0, 0, _C, 1, 0, 10, 10), (3, _C, 6, 0, 0, B.SADDLE, 1, 0, 3, 10),
+               (4, B.SCUTE, 4, 0, 0, _C, 1, 0, 10, 15), (4, _C, 3, B.STRING, 4, B.LEAD, 3, 0, 6, 15),
+               (5, _C, 12, 0, 0, B.NAME_TAG, 1, 0, 3, 25)],
+    "toolwright": [(1, B.COAL, 15, 0, 0, _C, 1, 0, 12, 2), (1, _C, 1, 0, 0, B.tool_id(1, 1), 1, 0, 6, 1),
+                   (2, B.IRON_INGOT, 4, 0, 0, _C, 1, 0, 12, 5), (2, _C, 3, 0, 0, B.SHEARS, 1, 0, 4, 5),
+                   (3, B.FLINT, 30, 0, 0, _C, 1, 0, 10, 10), (3, _C, 4, 0, 0, B.tool_id(2, 0), 1, 0, 3, 10),
+                   (4, B.DIAMOND, 1, 0, 0, _C, 2, 0, 8, 15), (4, _C, 6, 0, 0, B.tool_id(2, 1), 1, "swift3", 3, 15),
+                   (5, _C, 18, B.DIAMOND, 1, B.tool_id(4, 2), 1, "lasting3", 2, 25)],
+    "bladesmith": [(1, B.COAL, 15, 0, 0, _C, 1, 0, 12, 2), (1, _C, 3, 0, 0, B.tool_id(2, 1), 1, 0, 3, 1),
+                   (2, B.IRON_INGOT, 4, 0, 0, _C, 1, 0, 12, 5), (2, _C, 2, 0, 0, B.tool_id(2, 3), 1, 0, 3, 5),
+                   (3, B.FLINT, 24, 0, 0, _C, 1, 0, 10, 10), (3, _C, 8, 0, 0, B.tool_id(2, 3), 1, "keen2", 3, 10),
+                   (4, B.DIAMOND, 1, 0, 0, _C, 2, 0, 8, 15), (4, _C, 10, 0, 0, B.tool_id(2, 1), 1, "keen2", 3, 15),
+                   (5, _C, 20, B.DIAMOND, 1, B.tool_id(4, 3), 1, "keen3", 2, 25)],
 }
 WANDERER = [(_C, 2, B.COCONUT, 2), (_C, 3, B.PEARL, 1), (_C, 2, B.CRYSTAL_SHARD, 2), (_C, 1, B.ORCHID, 2),
             (_C, 1, B.EDELWEISS, 2), (_C, 1, B.LUPINE, 2), (_C, 2, B.BAMBOO, 4), (_C, 2, B.CACTUS, 2),
             (_C, 3, B.REEF_FISH, 2), (_C, 4, B.SCUTE, 1), (_C, 3, B.GLOW_INK, 2), (_C, 2, B.HONEYCOMB, 2),
-            (_C, 5, B.SKY_SHARD, 1), (_C, 1, B.OAK_SAPLING, 2), (_C, 2, B.BERRY_BUSH, 2), (_C, 4, B.HORN, 1)]
+            (_C, 5, B.SKY_SHARD, 1), (_C, 1, B.OAK_SAPLING, 2), (_C, 2, B.BERRY_BUSH, 2), (_C, 4, B.HORN, 1),
+            (_C, 6, B.NAME_TAG, 1)]
+WANDERER_BUYS = [(B.HAY, 1, _C, 1), (B.WATER_BOTTLE, 1, _C, 1), (B.PELT, 2, _C, 1), (B.BREAD, 6, _C, 1),
+                 (B.SPIDER_EYE, 4, _C, 1), (B.FEATHER, 12, _C, 1)]  # (the wanderer buys too: two of these)
 _IRON = B.TOOL0 + 8  # (the iron pick; then the axe, the spade, the sword)
 CHEST_LOOT = {  # what each kind of village building keeps in its chest: (thing, least, most, chance, what it is)
     "house": [(B.BREAD, 1, 4, .7, 0), (B.APPLE, 1, 3, .5, 0), (B.WHEAT_ITEM, 2, 8, .35, 0), (B.COAL, 1, 4, .4, 0),
@@ -115,16 +146,29 @@ CHEST_LOOT = {  # what each kind of village building keeps in its chest: (thing,
                      (_C, 1, 3, .4, 0)],
     "ruin": [(_C, 2, 8, .8, 0), (B.RUNE_BOOK, 1, 1, .5, "book"), (B.GOLD_INGOT, 1, 4, .5, 0), (B.IRON_INGOT, 1, 5, .5, 0),
              (B.BONE, 1, 4, .5, 0), (B.POTION, 1, 1, .3, "p:stoneskin:1:0"), (B.DIAMOND, 1, 2, .12, 0),
-             (B.MAP, 1, 1, .3, "map_v")],
+             (B.MAP, 1, 1, .3, "map_v"), (B.NAME_TAG, 1, 1, .3, 0), (B.GOLDEN_APPLE, 1, 1, .2, 0),
+             (B.BARDING0 + 1, 1, 1, .15, 0)],
+    "fletcher": [(B.ARROW, 4, 12, .8, 0), (B.FLINT, 2, 6, .6, 0), (B.FEATHER, 2, 6, .5, 0), (B.STICK, 3, 8, .5, 0),
+                 (B.BOW, 1, 1, .2, 0), (_C, 1, 2, .3, 0)],
+    "butcher": [(B.PORK, 1, 4, .6, 0), (B.BEEF, 1, 4, .5, 0), (B.CHICKEN, 1, 3, .5, 0), (B.COAL, 1, 4, .5, 0),
+                (B.COOKED_PORK, 1, 3, .4, 0), (_C, 1, 2, .3, 0)],
+    "tanner": [(B.LEATHER, 1, 5, .8, 0), (B.RABBIT_HIDE, 1, 4, .5, 0), (B.PELT, 1, 2, .4, 0), (B.STRING, 1, 4, .4, 0),
+               (B.SADDLE, 1, 1, .1, 0), (B.NAME_TAG, 1, 1, .1, 0), (_C, 1, 2, .3, 0)],
+    "toolwright": [(B.IRON_INGOT, 1, 4, .7, 0), (B.COAL, 2, 6, .6, 0), (_IRON, 1, 1, .2, 0), (_IRON + 2, 1, 1, .2, 0),
+                   (B.SHEARS, 1, 1, .2, 0), (B.FLINT, 2, 5, .4, 0)],
+    "bladesmith": [(B.IRON_INGOT, 1, 4, .7, 0), (B.COAL, 2, 6, .6, 0), (_IRON + 3, 1, 1, .25, 0), (_IRON + 1, 1, 1, .2, 0),
+                   (B.DIAMOND, 1, 1, .06, 0), (B.GOLD_INGOT, 1, 2, .3, 0)],
 }
 OLD_JOBS = {"Farmer": "farmer", "Smith": "smith", "Fisher": "fisher", "Shepherd": "herder"}  # (the hamlets')
 JOB_TITLE = {"farmer": "Farmer", "fisher": "Fisher", "smith": "Smith", "mason": "Mason", "scholar": "Scholar",
              "herder": "Herder", "brewer": "Brewer", "cartographer": "Cartographer", "": "Villager",
-             "wanderer": "Wandering Trader"}
+             "wanderer": "Wandering Trader", "fletcher": "Fletcher", "butcher": "Butcher", "tanner": "Tanner",
+             "toolwright": "Toolwright", "bladesmith": "Bladesmith", "nitwit": "Daydreamer"}
 _SYL1 = ("Bran", "El", "Tam", "Mor", "Ash", "Wil", "Cor", "Fen", "Hal", "Ry", "Os", "Lin", "Dar", "Ise", "Gwen", "Pell")
 _SYL2 = ("ric", "wen", "a", "o", "den", "ley", "mar", "is", "ton", "wyn", "eth", "ow", "an", "ett", "ine", "ock")
 _SIDES = ((1, 0), (0, 1), (-1, 0), (0, -1))  # (villages.py: the arms of the roads)
 ROW_H = 18  # a row of the trade screen
+ROWS = 9  # ... and how many show at once (the wheel scrolls through more)
 
 
 def standing_word(s: int) -> str:
@@ -136,10 +180,16 @@ def level_of(xp: int) -> int:
     return sum(1 for t in LEVEL_XP if xp >= t)
 
 
-def skin_code(style: str, job: str) -> int:
+def skin_code(style: str, job: str, nitwit: bool = False) -> int:
+    """The look of a settler (1..80: the first eight trades, the jobless and the wanderer; 81..128: the five later
+    trades and the daydreamer)."""
     s = STYLE_NAMES.index(style) if style in STYLE_NAMES else 0
-    j = JOBS.index(job) if job in JOBS else 9 if job == "wanderer" else 8
-    return 1 + s * 10 + j
+    if nitwit:
+        return 81 + s * 6 + 5
+    if job in JOBS:
+        j = JOBS.index(job)
+        return 1 + s * 10 + j if j < 8 else 81 + s * 6 + (j - 8)
+    return 1 + s * 10 + (9 if job == "wanderer" else 8)
 
 
 # --- the painted skins: a tunic for each trade, a hat and a face for each way of building ----------------------------
@@ -150,7 +200,10 @@ def _skins() -> None:
               "smith": ((70, 64, 62), (120, 84, 50)), "mason": ((128, 126, 120), (82, 80, 78)),
               "scholar": ((96, 62, 140), (230, 210, 120)), "herder": ((84, 120, 60), (150, 120, 80)),
               "brewer": ((128, 44, 52), (210, 200, 180)), "cartographer": ((40, 116, 118), (224, 210, 170)),
-              "": ((176, 150, 116), (140, 116, 88)), "wanderer": ((34, 52, 108), (200, 160, 60))}
+              "": ((176, 150, 116), (140, 116, 88)), "wanderer": ((34, 52, 108), (200, 160, 60)),
+              "fletcher": ((96, 124, 70), (232, 232, 222)), "butcher": ((206, 204, 198), (168, 44, 44)),
+              "tanner": ((124, 84, 52), (72, 48, 30)), "toolwright": ((92, 92, 104), (206, 166, 64)),
+              "bladesmith": ((52, 52, 58), (186, 44, 44)), "nitwit": ((62, 146, 62), (232, 204, 84))}
     faces = {"plains": (214, 170, 128), "desert": (172, 122, 84), "taiga": (222, 182, 150),
              "savanna": (150, 102, 70), "snow": (234, 200, 176), "jungle": (138, 94, 62),
              "mountain": (204, 156, 120), "coast": (196, 150, 110)}
@@ -188,7 +241,7 @@ def _skins() -> None:
     pack = T((120, 86, 50), 230)
     for st in STYLE_NAMES:
         head, hand = heads[st]
-        for job in (*JOBS, "", "wanderer"):
+        for job in (*JOBS, "", "wanderer", "nitwit"):
             body, sleeve = bodies[job]
             arm = sleeve.copy()
             arm[:, 6:8] = hand[6:8]
@@ -201,7 +254,7 @@ def _skins() -> None:
                       ((4, 12, 4), (2, 12, 0), (0, -6, 0), "b", pants)]
             if job == "wanderer":  # a pack on the back
                 model.append(((7, 9, 4), (0, 12, 0), (0, 7, -4.0), None, pack))
-            E.MODELS[f"settler~{skin_code(st, job)}"] = model
+            E.MODELS[f"settler~{skin_code(st, '' if job == 'nitwit' else job, job == 'nitwit')}"] = model
 
 
 _skins()
@@ -222,7 +275,8 @@ def _gift(word, rng: np.random.Generator, level: int) -> int:  # noqa: ANN001 - 
     if word.startswith("p:"):
         _p, kind, lv, long = word.split(":")
         return potion(kind, int(lv), bool(int(long)))
-    named = {"rod": ("luckyline", 2), "keen2": ("keen", 2), "swift3": ("swift", 3), "ward2": ("ward", 2)}
+    named = {"rod": ("luckyline", 2), "keen2": ("keen", 2), "swift3": ("swift", 3), "ward2": ("ward", 2),
+             "keen3": ("keen", 3), "draw2": ("draw", 2), "draw3": ("draw", 3), "lasting3": ("lasting", 3)}
     if word in named:
         e, lv = named[word]
         return B.with_enchants(0, [(EN[e], lv)])
@@ -236,8 +290,11 @@ def make_offers(job: str, rng: np.random.Generator) -> list:
 
 
 def wanderer_offers(rng: np.random.Generator) -> list:
+    """Six things from far away to buy, and two things the wanderer buys."""
     picks = sorted(int(i) for i in rng.choice(len(WANDERER), 6, replace=False))
-    return [[w, n, 0, 0, g, k, 0, 1, 4, 4, 0, 0] for w, n, g, k in (WANDERER[i] for i in picks)]
+    buys = sorted(int(i) for i in rng.choice(len(WANDERER_BUYS), 2, replace=False))
+    return [[w, n, 0, 0, g, k, 0, 1, 4, 4, 0, 0] for w, n, g, k in (WANDERER[i] for i in picks)] + \
+        [[w, n, 0, 0, g, k, 0, 1, 6, 6, 0, 0] for w, n, g, k in (WANDERER_BUYS[i] for i in buys)]
 
 
 def map_damage(kind: int, x: int, z: int) -> int:
@@ -277,6 +334,7 @@ def clean_person(p) -> dict | None:  # noqa: ANN001 - whatever a save holds
             o = [int(v) for v in list(o)[:12]]
             if len(o) != 12 or not all(v in B.NAMES or v == 0 for v in (o[0], o[2], o[4])) or not o[0] or not o[4]:
                 return None
+            o[0], o[2], o[4] = (I.RENAMED.get(v, v) for v in (o[0], o[2], o[4]))
             o[1], o[3], o[5] = max(1, min(o[1], 64)), max(0, min(o[3], 64)), max(1, min(o[5], 64))
             o[6] = max(-2, min(o[6], DMG_MAX))
             o[7], o[8] = max(1, min(o[7], 5)), max(1, min(o[8], 64))
@@ -286,9 +344,30 @@ def clean_person(p) -> dict | None:  # noqa: ANN001 - whatever a save holds
                 "xp": max(0, min(int(p.get("xp", 0)), 10 ** 6)), "bed": max(-1, min(int(p.get("bed", -1)), 999)),
                 "sta": max(-1, min(int(p.get("sta", -1)), 999)), "kid": max(0.0, min(float(p.get("kid", 0)), 600.0)),
                 "rs": max(-1e9, min(float(p.get("rs", 0.0)), 1e12)), "sk": max(0, min(int(p.get("sk", 0)), 255)),
-                "tr": tr}
+                "tr": tr, "nw": 1 if p.get("nw") and job == "" else 0}
     except (TypeError, ValueError, KeyError, OverflowError):
         return None
+
+
+def clean_wanderer(p) -> dict | None:  # noqa: ANN001 - whatever a save holds
+    """The wandering trader as saved (None: not one)."""
+    if not isinstance(p, dict) or p.get("job") != "wanderer":
+        return None
+    q = clean_person({**p, "job": ""})
+    if q is None:
+        return None
+    q["job"], q["nw"], q["bed"], q["sta"], q["kid"] = "wanderer", 0, -1, -1, 0.0
+    return q
+
+
+def _clean_stations(xs) -> list:  # noqa: ANN001 - whatever a save holds
+    """The work blocks players set down in a village: [x, y, z, trade, x and z to stand at]."""
+    out = []
+    for s in list(xs)[:64] if isinstance(xs, list) else ():
+        if isinstance(s, list) and len(s) == 6 and s[3] in STATION and \
+                all(type(v) is int and abs(v) < 1 << 26 for v in (*s[:3], *s[4:])):
+            out.append([s[0], s[1], s[2], s[3], s[4], s[5]])
+    return out
 
 
 class SettlerMixin:
@@ -316,7 +395,9 @@ class SettlerMixin:
             if p is not None:
                 p["kid"] = round(m.baby, 1) if m.baby > 0 else 0
         r["villages"] = {sid: {"p": [q for q in v["p"] if q["job"] != "wanderer"], "st": v["st"], "food": v["food"],
-                               "made": 1, "pen": v.get("pen", 0)} for sid, v in self.vstate.items()}
+                               "made": 1, "pen": v.get("pen", 0), "xs": v.get("xs", [])}
+                         for sid, v in self.vstate.items()}
+        self._store_wanderer(r)
 
     def _load_more(self, r: dict) -> None:
         super()._load_more(r)
@@ -333,8 +414,10 @@ class SettlerMixin:
                      if isinstance(s, (int, float)) and math.isfinite(s)} if isinstance(st, dict) else {}
             food = v.get("food", 0)
             food = max(0, min(int(food), 999)) if isinstance(food, (int, float)) and math.isfinite(food) else 0
-            out[sid] = {"p": people, "st": stand, "food": food, "made": 1, "pen": 1 if v.get("pen") else 0}
+            out[sid] = {"p": people, "st": stand, "food": food, "made": 1, "pen": 1 if v.get("pen") else 0,
+                        "xs": _clean_stations(v.get("xs"))}
         self.vstate = out
+        self._load_wanderer(r)
 
     # --- who stands where ------------------------------------------------------------------------------------------
 
@@ -355,7 +438,7 @@ class SettlerMixin:
         v["st"][key] = max(-100, min(100, int(v["st"].get(key, 0)) + by))
 
     def _village_state(self, sid: int) -> dict:
-        return self.vstate.setdefault(str(sid), {"p": [], "st": {}, "food": 6, "made": 0, "pen": 0})
+        return self.vstate.setdefault(str(sid), {"p": [], "st": {}, "food": 6, "made": 0, "pen": 0, "xs": []})
 
     # --- people come and go ----------------------------------------------------------------------------------------
 
@@ -411,8 +494,9 @@ class SettlerMixin:
                     style: str = "plains") -> dict:
         pid = int(rng.integers(1, 1 << 30))
         name = _SYL1[int(rng.integers(0, len(_SYL1)))] + _SYL2[int(rng.integers(0, len(_SYL2)))]
+        nw = 1 if job == "" and pid % 7 == 0 else 0  # (now and then one who never takes a trade: a daydreamer)
         return {"id": pid, "n": name, "job": job, "xp": 0, "bed": bed, "sta": sta, "kid": kid, "rs": 0.0,
-                "sk": skin_code(style, job), "tr": make_offers(job, np.random.default_rng(pid))}
+                "sk": skin_code(style, job, bool(nw)), "tr": make_offers(job, np.random.default_rng(pid)), "nw": nw}
 
     def _people_arrive(self, site: dict) -> None:
         """Everyone of a village (the first time: who lives there at all), and its guards."""
@@ -532,7 +616,8 @@ class SettlerMixin:
         day = self.awake_hours()
         wet = getattr(self, "weather", "clear") != "clear"
         afraid = self.world_time < self.alarm_until or any((x - m.x) ** 2 + (z - m.z) ** 2 < 144 for x, z in hostiles)
-        working = 0 <= p["sta"] < len(site["stations"]) and m.baby <= 0
+        sta = self._station(site, p) if m.baby <= 0 else None
+        working = sta is not None
         if b_home is not None and (afraid or (wet and not working)):
             return ("shelter", site["buildings"][b_home]["inside"], b_home)
         if not day and b_home is not None:
@@ -545,7 +630,7 @@ class SettlerMixin:
             if old[0] == "work" and self.rng.random() < 0.001:  # a break, to talk at the bell
                 m.break_end = self.world_time + 25.0
                 return self._meet(site)
-            sx, sy, sz, _job, k, fx, fz = site["stations"][p["sta"]]
+            sx, sy, sz, _job, k, fx, fz = sta
             return ("work", (fx + 0.5, sy, fz + 0.5), k)
         if old[0] == "meet" and self.rng.random() > 0.03:
             return old
@@ -627,6 +712,9 @@ class SettlerMixin:
         if p["kid"] and m.baby <= 0:  # grown up
             p["kid"] = 0
             self.grown_up(m, site)
+        m.claim_t = getattr(m, "claim_t", 0) + 1
+        if m.claim_t % 10 == 1 and m.baby <= 0:  # (about every five seconds: is the work block still there?)
+            self._keep_station(m, site)
         goal = self._goal(m, site, hostiles)
         old = getattr(m, "goal", None)
         if old is None or old[0] != goal[0] or old[1] != goal[1]:
@@ -664,8 +752,8 @@ class SettlerMixin:
         m.gaze = 1.8 if what == "work" else 6.0  # (at work: eyes on the work, unless one comes right up)
         if what == "sleep":
             self.lie_down(m, site)
-        elif what == "work":
-            sx, _sy, sz = site["stations"][p["sta"]][:3]
+        elif what == "work" and self._station(site, p) is not None:
+            sx, _sy, sz = self._station(site, p)[:3]
             m.target_yaw = math.degrees(math.atan2(-(sx + 0.5 - m.x), sz + 0.5 - m.z))
             if self.rng.random() < 0.35:
                 m.attack_anim = 1.0  # (a hand at work)
@@ -727,19 +815,112 @@ class SettlerMixin:
         return True
 
     def grown_up(self, m: Mob, site: dict) -> None:
-        """A settler with no trade takes a workshop that has no worker."""
-        v = self.vstate.get(str(site["id"]))
+        """A child grown up takes a free work block of the village (a daydreamer never does)."""
+        if str(site["id"]) in self.vstate and m.person["sta"] < 0 and not m.person.get("nw"):
+            self._claim(m, site)
+
+    # --- work blocks: taken, lost, set down by a player ------------------------------------------------------------
+
+    def _station(self, site: dict, p: dict) -> tuple | None:
+        """(x, y, z, trade, building or None, x and z to stand at) of the work block a settler has, or None."""
+        j, st = p["sta"], site["stations"]
+        if 0 <= j < len(st):
+            return st[j]
+        xs = self.vstate.get(str(site["id"]), {}).get("xs", ())
+        if 0 <= j - len(st) < len(xs):
+            x, y, z, job, fx, fz = xs[j - len(st)]
+            return (x, y, z, job, None, fx, fz)
+        return None
+
+    def _keep_station(self, m: Mob, site: dict) -> None:
+        """A settler's work block broken: they lose it (and their trade, if they never traded); one with none takes
+        a free one of the village (a daydreamer never does; the wanderer has none)."""
         p = m.person
-        if v is None or p["sta"] >= 0:
-            return
-        taken = {q["sta"] for q in v["p"] if q is not p}
-        for j, st in enumerate(site["stations"]):
-            if j not in taken:
-                p["sta"], p["job"] = j, st[3]
-                p["tr"] = make_offers(st[3], np.random.default_rng(p["id"]))
-                p["sk"] = m.skin = skin_code(site["style"], st[3])
-                m.job = st[3]
+        sta = self._station(site, p)
+        if sta is not None:
+            b = self.world.get(*sta[:3])
+            if b == B.BORDER or b == STATION.get(sta[3]):
                 return
+            p["sta"] = -1
+            m.goal = None
+            if p["xp"] <= 0 and p["job"] in JOBS:
+                p["job"], p["tr"], m.job = "", [], ""
+                p["sk"] = m.skin = skin_code(site["style"], "")
+                self.particles.puff(m.x, m.y + 1.9, m.z, (110, 110, 110), 8, 0.06)
+        if not p.get("nw") and p["job"] != "wanderer":
+            self._claim(m, site)
+
+    def _claim(self, m: Mob, site: dict) -> bool:
+        """The nearest free work block of the village (of the settler's own trade, if they have one) is theirs."""
+        p = m.person
+        v = self._village_state(site["id"])
+        taken = {q["sta"] for q in v["p"] if q is not p}
+        st = site["stations"]
+        cands = list(enumerate(st)) + [(len(st) + k, (x, y, z, job, None, fx, fz))
+                                       for k, (x, y, z, job, fx, fz) in enumerate(v.get("xs", []))]
+        best = None
+        for j, s in cands:
+            if j in taken or (p["job"] and s[3] != p["job"]) or self.world.get(*s[:3]) != STATION.get(s[3]):
+                continue
+            d = (s[0] - m.x) ** 2 + (s[2] - m.z) ** 2
+            if best is None or d < best[0]:
+                best = (d, j, s)
+        if best is None:
+            return False
+        _d, j, s = best
+        p["sta"] = j
+        if p["job"] != s[3]:
+            p["job"] = m.job = s[3]
+            p["xp"] = 0
+            p["tr"] = make_offers(s[3], np.random.default_rng(p["id"]))
+            p["sk"] = m.skin = skin_code(site["style"], s[3])
+        self.particles.puff(m.x, m.y + 1.9, m.z, (120, 255, 140), 10, 0.08)
+        m.goal = None
+        return True
+
+    def break_block(self, x: int, y: int, z: int) -> None:
+        if self.world.get(x, y, z) == B.EMERALD_ORE:
+            self.award("emerald")
+        super().break_block(x, y, z)
+
+    def place_block(self, pos: tuple, normal: tuple, item: int) -> bool:
+        ok = super().place_block(pos, normal, item)
+        if ok and item in JOB_OF_STATION and self.dim == "over":
+            w = self.world
+            at = tuple(int(a + b) for a, b in zip(pos, normal))
+            self.station_set_down(at if w.get(*at) == item else tuple(pos))
+        return ok
+
+    def station_set_down(self, pos: tuple) -> bool:
+        """A work block set down in a village: one more a settler with no trade (or of its trade) may take."""
+        x, y, z = pos
+        job = JOB_OF_STATION.get(self.world.get(x, y, z))
+        for sid, site in self._vsites.items():
+            if job is None or site["ruined"] or abs(site["x"] - x) > REACH or abs(site["z"] - z) > REACH:
+                continue
+            if any(tuple(s[:3]) == (x, y, z) for s in site["stations"]):
+                return False  # (a planned one, set down again)
+            self.award("workshop")
+            xs = self._village_state(sid).setdefault("xs", [])
+            if any(tuple(s[:3]) == (x, y, z) for s in xs):
+                return False
+            w = self.world
+            fx, fz = x + 1, z
+            for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):  # (where its worker stands: a free floor beside it)
+                if not B.SOLID[w.get(x + dx, y, z + dz)] and not B.SOLID[w.get(x + dx, y + 1, z + dz)] and \
+                        B.SOLID[w.get(x + dx, y - 1, z + dz)]:
+                    fx, fz = x + dx, z + dz
+                    break
+            new = [x, y, z, job, fx, fz]
+            held = {q["sta"] for q in self._village_state(sid)["p"]}
+            for k, s in enumerate(xs):  # (in the place of one broken that no one holds: the numbers others hold stay)
+                if w.get(*s[:3]) not in (B.BORDER, STATION.get(s[3])) and len(site["stations"]) + k not in held:
+                    xs[k] = new
+                    return True
+            if len(xs) < 64:
+                xs.append(new)
+                return True
+        return False
 
     def _guard_watch(self, g: Mob, sid: int) -> None:
         """A guard turns on a player who stands too low with the village."""
@@ -761,6 +942,46 @@ class SettlerMixin:
         return None
 
     # --- the wandering trader --------------------------------------------------------------------------------------
+
+    def _store_wanderer(self, r: dict) -> None:
+        """The wanderer here (and its pack camel: saved with the animals, found again by where it stands)."""
+        for m in self.mobs:
+            p = getattr(m, "person", None)
+            if m.kind == "settler" and p is not None and p["job"] == "wanderer" and not m.dead and not m.gone:
+                pack = getattr(m, "pack", None)
+                cam = [round(pack.x, 2), round(pack.y, 2), round(pack.z, 2)] if pack is not None and not pack.dead \
+                    else None
+                r["wanderer"] = {"p": p, "at": [round(m.x, 2), round(m.y, 2), round(m.z, 2)],
+                                 "left": round(max(0.0, getattr(m, "leave", 0.0) - self.world_time), 1), "camel": cam}
+                return
+
+    def _load_wanderer(self, r: dict) -> None:
+        w = r.get("wanderer")
+        if not isinstance(w, dict):
+            return
+        p = w.get("p")
+        p = clean_wanderer(p)
+        try:
+            x, y, z = (float(v) for v in w.get("at", ())[:3])
+            left = max(0.0, min(float(w.get("left", 0.0)), DAY))
+        except (TypeError, ValueError):
+            return
+        if p is None or not all(math.isfinite(v) and abs(v) < 3e7 for v in (x, y, z)):
+            return
+        m = Mob("settler", x, y, z, self.rng)
+        m.person, m.village, m.job, m.skin = p, -1, "wanderer", p["sk"]
+        m.leave = self.world_time + left
+        m.home, m.leash = (x, y, z, -1), 10.0
+        cam = w.get("camel")
+        pack = None
+        if isinstance(cam, list) and len(cam) == 3 and all(isinstance(v, (int, float)) for v in cam):
+            near = [o for o in self.mobs if o.kind == "camel" and not o.dead and
+                    (o.x - cam[0]) ** 2 + (o.z - cam[2]) ** 2 < 4.0]
+            pack = min(near, key=lambda o: (o.x - cam[0]) ** 2 + (o.z - cam[2]) ** 2) if near else None
+        if pack is not None:
+            pack.home, pack.leash, pack.pack_of = (x, y, z, -1), 2.5, m
+        m.pack = pack
+        self.mobs.append(m)
 
     def _wanderer_maybe(self) -> None:
         if not 0.02 < self.tod < 0.4 or self.rng.random() > 0.15 or \
@@ -904,7 +1125,7 @@ class SettlerMixin:
             return
         sid = getattr(m, "village", -1)
         if not p["tr"]:
-            self.say(f"{p['n']}: no work for me here yet", 3.0)
+            self.say(f"{p['n']} would rather daydream" if p.get("nw") else f"{p['n']}: no work for me here yet", 3.0)
             self.sfx.play("trade_no", 0.6)
             return
         if sid >= 0 and self.standing(sid) <= NO_TRADE:
@@ -981,13 +1202,16 @@ class SettlerMixin:
             p["xp"] += o[11]
             if sid >= 0:
                 self.stand_change(sid, 1)
-                if o[0] in (B.WHEAT_ITEM, B.BREAD, B.BERRIES, B.PUMPKIN, B.FISH, B.MUTTON, B.APPLE):
+                if o[0] in (B.WHEAT_ITEM, B.BREAD, B.BERRIES, B.PUMPKIN, B.FISH, B.MUTTON, B.APPLE, B.PORK, B.BEEF,
+                            B.CHICKEN, B.RAW_RABBIT):
                     v = self._village_state(sid)
                     v["food"] = min(999, v["food"] + 2)
             done += 1
             now = level_of(p["xp"])
             if now > was:
                 word = LEVEL_NAMES[now - 1]
+                if now >= len(LEVEL_NAMES):
+                    self.award("master")
                 self.say(f"{p['n']} is now {'an' if word[0] in 'AEIOU' else 'a'} {word}!", 3.0)
                 self.particles.puff(m.x, m.y + 1.8, m.z, (120, 255, 140), 12, 0.1)
                 for q in p["tr"]:
@@ -1097,6 +1321,7 @@ class SettlerMixin:
         if self.trade_view is not None and getattr(self, "joined", False):
             self._say_host({"t": "trade", "op": "close"})
         self.trade_with, self.trade_view, self.trade_note = None, None, ""
+        self.trade_top = 0
 
     def trade_offers(self) -> dict | None:
         """The open offers, in the same shape for the host and a joined player."""
@@ -1114,8 +1339,18 @@ class SettlerMixin:
         return []
 
     def trade_row_rect(self, k: int) -> QRect:
+        """Where offer ``k`` is on the screen (an empty rect when it is scrolled out of sight)."""
         ox, oy = self.panel_origin()
+        k -= getattr(self, "trade_top", 0)
+        if not 0 <= k < ROWS:
+            return QRect()
         return QRect(ox + 178, oy + 4 + k * ROW_H, 116, ROW_H - 1)
+
+    def trade_wheel(self, steps: int) -> None:
+        """The wheel over the trade screen: through the offers, when there are more than show at once."""
+        v = self.trade_offers()
+        more = max(0, len(v["o"]) - ROWS) if v else 0
+        self.trade_top = min(max(getattr(self, "trade_top", 0) - steps, 0), more)
 
     def station_panel_click(self, gx: float, gy: float) -> bool:
         if self.overlay != "trade":
@@ -1168,9 +1403,18 @@ class SettlerMixin:
         mx, my = self.mouse_gui
         hint = None
         count = self.inv.count
+        top = self.trade_top = min(getattr(self, "trade_top", 0), max(0, len(v["o"]) - ROWS))
+        if len(v["o"]) > ROWS:  # (a bar: where in the offers the rows shown are)
+            bar = QRect(ox + 296, oy + 4, 3, ROWS * ROW_H - 1)
+            p.fillRect(bar, QColor(150, 150, 150))
+            h = bar.height() * ROWS // len(v["o"])
+            p.fillRect(QRect(bar.x(), bar.y() + (bar.height() - h) * top // (len(v["o"]) - ROWS), 3, h),
+                       QColor(60, 60, 60))
         for k, r in enumerate(v["o"]):
             want, n1, want2, n2, give, gk, gdmg, need, locked, left, stock = r
             rect = self.trade_row_rect(k)
+            if rect.isEmpty():
+                continue
             hover = rect.contains(int(mx), int(my))
             have = count(want) >= n1 and (not want2 or count(want2) >= n2)
             col = (QColor(118, 118, 118) if locked else QColor(160, 104, 96) if left <= 0 else

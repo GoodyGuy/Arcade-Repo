@@ -24,6 +24,8 @@ I.SHAPED.extend([
     (("G G", " G "), {"G": B.GLASS}, (B.GLASS_BOTTLE, 3)),
     ((" I ", "IDI", " I "), {"I": B.IRON_INGOT, "D": B.REDSTONE}, (B.COMPASS, 1)),
     (("SSS", "SCS", "SSS"), {"S": B.SUGAR_CANE, "C": B.COMPASS}, (B.MAP, 1)),
+    (("PPP", "PPP", " S "), {"P": _P, "S": B.STICK}, (B.SIGN, 3)),  # (stage 2 F: signs and item frames)
+    (("SSS", "SLS", "SSS"), {"S": B.STICK, "L": B.LEATHER}, (B.ITEM_FRAME, 1)),
     # boats and carts, rails
     *((("P P", "PPP"), {"P": wood}, (B.BOAT0 + k, 1)) for k, wood in enumerate(_BOAT_WOOD)),
     (("C", "B"), {"C": B.CHEST, "B": _BOATS}, (B.CHEST_BOAT, 1)),
@@ -58,6 +60,16 @@ I.SHAPED.extend([
     ((" I ", "SSS"), {"I": B.IRON_INGOT, "S": B.STONE}, (B.MASON_BENCH, 1)),
     (("PPP", " B ", " P "), {"P": _P, "B": B.BOOKSHELF}, (B.READING_DESK, 1)),
     (("SS", "PP", "PP"), {"S": B.SUGAR_CANE, "P": _P}, (B.MAP_TABLE, 1)),
+    (("FF", "PP", "PP"), {"F": B.FLINT, "P": _P}, (B.FLETCHING_BENCH, 1)),
+    ((" L ", "LFL", " L "), {"L": I.LOGS, "F": B.FURNACE}, (B.SMOKEHOUSE, 1)),
+    (("TLT", "TLT"), {"T": B.STICK, "L": B.LEATHER}, (B.TANNING_RACK, 1)),
+    (("I", "C"), {"I": B.IRON_INGOT, "C": B.CRAFTING_TABLE}, (B.TOOL_BENCH, 1)),
+    # golden food (horses breed on it) and barding (horse armour)
+    (("GGG", "GAG", "GGG"), {"G": B.GOLD_INGOT, "A": B.APPLE}, (B.GOLDEN_APPLE, 1)),
+    (("M M", "MMM", "M M"), {"M": B.LEATHER}, (B.BARDING0, 1)),
+    (("M M", "MMM", "M M"), {"M": B.IRON_INGOT}, (B.BARDING0 + 1, 1)),
+    (("M M", "MMM", "M M"), {"M": B.GOLD_INGOT}, (B.BARDING0 + 2, 1)),
+    (("M M", "MMM", "M M"), {"M": B.DIAMOND}, (B.BARDING0 + 3, 1)),
     (("SS", "SS"), {"S": B.VERGE_STONE}, (B.VERGE_BRICKS, 4)),
     ((" B ", "BLB", " B "), {"B": B.VERGE_BRICKS, "L": B.GLOWBULB}, (B.VERGE_LAMP, 1)),
     (("GG", "GG"), {"G": B.GLOW_DUST}, (B.GLOWSTONE, 1)),
@@ -107,6 +119,7 @@ FOUND: dict[int, tuple[str, str]] = {
     B.GLOW_DUST: ("Break glowstone", "(four make it again)"),
     B.TRODDEN_PATH: ("The roads of villages;", "dig it with a shovel"),
     B.LAVA_BUCKET: ("A bucket dipped in lava", "(or a dispenser's)"),
+    B.OBSIDIAN: ("Water poured over a pool", "of lava; mine it with diamond"),
     B.SPIDER_EYE: ("Dropped by spiders", ""),
 
     B.CRYSTAL_SHARD: ("Break geode crystal", "or pick it in a geode"),
@@ -132,5 +145,6 @@ FOUND: dict[int, tuple[str, str]] = {
     B.RUNE_DUST: ("Break a spent", "anchor stone"),
     B.DEEP_SHARD: ("In old chests", "of the Deep"),
     B.SKY_SHARD: ("In old chests", "of the Sky Isles"),
-    B.COIN: ("Paid by settlers", "for what they want"),
+    B.EMERALD_ORE: ("Deep in the mountains", "(new worlds); iron pick"),
+    B.NAME_TAG: ("Sold by tanners and", "wanderers; in ruins"),
 }

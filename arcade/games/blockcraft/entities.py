@@ -103,7 +103,7 @@ class Body:
         b = self.box()
         found = world.blocks_in(b[0] + 0.001, b[1] + 0.001, b[2] + 0.001, b[3] - 0.001, b[1] + 0.6, b[5] - 0.001)
         self.in_water = not found.isdisjoint(B.WATERY_SET)
-        self.in_lava = B.LAVA in found
+        self.in_lava = not found.isdisjoint(B.LAVA_SET)
 
     def move_relative(self, strafe: float, forward: float, friction: float) -> None:
         f = strafe * strafe + forward * forward
@@ -660,6 +660,8 @@ GRUDGE = {"polar_bear"}  # struck, these strike back
 GLOWERS: set = set()  # these are drawn lit whatever the light on them
 JUMP: dict = {}  # kind -> how hard it jumps at a step in its way (0.42: one block)
 RIDEABLE = {"horse", "bison"}  # these take a saddle
+MOUNTS = frozenset({"horse", "donkey", "mule"})  # ... and these are tamed by riding them first (horses.py)
+WARD = (0, 3, 5, 7, 11)  # the armour points of a mount's barding: none, leather, iron, gold, diamond
 THINGS: set = set()  # kinds in the list of creatures that are things: a boat, a cart, the float on a line
 
 
@@ -724,6 +726,13 @@ class Mob(Body):
     plunder = 0  # struck with a Plunder sword: more drops (enchants.py)
     asleep = False  # a settler lying in its bed: it neither thinks nor moves (settlers.py)
     gaze = 6.0  # how near a player must be for it to stand and look at them (a settler at work: nearer)
+    leap = 1.0  # a mount: how well it jumps (horses.py)
+    hp_max = 0.0  # ... its own most health (0: its kind's)
+    temper = 0  # ... how near a wild one is to letting a rider stay on (0..100)
+    barding = 0  # ... a horse's barding: 0 none, 1 leather, 2 iron, 3 gold, 4 diamond
+    packs: list | None = None  # ... the chest a donkey or a mule carries (15 slots), or None
+    charge = 0.0  # ... how far a jump has been gathered (0..1, while the jump key is held)
+    label = ""  # the name a name tag gave it
 
     def __init__(self, kind: str, x: float, y: float, z: float, rng: np.random.Generator) -> None:
         super().__init__(x, y, z)
@@ -796,7 +805,7 @@ class Mob(Body):
         mate = self.mate
         if self.love > 0 and mate is not None and not mate.dead and mate.love > 0:
             return mate.x, mate.z, 0.8
-        if self.tame:  # a hound with an owner: stays when told to, else keeps close
+        if self.tame and self.kind not in MOUNTS:  # a hound with an owner: stays when told to, else keeps close
             if self.sitting:
                 return self.x, self.z, 9.0
             if dist > 3.5:
@@ -916,8 +925,8 @@ class Mob(Body):
             fx = self.x - math.sin(math.radians(self.yaw)) * 0.9
             fz = self.z + math.cos(math.radians(self.yaw)) * 0.9
             below = [world.get(math.floor(fx), math.floor(self.y) - k, math.floor(fz)) for k in range(1, 4)]
-            if not any(B.SOLID[b] for b in below) or B.LAVA in below or \
-                    world.get(math.floor(fx), math.floor(self.y), math.floor(fz)) == B.LAVA:
+            if not any(B.SOLID[b] for b in below) or any(B.LAVAS[b] for b in below) or \
+                    B.LAVAS[world.get(math.floor(fx), math.floor(self.y), math.floor(fz))]:
                 forward = 0.0
                 self.target_yaw = self.yaw + 150
                 self.moving = False
@@ -1031,6 +1040,8 @@ class Mob(Body):
     def damage(self, amount: float, from_x: float, from_z: float) -> None:
         if self.dead:
             return
+        if self.barding:
+            amount *= 1.0 - 0.04 * WARD[min(self.barding, 4)]
         self.health -= amount
         self.hurt = 0.5
         if self.kind in HEAVY:
@@ -1058,7 +1069,10 @@ class Mob(Body):
     def to_json(self) -> list:
         return [self.kind, round(self.x, 2), round(self.y, 2), round(self.z, 2), round(self.yaw), round(self.health),
                 round(self.baby), int(self.saddled), round(self.breed_rest), int(self.tame) + 2 * int(self.sitting),
-                int(self.skin), round(self.pace * 100), round(self.shorn)]
+                int(self.skin), round(self.pace * 100), round(self.shorn), round(self.leap * 100), round(self.hp_max),
+                int(self.temper), int(self.barding),
+                [[int(s[0]), int(s[1]), int(s[2])] if s else None for s in self.packs] if self.packs is not None else 0,
+                self.label]
 
     def load_more(self, more: list) -> None:
         """What ``to_json`` writes after the health (worlds saved before there was any have none of it)."""
@@ -1073,8 +1087,25 @@ class Mob(Body):
                 self.skin = max(0, min(int(more[4]), 9))
                 self.pace = max(0.7, min(float(more[5]) / 100.0, 1.4))
                 self.shorn = max(0.0, min(float(more[6]), 600.0))
+            if len(more) > 12:  # a mount's jump, health, temper, barding and chest, and a name (stage 2 D)
+                self.leap = max(0.5, min(float(more[7]) / 100.0, 1.4))
+                self.hp_max = max(0.0, min(float(more[8]), 40.0))
+                self.temper = max(0, min(int(more[9]), 100))
+                self.barding = max(0, min(int(more[10]), 4)) if self.kind == "horse" else 0
+                if isinstance(more[11], list) and len(more[11]) == 15:
+                    self.packs = [_pack_slot(s) for s in more[11]]
+                self.label = "".join(ch for ch in str(more[12])[:16] if ch.isprintable()).strip()
+            if self.kind in MOUNTS and self.saddled:
+                self.tame = True  # (a horse saddled before horses were tamed: it is the rider's)
         except (TypeError, ValueError):
             pass
+
+
+def _pack_slot(s):  # noqa: ANN001, ANN202 - a saved stack, or whatever is there
+    if not isinstance(s, list) or len(s) != 3 or not all(isinstance(v, int) for v in s) or s[0] not in B.NAMES or \
+            s[1] <= 0:
+        return None
+    return [s[0], min(s[1], B.max_stack(s[0])), max(0, s[2])]
 
 
 class ItemEntity(Body):

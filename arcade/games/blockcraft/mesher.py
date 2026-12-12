@@ -70,6 +70,8 @@ for _x0, _x1, _z0, _z1 in ((0, 1, 6.5 / 16, 9.5 / 16), (0, 3 / 16, 0, 1), (6.5 /
                ((_x1, 0, _z0), (-_dx, 0, 0), (0, 1, 0), (0, 0, _dx, 1), 0.8),
                ((_x0, 1, _z1), (_dx, 0, 0), (0, 0, -_dz), (0, 0, _dx, _dz), 1.0)]
 F_FLIP, F_ANIM, F_WAVE, F_GLOW = 1, 2, 4, 8  # flag bits of a face
+F_FLOW, F_FLUID, F_SLOW = 16, 32, 64  # ... a fluid's: it runs (its picture moves), its corners stand at the fluid's
+# heights (render.py), it is lava (that moves more slowly)
 
 
 def _box_faces(lo: tuple, hi: tuple, skip: tuple = ()) -> list:
@@ -117,21 +119,23 @@ assert len(SHAPES) < 256
 
 DIRS = ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0))  # (dx, dz, dy) the faces 0..5 look
 _KU, _KV, _KD = np.array([1, 7, 1, 7]), np.array([3, 3, 5, 5]), np.array([0, 6, 2, 8])  # patch cells beside a corner
-# the shape of a water face by the water's depth in eighths (8: under more water, a whole block) and the face 0..5
-_WSHAPE = np.zeros((9, 6), np.uint8)
-_WSHAPE[8] = (0, 1, 2, 3, 4, 5)
-_WSHAPE[7] = (16, 17, 15, 3, 18, 19)
-for _lv in range(1, 7):
-    _s = 20 + (_lv - 1) * 5
-    _WSHAPE[_lv] = (_s + 1, _s + 2, _s, 3, _s + 3, _s + 4)
-_DEPTH = np.minimum(B.LEVEL, 7).astype(np.int8)  # eighths of a block the water stands (with air above it)
-_DEPTH[B.WATER_PLANTS] = 7
+# a fluid's faces (water, lava) are a cube's, but its top corners stand as high as the fluid there: each the weighted
+# mean of the (up to) four blocks around it, so the surface slopes smoothly from a source to the end of its run. The
+# four heights ride in the face's ao byte and the high byte of its picture (render.py raises the corners)
+_FL_OF = B.FLUID_OF.copy()  # -1 none, 0 water (a water plant too), 1 lava
+_FL_HIGH = B.AMOUNT.astype(np.float32) / 9  # how high a fluid block stands with nothing over it (a source: 8/9)
+_FL_FACES = B.FLUID | B.LAVAS  # the blocks that show a fluid's faces (a water plant shows its own)
+_OFF3 = np.array([-1, 0, 1])
+_CORNERS = ((0, 0), (1, 0), (0, 1), (1, 1))  # (x0, z0), (x1, z0), (x0, z1), (x1, z1): their 2 x 2 blocks
+assert int(B.FACE_TEX[_FL_FACES].max()) < 256  # (the picture's high byte holds heights)
 
 OPAQUE = B.OPAQUE.copy()
 OPAQUE[B.BORDER] = True
+OPAQUE[B.LAVAS] = False  # (lava hides what is beside it only where more lava stands over it: build_mesh)
 LIGHT_OPAQUE = B.OPAQUE.copy()
-LIGHT_OPAQUE[B.LAVA] = True
+LIGHT_OPAQUE[B.LAVAS] = True
 LIGHT_OPAQUE[B.BORDER] = True
+_HOLDS = B.SOLID | OPAQUE  # what no fluid gets into: no part of the mean at a corner
 CUBE = (B.KIND == B.K_OPAQUE) | (B.KIND == B.K_CUTOUT) | (B.KIND == B.K_WATER)
 CUBE[B.BORDER] = False
 SELF_CULL = np.zeros(B.NB, bool)  # no faces between two of the same block
@@ -139,10 +143,11 @@ SELF_CULL[[B.GLASS, B.ICE, B.PACKED_ICE, *B.DENSE_LEAVES]] = True
 _OCC16 = (OPAQUE.astype(np.uint16) << 8)
 _OCC16[B.BORDER] = 0
 _FLAGS = np.zeros(B.NB, np.uint8)
-_FLAGS[B.FLUID] = F_ANIM
-_FLAGS[B.LAVA] = F_ANIM
 _FLAGS[list(B.GLOWING)] = F_GLOW
-_FLAGS[[B.LAVA, B.GLOWSTONE]] |= F_GLOW
+_FLAGS[B.GLOWSTONE] |= F_GLOW
+_FLAGS[B.FLUID] = F_ANIM | F_FLUID
+_FLAGS[B.LAVAS] = F_ANIM | F_GLOW | F_FLUID | F_SLOW
+_FLAGS[_FL_FACES & (B.AMOUNT < 8)] |= F_FLOW
 _COST = (B.LIGHT_ATT.astype(np.int16) + 1)
 _PLANT_SHAPES = np.array([6, 7, 8, 9], np.uint8)
 _TORCH_SHAPES = np.array([10, 11, 12, 13, 14], np.uint8)
@@ -307,6 +312,29 @@ def light_volume(blk: np.ndarray, sky0: np.ndarray | None = None, bl0: np.ndarra
 
 # --- geometry --------------------------------------------------------------------------------------------------------
 
+def _fluid_corners(P: np.ndarray, xs: np.ndarray, zs: np.ndarray, ys: np.ndarray, kinds: np.ndarray,
+                   ) -> tuple[np.ndarray, np.ndarray]:
+    """How high the four top corners of fluid blocks stand (0..15: 15 the whole block), two to a byte:
+    (x0 z0 | x1 z0 << 4, x0 z1 | x1 z1 << 4). A block with the same fluid over it is whole, and so is a source under
+    a block; a whole block makes its corners whole; else a corner takes the mean of the fluid around it (the fuller
+    ten times over), with an open cell beside it as nought and a solid one left out."""
+    X = (xs + 1)[:, None, None] + _OFF3[None, :, None]
+    Z = (zs + 1)[:, None, None] + _OFF3[None, None, :]
+    Yv = (ys + 1)[:, None, None]
+    ids, up = P[X, Z, Yv], P[X, Z, Yv + 1]
+    k = kinds[:, None, None]
+    same = _FL_OF[ids] == k
+    h = np.where(same, _FL_HIGH[ids], np.where(_HOLDS[ids], -1.0, 0.0))
+    h = np.where(same & ((_FL_OF[up] == k) | ((B.AMOUNT[ids] == 8) & OPAQUE[up])), 1.0, h)
+    q = []
+    for a, c in _CORNERS:
+        win = h[:, a:a + 2, c:c + 2].reshape(-1, 4)
+        w = np.where(win >= 0.8, 10.0, np.where(win >= 0.0, 1.0, 0.0))
+        mean = (np.maximum(win, 0.0) * w).sum(1) / np.maximum(w.sum(1), 1.0)
+        q.append(np.rint(np.where((win >= 1.0).any(1), 1.0, mean) * 15).astype(np.uint8))
+    return q[0] | (q[1] << 4), q[2] | (q[3] << 4)
+
+
 def build_mesh(blk: np.ndarray, sky: np.ndarray, bl: np.ndarray, x0: int, z0: int, smooth: bool = True,
                ) -> tuple[bytes, bytes]:
     """The face instances of the chunk at [x0:x0+16, z0:z0+16] of a box of blocks (which reaches at least one
@@ -322,22 +350,23 @@ def build_mesh(blk: np.ndarray, sky: np.ndarray, bl: np.ndarray, x0: int, z0: in
     packed[:, :, Y + 1] = 15
     packed |= _OCC16[P]
     C = P[1:17, 1:17, 1:Y + 1]
-    fluid = B.FLUID[C]
+    fluid = _FL_FACES[C]
     cube = CUBE[C] & ~fluid
     self_cull = SELF_CULL[C]
-    wet = B.WATERY[P]
-    depth = _DEPTH[P]  # how high water stands in every voxel: 8 under more water
-    depth[:, :, :-1][wet[:, :, 1:] & (depth[:, :, :-1] > 0)] = 8
-    dC = depth[1:17, 1:17, 1:Y + 1]
+    kind = _FL_OF[P]
+    kC = kind[1:17, 1:17, 1:Y + 1]
+    occ = OPAQUE[P]
+    lava = kind == 1
+    if lava.any():  # lava under more lava fills its block: it hides what is beside it
+        occ = occ.copy()
+        occ[:, :, :-1] |= lava[:, :, :-1] & lava[:, :, 1:]
     vis = np.empty((6, 16, 16, Y), bool)
     for d, (dx, dz, dy) in enumerate(DIRS):
         box = (slice(1 + dx, 17 + dx), slice(1 + dz, 17 + dz), slice(1 + dy, Y + 1 + dy))
         N = P[box]
-        open_ = ~OPAQUE[N]
-        # water shows a side where the water beside it stands lower (or there is none), its top and bottom where
-        # no water follows
-        seen = (depth[box] < dC) if dy == 0 else ~wet[box]
-        vis[d] = (cube & open_ & ~(self_cull & (N == C))) | (fluid & open_ & seen)
+        open_ = ~occ[box]
+        # a fluid shows a face wherever none of the same fluid follows (its surface runs on across its neighbours)
+        vis[d] = (cube & open_ & ~(self_cull & (N == C))) | (fluid & open_ & (kind[box] != kC))
     face, xs, zs, ys = np.nonzero(vis)
     SX = 18 * SY
     pflat = packed.reshape(-1)
@@ -377,13 +406,14 @@ def build_mesh(blk: np.ndarray, sky: np.ndarray, bl: np.ndarray, x0: int, z0: in
             flip = np.zeros(n, bool)
         shape = face.astype(np.uint8)
         water = B.FLUID[b]
-        if water.any():
-            shape[water] = _WSHAPE[dC[xs[water], zs[water], ys[water]], face[water]]
         out[:, 0], out[:, 1], out[:, 2], out[:, 3] = xs, ys, zs, shape
         tex = B.FACE_TEX[b, face]
         out[:, 4], out[:, 7] = tex & 255, tex >> 8  # (the picture's number: 16 bits)
         out[:, 5] = _FLAGS[b] | flip
         out[:, 6] = ao[:, 0] | (ao[:, 1] << 2) | (ao[:, 2] << 4) | (ao[:, 3] << 6)
+        fl = _FL_FACES[b]
+        if fl.any():  # a fluid's faces carry the heights of its corners in place of ao and a high picture byte
+            out[fl, 6], out[fl, 7] = _fluid_corners(P, xs[fl], zs[fl], ys[fl], _FL_OF[b[fl]])
         out[:, 8:12] = cs
         out[:, 12:16] = cb
         solid, wet = out[~water], out[water]

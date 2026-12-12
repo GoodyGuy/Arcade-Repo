@@ -25,8 +25,10 @@ LIGHT_RANGE = 16  # blocks around a change whose light may change
 KEEP = 3  # chunks past the render distance that stay loaded
 _ids = itertools.count(1)
 _AIR, _BORDER = B.AIR, B.BORDER
-_TARGET_SKIP = frozenset({B.AIR, B.LAVA, B.BORDER} | {int(v) for v in np.flatnonzero(B.FLUID)})  # looked through
-_TARGET_AIR = frozenset({B.AIR, B.BORDER} | set(range(B.FLOW + 1, B.FLOW + 8)))  # ... when a bucket is held
+_TARGET_SKIP = frozenset({B.AIR, B.BORDER} | B.LAVA_SET | {int(v) for v in np.flatnonzero(B.FLUID)})  # looked through
+_TARGET_AIR = frozenset({B.AIR, B.BORDER} | set(range(B.FLOW + 1, B.FLOW + 8)) | (B.LAVA_SET - {B.LAVA}))  # ... when a
+# bucket is held (it takes up a source, never what runs from one)
+_RUNNING = (B.FLUID_OF >= 0) & (B.AMOUNT < 8)  # running water and lava (fluids.py)
 
 
 # what decides the light a block lets through and gives (blocks with the same number light alike)
@@ -95,6 +97,7 @@ class World:
         self.more: list = []
         self.changed: list | None = None
         self._spirals: dict = {}
+        self.wake: list = []  # running water and lava in land just loaded: each takes a step again (fluids.py)
         if edits:
             self.apply_edits(edits)
 
@@ -233,7 +236,12 @@ class World:
                 e = self.edits.get(key)
                 if e:
                     flat = c.blk.reshape(-1)
-                    flat[np.fromiter(e.keys(), np.int64, len(e))] = np.fromiter(e.values(), np.uint16, len(e))
+                    idx = np.fromiter(e.keys(), np.int64, len(e))
+                    flat[idx] = np.fromiter(e.values(), np.uint16, len(e))
+                    run = idx[_RUNNING[flat[idx]]]
+                    if run.size:  # (an old save's running water may not hold under today's rules: it looks again)
+                        bx, bz = key[0] * CHUNK, key[1] * CHUNK
+                        self.wake += [(bx + (i >> 11), i & 127, bz + ((i >> 7) & 15)) for i in run.tolist()]
                 c.find_top()
                 self.chunks[key] = c
 
@@ -321,7 +329,7 @@ class World:
         if c is None:
             return -1
         col = c.blk[x & 15, z & 15, :c.top]
-        ys = np.flatnonzero(B.SOLID[col] | B.FLUID[col] | (col == B.LAVA))
+        ys = np.flatnonzero(B.SOLID[col] | B.FLUID[col] | B.LAVAS[col])
         return int(ys[-1]) if len(ys) else -1
 
     def biome_name(self, x: float, z: float) -> str:

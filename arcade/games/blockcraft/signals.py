@@ -75,7 +75,7 @@ _EMITS = [_ONTOP[b] or b in (B.LEVER, B.BUTTON, B.PLATE, B.WOOD_PLATE, *B.WALL_L
           or _OBS[b] >= 0 or _CMP[b] >= 0 for b in range(B.NB)]
 _JOINS = [_EMITS[b] or b == B.POWER_BLOCK for b in range(B.NB)]  # what a line of dust turns towards
 # pistons: what gives way (and what of that is lost as an item), what never moves, what has things in it
-_OPEN = [b == B.AIR or b == B.LAVA or bool(B.FLUID[b]) for b in range(B.NB)]
+_OPEN = [b == B.AIR or bool(B.LAVAS[b]) or bool(B.FLUID[b]) for b in range(B.NB)]
 _FRAGILE = [B.KIND[b] == B.K_CROSS and b not in B.PISTON_HEADS and not _DOOR[b] and b not in B.PORTALS and
             b not in B.VERGE_PORTALS for b in range(B.NB)]
 _FIXED = [b in (B.BEDROCK, B.OBSIDIAN, B.BORDER, B.RUNE_BENCH, B.DEEP_GATE, B.SKY_GATE, B.STORM_ALTAR, B.EMBER_ALTAR,

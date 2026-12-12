@@ -22,6 +22,7 @@ from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFr
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import entities as E
 from app.arcade.games.blockcraft.entities import BABY_SCALE
+from app.arcade.games.blockcraft.equines import SEAT
 from app.arcade.games.blockcraft.mesher import FACE_BYTES, SHAPES
 from app.arcade.games.blockcraft.worldgen import HEIGHT
 
@@ -284,7 +285,7 @@ def mob_boxes(m, a: float, light: np.ndarray, origin: tuple) -> np.ndarray:  # n
         inst[:, 4:7] *= m.swell
         inst[:, 8:11] *= m.swell
         inst[:, 12:15] *= m.swell
-    if m.tame:  # a hound with an owner wears a red collar
+    if m.tame and m.kind not in E.MOUNTS:  # a hound with an owner wears a red collar
         band = inst[:1].copy()
         band[0, 7] = 0.0
         band[0, 4:7] = 0.0
@@ -306,8 +307,13 @@ def mob_boxes(m, a: float, light: np.ndarray, origin: tuple) -> np.ndarray:  # n
         seat = inst[:1].copy()
         k = BABY_SCALE if m.baby > 0 else 1.0
         seat[0, 7] = 0.0
-        seat[0, 8:11] = (0.0, 10.6 / 16 * k, -0.5 / 16 * k) if m.kind != "bison" else (0.0, 13.5 / 16 * k, -5.5 / 16 * k)
-        seat[0, 12:15] = (5.4 / 16 * k, 0.9 / 16 * k, 4.2 / 16 * k) if m.kind != "bison" else (7.4 / 16, 0.9 / 16, 4.6 / 16)
+        if m.kind == "bison":
+            seat[0, 8:11] = (0.0, 13.5 / 16 * k, -5.5 / 16 * k)
+            seat[0, 12:15] = (7.4 / 16, 0.9 / 16, 4.6 / 16)
+        else:  # a horse, a donkey, a mule (equines.py: each its own back)
+            up, back, size = SEAT.get(m.kind, SEAT["horse"])
+            seat[0, 8:11] = (0.0, up / 16 * k, back / 16 * k)
+            seat[0, 12:15] = np.asarray(size, F32) / 32 * k
         seat[0, 16:19] = np.asarray(tint) * np.array([0.42, 0.26, 0.2])
         inst = np.concatenate([inst, seat])
     return inst
@@ -458,8 +464,24 @@ _SHAPE_GLSL = (
     _glsl_array("vec3", "V", [s[2] for s in SHAPES]) + _glsl_array("vec4", "UV", [s[3] for s in SHAPES]) +
     f"const float SHADE[{len(SHAPES)}] = float[{len(SHAPES)}]({', '.join(str(float(s[4])) for s in SHAPES)});\n")
 
+# a fluid's face (flag 32, mesher.py): the corners at its top stand as high as the fluid there (four heights, 0..15,
+# in the ao byte and the picture's high byte); where it runs (flag 16) its picture moves the way the fluid goes
+_FLUID_GLSL = """
+float fluidTop(vec4 D, vec3 L) {
+    int a = int(D.z), b = int(D.w);
+    float h0 = mix(float(a & 15), float(a >> 4), L.x), h1 = mix(float(b & 15), float(b >> 4), L.x);
+    return mix(h0, h1, L.z) / 15.0;
+}
+vec2 fluidRun(vec4 D) {  // downhill across its top (nought where it lies flat)
+    int a = int(D.z), b = int(D.w);
+    float h00 = float(a & 15), h10 = float(a >> 4), h01 = float(b & 15), h11 = float(b >> 4);
+    vec2 g = vec2(h10 + h11 - h00 - h01, h01 + h11 - h00 - h10);
+    return dot(g, g) > 0.25 ? -normalize(g) : vec2(0.0);
+}
+"""
+
 # Shaders: the world as the sun sees it, its depth kept in a texture (what the sun cannot see is in shadow)
-_SHADOW_VS = "#version 330 core\n" + _SHAPE_GLSL + """
+_SHADOW_VS = "#version 330 core\n" + _SHAPE_GLSL + _FLUID_GLSL + """
 layout(location = 0) in vec4 a_pos; layout(location = 1) in vec4 a_dat;
 uniform mat4 u_vp; uniform vec3 u_off; uniform float u_time;
 out vec2 v_uv; flat out float v_layer;
@@ -471,7 +493,10 @@ void main() {
     P.y = mod(P.y, 128.0);
     if ((flags & 1) != 0) id = FLIP[id];
     float u = float(id & 1), v = float(id >> 1);
-    vec3 p = P.xyz + O[t] + U[t] * u + V[t] * v + u_off;
+    vec3 L = O[t] + U[t] * u + V[t] * v;
+    bool fluid = (flags & 32) != 0;
+    if (fluid && L.y > 0.5) L.y = fluidTop(D, L);
+    vec3 p = P.xyz + L + u_off;
     if ((flags & 4) != 0 && v > 0.5) {
         float ph = u_time * 1.7 + p.x * 0.7 + p.z * 0.9;
         p.x += sin(ph) * 0.05; p.z += cos(ph * 0.83) * 0.05;
@@ -479,7 +504,7 @@ void main() {
     gl_Position = u_vp * vec4(p, 1.0);
     vec4 r = UV[t];
     v_uv = vec2(r.x + u * r.z, 1.0 - (r.y + v * r.w));
-    v_layer = D.x + D.w * 256.0;
+    v_layer = D.x + (fluid ? 0.0 : D.w * 256.0);
 }
 """
 
@@ -491,7 +516,7 @@ void main() {
 }
 """
 
-_CHUNK_VS = "#version 330 core\n" + _LIGHT_GLSL + _SHAPE_GLSL + """
+_CHUNK_VS = "#version 330 core\n" + _LIGHT_GLSL + _SHAPE_GLSL + _FLUID_GLSL + """
 layout(location = 0) in vec4 a_pos; layout(location = 1) in vec4 a_dat;
 layout(location = 2) in vec4 a_sky; layout(location = 3) in vec4 a_blk;
 uniform mat4 u_vp; uniform vec3 u_off; uniform float u_time; uniform vec3 u_cam;
@@ -506,7 +531,10 @@ void main() {
     P.y = mod(P.y, 128.0);
     if ((flags & 1) != 0) id = FLIP[id];
     float u = float(id & 1), v = float(id >> 1);
-    vec3 p = P.xyz + O[t] + U[t] * u + V[t] * v + u_off;
+    vec3 L = O[t] + U[t] * u + V[t] * v;
+    bool fluid = (flags & 32) != 0;
+    if (fluid && L.y > 0.5) L.y = fluidTop(D, L);
+    vec3 p = P.xyz + L + u_off;
     if ((flags & 4) != 0 && v > 0.5) {
         float ph = u_time * 1.7 + p.x * 0.7 + p.z * 0.9;
         p.x += sin(ph) * 0.05; p.z += cos(ph * 0.83) * 0.05;
@@ -515,14 +543,19 @@ void main() {
     v_rel = p - u_cam;
     vec4 r = UV[t];
     v_uv = vec2(r.x + u * r.z, 1.0 - (r.y + v * r.w));
-    v_layer = D.x + D.w * 256.0 + (((flags & 2) != 0) ? 2.0 * mod(floor(u_time * 5.0), 8.0) : 0.0);
+    if (fluid) {  // its picture stands on the block (not stretched up its sides) and moves the way it runs
+        float run = (flags & 16) != 0 ? u_time * ((flags & 64) != 0 ? 0.22 : 0.85) : 0.0;
+        if (t == 2) v_uv = vec2(L.x, L.z) - fluidRun(D) * run;
+        else if (t != 3) v_uv.y = 1.0 - L.y - run;
+    }
+    v_layer = D.x + (fluid ? 0.0 : D.w * 256.0) + (((flags & 2) != 0) ? 2.0 * mod(floor(u_time * 5.0), 8.0) : 0.0);
     v_sun = vec3(0.0);
     v_sh = vec3(0.5, 0.5, 0.0);
     if ((flags & 8) != 0) {
         v_light = vec3(1.0);
     } else {
         float s = curve(a_sky[id]) * u_day, b = curve(a_blk[id]);
-        float ao = AO[(int(D.z) >> (2 * id)) & 3];
+        float ao = fluid ? 1.0 : AO[(int(D.z) >> (2 * id)) & 3];
         float shade = SHADE[t];
         vec3 skyc = u_skytint;
         if (u_fx > 0.5) {  // shaders: the sun (or moon) lights what faces it and is not in shadow (the fragment

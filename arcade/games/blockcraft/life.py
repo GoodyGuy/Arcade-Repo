@@ -78,6 +78,7 @@ class LifeMixin:
                 self.mobs = [m for m in self.mobs if not m.hostile]  # the night's creatures are gone
                 self.say("Good morning")
                 self.set_weather("clear")
+                self.rain = 0.0  # (a whole night went by: the sky cleared long ago)
                 self.award("sleep")
 
     def life_tick(self) -> None:

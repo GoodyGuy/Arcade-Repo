@@ -23,7 +23,7 @@ _NEXT = {"clear": (("rain", 0.72), ("storm", 0.28)), "rain": (("clear", 0.7), ("
 DROPS = 1500  # rain drops (or snow flakes) drawn around the camera in a storm
 FALL_REACH = 12.0  # ... within this many blocks of it
 _COVER = B.SOLID | B.FLUID  # what rain does not fall through
-_COVER[B.LAVA] = True
+_COVER[B.LAVAS] = True
 _LIVE = [b in B.DUST_LEVELS[1:] for b in range(B.NB)]  # signal dust with a signal in it
 # what an old chest may hold, by realm: (item, fewest, most, chance)
 LOOT = {
@@ -539,7 +539,7 @@ class ExtrasMixin:
         p.remember()
         self.mining = None
         if not quiet:
-            self.sfx.play("horse", 0.7)
+            self.sfx.play(horse.kind if horse.kind in ("donkey", "mule") else "horse", 0.7)
             self.say("WASD to ride, Space to jump, Shift to get down", 5.0)
             self.award("rider")
 
@@ -600,7 +600,7 @@ class ExtrasMixin:
             horse.fall = 0.0
         else:
             if horse.on_ground and jump:
-                horse.vy = 0.56  # nearly two blocks high
+                horse.vy = getattr(horse, "jump_v", 0.56)  # nearly two blocks high (a horse: as far as it gathered)
             elif horse.on_ground and horse.hit_wall and fwd > 0:
                 horse.vy = 0.42  # a step of one block is taken in stride
             slip = 0.546 if horse.on_ground else 0.91

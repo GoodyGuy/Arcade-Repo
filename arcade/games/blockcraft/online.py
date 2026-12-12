@@ -52,8 +52,9 @@ from app.arcade.games.blockcraft.world import World
 
 log = logging.getLogger(__name__)
 
-VERSION = 5  # of what is said over the wire: both sides must have the same (3: joined players ride; 4: stage 2;
-# 5: a creature's coat and sleep)
+VERSION = 7  # of what is said over the wire: both sides must have the same (3: joined players ride; 4: stage 2;
+# 5: a creature's coat and sleep; 6: running lava, its block ids 755-761; 7: a creature's gear, name and a mount's
+# numbers in its row, the pack of a mount as a view "pak")
 GAME_ID = "blockcraft"
 MAX_PLAYERS = 8
 GHOST_CHUNKS = 4  # the land the host keeps standing around a joined player
@@ -70,10 +71,10 @@ DEATHS = {"mob": "was slain", "fall": "fell too far", "lava": "tried to swim in 
 _OWN = ("player", "health", "inv", "fire", "sleep", "riding", "spawn", "hurt_cool", "swing", "target", "target_mob",
         "keys", "sfx", "exhaustion", "food", "saturation", "xp_total", "boss", "overlay", "flash",
         "exposed", "portal_time", "portal_hold", "portal_goal", "chest_pos", "furnace_pos", "mining",
-        "mouse_buttons", "use_click", "effects")
+        "mouse_buttons", "use_click", "effects", "pack_mob", "pack_pos")
 # what is one realm's own (swapped into the game while the host ticks a realm in the background)
 _REALM = ("world", "dim", "mobs", "drops", "falling", "furnaces", "water", "signals", "chests", "shots", "waves",
-          "hazards", "heartseeds", "altar_charge", "hamlets_alive", "gen_spawn", "env", "alembics")
+          "hazards", "heartseeds", "altar_charge", "hamlets_alive", "gen_spawn", "env", "alembics", "signs", "frames")
 
 
 def _player_model() -> list:
@@ -284,7 +285,8 @@ class Ghost:
                     "keys": set(), "sfx": _Ears(self), "exhaustion": 0.0, "food": 20,
                     "saturation": 5.0, "xp_total": 0, "boss": None, "overlay": None, "flash": 0.0, "exposed": False,
                     "portal_time": 0.0, "portal_hold": False, "portal_goal": None, "chest_pos": None,
-                    "furnace_pos": None, "mining": None, "mouse_buttons": 0, "use_click": False, "effects": {}}
+                    "furnace_pos": None, "mining": None, "mouse_buttons": 0, "use_click": False, "effects": {},
+                    "pack_mob": None, "pack_pos": None}
         self.load(data if isinstance(data, dict) else {}, game)
 
     def load(self, d: dict, game) -> None:  # noqa: ANN001 - what the host's save holds of them (anything may be wrong)
@@ -587,7 +589,7 @@ class OnlineMixin:
         r[realm_key("edits", dim)] = self.world.encode_edits()
         r[realm_key("furn", dim)] = [[*pos, *f.to_json()] for pos, f in self.furnaces.items()]
         if dim == "over":
-            r["mobs"] = [m.to_json() for m in sorted(self.mobs, key=lambda m: not m.saddled)
+            r["mobs"] = [m.to_json() for m in sorted(self.mobs, key=lambda m: not (m.saddled or m.tame or m.label))
                          if m.kind in ANIMALS and not m.dead][:MAX_MOBS]
         self._store_extras(r)
 
@@ -701,7 +703,7 @@ class OnlineMixin:
         st = {"world": w, "dim": dim, "mobs": [], "drops": [], "falling": [], "furnaces": {}, "water": Water(),
               "signals": sig, "chests": {}, "shots": [], "waves": [], "hazards": [], "heartseeds": {},
               "altar_charge": 0.0, "hamlets_alive": set(), "gen_spawn": w.gen.find_spawn(),
-              "env": Env(self.tod, self.time, dim), "alembics": {}}
+              "env": Env(self.tod, self.time, dim), "alembics": {}, "signs": {}, "frames": {}}
         self.bg[dim] = {"st": st}
         with self._realm(dim):
             self._load_furnaces(r)
@@ -895,11 +897,12 @@ class OnlineMixin:
     def _tell(self, now: float) -> None:
         """For the realm in hand: the blocks that changed, and ten times a second what moves near each player."""
         w = self.world
-        cast = [g for g in self.ghosts.values() if g.dim == self.dim and not g.away]
+        here = [g for g in self.ghosts.values() if g.dim == self.dim]
+        cast = [g for g in here if not g.away]
         ch = w.changed
         if ch:
             w.changed = []
-            for g in cast:
+            for g in here:  # (one still loading too: what changes after their land was sent must reach them)
                 subs = g.subs
                 mine = [c for c in ch if (c[0] >> 4, c[2] >> 4) in subs]
                 if mine:
@@ -934,8 +937,12 @@ class OnlineMixin:
             if abs(m.x - bx) < VIEW and abs(m.z - bz) < VIEW and not m.gone:
                 flags = (m.baby > 0) | (m.saddled << 1) | (m.tame << 2) | ((m.hurt > 0) << 3) | \
                     ((m.burning > 0) << 4) | ((m.attack_anim > 0) << 5) | (m.sitting << 6) | (m.asleep << 7)
-                mobs[nid(m)] = [m.kind, q(m.x), q(m.y), q(m.z), int(m.yaw) % 360, max(0, math.ceil(m.health)),
-                                int(flags), int(m.flash * 5), int(m.swell * 10), int(m.phase), int(m.skin) & 0xFF]
+                row = [m.kind, q(m.x), q(m.y), q(m.z), int(m.yaw) % 360, max(0, math.ceil(m.health)),
+                       int(flags), int(m.flash * 5), int(m.swell * 10), int(m.phase), int(m.skin) & 0xFF,
+                       int(m.barding) | ((m.packs is not None) << 3), m.label]
+                if m.kind in E.MOUNTS:  # (its speed, jump and most health: the numbers shown for it)
+                    row += [round(m.pace * 100), round(m.leap * 100), round(m.hp_max)]
+                mobs[nid(m)] = row
         for d in self.drops:
             if abs(d.x - bx) < 40 and abs(d.z - bz) < 40:
                 drops[nid(d)] = [q(d.x), q(d.y), q(d.z), d.item[0], d.item[1], d.item[2]]
@@ -1319,16 +1326,22 @@ class OnlineMixin:
                 slots[k] = _slot(row[1])
                 if k < len(g.view_sent):
                     g.view_sent[k] = row[1]
+            if kind == "pak":
+                self.pack_apply_at(pos, slots)
 
     def _box_of(self, kind: str, pos: tuple) -> list | None:
-        """The slots of the chest, furnace or alembic at ``pos`` (None: none there)."""
+        """The slots of the chest, furnace or alembic at ``pos`` (None: none there); a mount's pack (horses.py)."""
         if kind == "che":
             return self.chests.get(pos)
+        if kind == "pak":
+            return self.pack_slots_at(pos)
         return getattr((self.furnaces if kind == "fur" else self.alembics).get(pos), "slots", None)
 
     def _view_open(self, g: Ghost, kind: str, pos: tuple) -> None:
         if kind == "che":
             slots = self.chest_slots(pos)
+        elif kind == "pak":
+            slots = self.pack_slots_at(pos)
         elif kind == "alc":
             slots = self.alembics.setdefault(pos, Alembic()).slots
         else:
@@ -1350,8 +1363,8 @@ class OnlineMixin:
         kind, pos = g.view
         b = self.world.get(*pos)
         slots = self._box_of(kind, pos)
-        if slots is None or not (is_chest(b) if kind == "che" else b == B.ALEMBIC if kind == "alc" else
-                                 B.FURNACE <= b < B.FURNACE + 8):
+        if slots is None or kind != "pak" and not (is_chest(b) if kind == "che" else b == B.ALEMBIC if kind == "alc" else
+                                                   B.FURNACE <= b < B.FURNACE + 8):
             g.view = None
             self._to(g, {"t": "vend"})
             return
@@ -1541,6 +1554,8 @@ class OnlineMixin:
             self._view_open(g, "fur", self.furnace_pos)
         elif name == "brew" and self.alembic_pos is not None:
             self._view_open(g, "alc", self.alembic_pos)
+        elif name == "pack" and self.pack_pos is not None:
+            self._view_open(g, "pak", self.pack_pos)
         return True
 
     def mount(self, horse: Mob, quiet: bool = False) -> None:
@@ -1574,9 +1589,11 @@ class OnlineMixin:
         p.prev_walked, p.prev_bob = p.walked, p.bob
         p.sprinting = p.sneaking = p.jumped = p.on_ground = False
         last = getattr(self, "_ride_yaw", None)
-        if last is not None and last[0] is m and m.kind != "horse":
+        if last is not None and last[0] is m and m.kind not in E.MOUNTS:
             p.yaw += (m.yaw - last[1] + 180) % 360 - 180  # the view goes round with the boat or the cart
         self._ride_yaw = (m, m.yaw)
+        if m.kind in E.MOUNTS:
+            self.charge_seen(m, jump)  # (the bar here; the host gathers the leap itself from the key held)
         self._seat()
         p.in_water = False
         now = [round(float(forward), 2), round(float(strafe), 2), int(bool(jump)), int(bool(sneak))]
@@ -1818,7 +1835,7 @@ class OnlineMixin:
         elif t == "vupd":
             self._join_vupd(m)
         elif t == "vend":
-            if self._view is not None and self.overlay in ("chest", "furnace", "brew"):
+            if self._view is not None and self.overlay in ("chest", "furnace", "brew", "pack"):
                 self._view = None
                 self.close_container()
             self._view = None
@@ -2068,6 +2085,17 @@ class OnlineMixin:
             m.flash, m.swell, m.phase = _i(row[7], 0, 50) / 5, _i(row[8], 1, 100) / 10, _i(row[9], 0, 9)
             m.asleep = bool(flags & 128)
             m.skin = _i(row[10], 0, 255) if len(row) > 10 else 0
+            if len(row) > 12:
+                gear = _i(row[11], 0, 15)
+                m.barding = min(gear & 7, 4) if m.kind == "horse" else 0
+                if not gear & 8:
+                    m.packs = None
+                elif m.packs is None:
+                    m.packs = [None] * 15  # (drawn with its chest; what is in it the host shows when opened)
+                m.label = clean_text(row[12], 16)
+            if len(row) > 15 and m.kind in E.MOUNTS:
+                m.pace, m.leap = _f(row[13], 50, 140) / 100, _f(row[14], 50, 140) / 100
+                m.hp_max = _f(row[15], 0, 40)
 
         def drop_new(row: list) -> ItemEntity:
             d = ItemEntity(_f(row[0]), _f(row[1], -64, 400), _f(row[2]), [0, 1, 0], 0.0, 0.0, 0.0, 0.0)
@@ -2182,10 +2210,16 @@ class OnlineMixin:
             self._brew_state(a, m.get("f"))
             self.alembic_pos = pos
             self._view_sent = _dense(a.slots)
+        elif kind == "pak":  # a mount's pack: the saddle, the barding, its chest (horses.py)
+            if type(m["s"]) is not list or len(m["s"]) not in (2, 17):
+                raise ValueError
+            self._pack_views[pos] = _slots(m["s"], len(m["s"]))
+            self.pack_pos = pos
+            self._view_sent = _dense(self._pack_views[pos])
         else:
             raise ValueError
         self._view = (kind, pos)
-        self.open_overlay({"che": "chest", "fur": "furnace", "alc": "brew"}[kind])
+        self.open_overlay({"che": "chest", "fur": "furnace", "alc": "brew", "pak": "pack"}[kind])
 
     @staticmethod
     def _brew_state(a, row) -> None:  # noqa: ANN001
@@ -2221,10 +2255,10 @@ class OnlineMixin:
         slots = self._box_slots()
         if slots is None:
             return
-        if self.overlay not in ("chest", "furnace", "brew"):
+        if self.overlay not in ("chest", "furnace", "brew", "pack"):
             kind, pos = self._view
             self._view = None
-            {"che": self.chests, "fur": self.furnaces, "alc": self.alembics}[kind].pop(pos, None)
+            {"che": self.chests, "fur": self.furnaces, "alc": self.alembics, "pak": self._pack_views}[kind].pop(pos, None)
             self._say_host({"t": "vend"})
             return
         now = _dense(slots)
@@ -2241,6 +2275,8 @@ class OnlineMixin:
             if self.ghosts:
                 self._ghost_rides()
             return
+        if self.world.wake:  # (the host runs the water and the lava: what they change comes over the wire)
+            self.world.wake.clear()
         p, t = self.player, self.tick_count
         self._portal_tick()
         held = self.inv.held
@@ -2325,7 +2361,7 @@ class OnlineMixin:
             super().use_item(fresh)
             return
         t, m, held = self.target, self.target_mob, self.inv.held
-        sneak = Qt.Key.Key_Shift in self.keys and held is not None
+        sneak = Qt.Key.Key_Shift in self.keys and (held is not None or m is not None)  # (a mount's pack: horses.py)
         pos = normal = None
         pred: list = []
         if m is None and t is not None:

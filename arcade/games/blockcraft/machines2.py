@@ -377,8 +377,9 @@ class MachinesMixin:
                         slots[i] = None
                     break
 
-    def _drop_out(self, pos: tuple, b: int) -> None:  # noqa: C901
-        """A dropper got a signal: one of the things in it goes out of its mouth."""
+    def _drop_out(self, pos: tuple, b: int) -> None:
+        """A dropper got a signal: one of the things in it goes out of its mouth, as a thing on the ground (or into
+        the chest, barrel, hopper or furnace in front of it). Only a dispenser shoots, pours or sets down."""
         slots = self.chest_slots(pos)
         full = [i for i, s in enumerate(slots or ()) if s is not None]
         d = B.FACING[b - B.DROPPER]
@@ -387,28 +388,13 @@ class MachinesMixin:
             return
         i = full[int(self.rng.integers(len(full)))]
         s = slots[i]
-        item, one = s[0], I.stack(s[0], 1, s[2])
+        one = I.stack(s[0], 1, s[2])
         front = (pos[0] + d[0], pos[1] + d[1], pos[2] + d[2])
-        fb = self.world.get(*front)
         cx, cy, cz = pos[0] + 0.5 + d[0] * 0.7, pos[1] + 0.5 + d[1] * 0.7, pos[2] + 0.5 + d[2] * 0.7
         dst = self._store(front, one)
         if dst is not None:
             if not give(dst[0], one, dst[1]):
                 return
-        elif item == B.ARROW:  # shot, as from a bow drawn half
-            sh = Shot("arrow", cx, cy, cz, (cx + d[0], cy + d[1], cz + d[2]))
-            v = Shot.KINDS["arrow"][2] * 0.75
-            sh.vx, sh.vy, sh.vz, sh.owner = d[0] * v, d[1] * v + 0.02, d[2] * v, -1
-            self.shots.append(sh)
-        elif item == B.FLINT_STEEL:
-            self.light_fire(front)
-            return
-        elif item == B.WATER_BUCKET and (fb == B.AIR or B.KIND[fb] == B.K_CROSS):
-            self._set_blocks([(*front, B.WATER)])
-            slots[i] = I.stack(B.BUCKET, 1)
-            return
-        elif (item in B.BOATS or item in B.CARTS) and self.place_vehicle(item, front, d):
-            pass
         else:
             self._spawn_drop(cx, cy - 0.15, cz, one, v=(d[0] * 0.22, d[1] * 0.22 + 0.08, d[2] * 0.22), delay=0.6)
         s[1] -= 1

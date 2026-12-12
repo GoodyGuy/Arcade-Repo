@@ -111,7 +111,7 @@ class Machines3Mixin:
             self.sfx.play("bow", near * 0.7)
             self._dispensed(near)
         elif item in _POURS:
-            if not (open_cell or (B.FLUID[fb] and fb != _POURS[item])) or not w.inside(*front):
+            if not (open_cell or ((B.FLUID[fb] or B.LAVAS[fb]) and fb != _POURS[item])) or not w.inside(*front):
                 self._drop_one(slots, i, s, cx, cy, cz, d)
                 return
             self._set_blocks([(*front, _POURS[item])])
@@ -285,7 +285,8 @@ class Machines3Mixin:
                 w = self.world
                 pos, normal, _ = t
                 x, y, z = pos if SOFT[w.get(*pos)] else (pos[0] + normal[0], pos[1] + normal[1], pos[2] + normal[2])
-                if w.inside(x, y, z) and (SOFT[w.get(x, y, z)] or B.FLUID[w.get(x, y, z)]):
+                there = w.get(x, y, z)
+                if w.inside(x, y, z) and (SOFT[there] or B.FLUID[there] or B.LAVAS[there] and there != B.LAVA):
                     self._set_blocks([(x, y, z, B.LAVA)])
                     if not self.creative:
                         self.inv.slots[self.inv.selected] = I.stack(B.BUCKET, 1)

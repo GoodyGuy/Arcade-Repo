@@ -18,7 +18,7 @@ import math
 
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft.bestiary import BOSS_COLOUR, BOSSES, MEAT, SPLITS, Shot
-from app.arcade.games.blockcraft.entities import MOB_DAMAGE, MOB_HEALTH, TICK, Mob
+from app.arcade.games.blockcraft.entities import MOB_DAMAGE, MOB_HEALTH, MOUNTS, TICK, Mob
 from app.arcade.games.blockcraft.life import realm_key
 
 MAX_MONSTERS = 8  # (play.py's cap on the monsters around the player)
@@ -497,7 +497,7 @@ class FoesMixin:
         """Twice a second: every tame hound that is not sitting goes for the nearest monster close to its owner,
         and is back at their side when it has fallen far behind."""
         p = self.player
-        hounds = [m for m in self.mobs if m.tame and not m.dead]
+        hounds = [m for m in self.mobs if m.tame and not m.dead and m.kind not in MOUNTS]  # (a tame horse stays put)
         if not hounds:
             return
         monsters = [m for m in self.mobs if m.hostile and not m.dead and math.dist((m.x, m.z), (p.x, p.z)) < 10 and

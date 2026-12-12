@@ -773,7 +773,7 @@ def register(B) -> None:  # noqa: ANN001, C901, PLR0915
         not_placed |= set(range(BLOCKS[name] + 1, BLOCKS[name] + count))
     B.PLACEABLE |= {b for b in BLOCKS.values()} - not_placed
     B.CREATIVE_ITEMS += [b for b in BLOCKS.values() if b not in not_placed and b not in (B.ANCHOR,)] + \
-        [n for name, n in ITEMS.items() if name != "BOAT0"] + list(range(B.BOAT0, B.BOAT0 + 7))
+        [n for name, n in ITEMS.items() if name not in ("BOAT0", "COIN")] + list(range(B.BOAT0, B.BOAT0 + 7))
     # --- pictures ----------------------------------------------------------------------------------------------------
     for name, img in _textures(B).items():
         B._add(name, img)

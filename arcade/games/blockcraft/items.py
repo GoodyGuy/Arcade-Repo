@@ -7,8 +7,12 @@ from app.arcade.games.blockcraft import blocks as B
 Stack = list  # [item, count, damage]
 
 
+RENAMED = {B.COIN: B.GEM}  # things that became another: the settlers' Brass Mark is an emerald now (stage 2 E)
+
+
 def stack(item: int, count: int = 1, damage: int = 0) -> Stack:
-    return [int(item), int(count), int(damage)]
+    item = int(item)
+    return [RENAMED.get(item, item), int(count), int(damage)]
 
 
 def same_kind(a: Stack | None, b: Stack | None) -> bool:

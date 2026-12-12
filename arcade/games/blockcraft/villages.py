@@ -24,12 +24,19 @@ from app.arcade.games.blockcraft.worldgen2 import POND_CELL, SITE_CELL, Generato
 CELL = 320  # one village at most in every square of this many blocks
 EDGE = 78  # ... its centre at least this far inside the square (two villages never touch)
 REACH = 72  # the farthest block of a village from its centre
-JOBS = ("farmer", "fisher", "smith", "mason", "scholar", "herder", "brewer", "cartographer")
+JOBS = ("farmer", "fisher", "smith", "mason", "scholar", "herder", "brewer", "cartographer",  # (generator 3's eight)
+        "fletcher", "butcher", "tanner", "toolwright", "bladesmith")  # (stage 2 E: generator 4's villages too)
 STATION = {"farmer": B.COMPOSTER, "fisher": B.BARREL, "smith": B.SMITH_BLOCK, "mason": B.MASON_BENCH,
-           "scholar": B.READING_DESK, "herder": B.TROUGH, "brewer": B.ALEMBIC, "cartographer": B.MAP_TABLE}
+           "scholar": B.READING_DESK, "herder": B.TROUGH, "brewer": B.ALEMBIC, "cartographer": B.MAP_TABLE,
+           "fletcher": B.FLETCHING_BENCH, "butcher": B.SMOKEHOUSE, "tanner": B.TANNING_RACK,
+           "toolwright": B.TOOL_BENCH, "bladesmith": B.WHETWHEEL}
+JOB_OF_STATION = {b: j for j, b in STATION.items()}  # (a work block: the trade it gives a settler who takes it)
 JOB_STUFF = {"farmer": (B.HAY, B.PUMPKIN), "fisher": (B.BARREL, B.WOOL), "smith": (B.FURNACE, B.CRAFTING_TABLE),
              "mason": (B.STONE_BRICKS, B.CLAY), "scholar": (B.BOOKSHELF, B.BOOKSHELF), "herder": (B.HAY, B.WOOL + 12),
-             "brewer": (B.BOOKSHELF, B.BARREL), "cartographer": (B.BOOKSHELF, B.CRAFTING_TABLE)}
+             "brewer": (B.BOOKSHELF, B.BARREL), "cartographer": (B.BOOKSHELF, B.CRAFTING_TABLE),
+             "fletcher": (B.BARREL, B.HAY), "butcher": (B.BARREL, B.FURNACE), "tanner": (B.WOOL + 12, B.BARREL),
+             "toolwright": (B.FURNACE, B.CRAFTING_TABLE), "bladesmith": (B.FURNACE, B.STONE_BRICKS)}
+MOUNTAIN_BIOMES = ("mountains", "high_peaks", "alpine_meadow", "savanna_crags", "ice_spires")
 HOUSE_STUFF = (B.CRAFTING_TABLE, B.FURNACE, B.BOOKSHELF, B.BARREL, B.HAY)
 OCEAN_NAMES = frozenset({"ocean", "frozen_ocean", "warm_reef", "lagoon", "kelp_forest", "cold_ocean", "deep_trench"})
 STYLE_OF = {"plains": "plains", "sunflower_meadow": "plains", "flower_plains": "plains", "forest": "plains",
@@ -109,6 +116,7 @@ class Generator3(Generator2):
 
     version = 3
     reach = REACH
+    jobs = JOBS[:8]
 
     def __init__(self, seed: int) -> None:
         super().__init__(seed)
@@ -207,7 +215,7 @@ class Generator3(Generator2):
                 for side in (1, -1):
                     spots.append((s, a, side))
         spots.sort(key=lambda t: (t[0], t[1], -t[2]))
-        jobs = ["farmer"] + [j_ for j_ in JOBS[1:] if j_ != "fisher" or water > 0.02 or style == "coast"]
+        jobs = ["farmer"] + [j_ for j_ in self.jobs[1:] if j_ != "fisher" or water > 0.02 or style == "coast"]
         rest = jobs[1:]
         rng.shuffle(rest)
         jobs = (["farmer"] + rest)[:n_work]
@@ -399,6 +407,28 @@ class Generator3(Generator2):
             if int(col["h"][0, 0]) > SEA:
                 return float(int(px)) + 0.5, float(col["h"][0, 0]) + 1.0, float(int(pz)) + 0.5
         return x, y, z
+
+
+class Generator4(Generator3):
+    """The overworld of worlds with generator 4 (stage 2 E): generator 3's, with the five more trades in its villages'
+    workshops and emerald ore in the mountains (single crystals in the stone, like diamonds but only there)."""
+
+    version = 4
+    jobs = JOBS
+
+    def region(self, rx: int, rz: int) -> tuple[np.ndarray, np.ndarray]:
+        blk, biome = super().region(rx, rz)
+        names = self.names
+        hills = np.isin(biome, [names.index(n) for n in MOUNTAIN_BIOMES if n in names])
+        if hills.any():
+            S = blk.shape[0]
+            rng = np.random.default_rng([self.seed & _M32, rx & _M32, rz & _M32, 44])
+            n = 7 * (S // 16) ** 2  # (seven tries to a chunk; a try lands only in a mountain's stone)
+            x, z = rng.integers(0, S, n), rng.integers(0, S, n)
+            y = rng.integers(6, HEIGHT - 8, n)
+            ok = hills[x, z] & (blk[x, z, y] == B.STONE)
+            blk[x[ok], z[ok], y[ok]] = B.EMERALD_ORE
+        return blk, biome
 
 
 # --- building a village from its plan ---------------------------------------------------------------------------------
@@ -769,5 +799,6 @@ def _ruin(cells: dict, rng: np.random.Generator, st: dict) -> None:
             cells[key] = B.DIRT
 
 
-__all__ = ["CELL", "JOBS", "PLANS", "REACH", "STATION", "STYLES", "STYLE_NAMES", "Generator3", "at", "build_village",
+__all__ = ["CELL", "JOBS", "JOB_OF_STATION", "PLANS", "REACH", "STATION", "STYLES", "STYLE_NAMES", "Generator3",
+           "Generator4", "at", "build_village",
            "style_of"]

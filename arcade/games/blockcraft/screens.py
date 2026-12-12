@@ -34,6 +34,7 @@ RES_NAMES = {"auto": "Auto", "full": "Full", "half": "Half"}
 AUTO_PIXELS = 2_600_000  # "Auto" draws the 3D view at the window's own pixels up to this many (then a little fewer)
 MIN_CHUNKS, MAX_CHUNKS = 3, 20  # the render distance
 PANO_CHUNKS = 7  # the land around the title screen's camera
+CONTAINERS = ("inventory", "crafting", "furnace", "chest", "runes", "brew", "smith", "whet", "trade", "pack")  # with slots
 # a box's faces: outward normal and corners (top-left, top-right, bottom-right, bottom-left seen from outside)
 # the armour on the inventory figure: (lit, shaded) colour per material, and (rect, shade) per piece
 _ARMOUR_LOOK = (((214, 214, 220), (158, 158, 168)), ((250, 214, 70), (196, 156, 36)), ((112, 236, 226), (58, 176, 178)))
@@ -206,10 +207,12 @@ class ScreensMixin:
         if self.screen == "game" and self.player is not None:
             if not self.hide_hud and self.overlay not in ("dead",):
                 self._paint_hud(p, gw, gh)
-            if self.overlay in ("inventory", "crafting", "furnace", "chest", "runes", "brew", "smith", "whet", "trade"):
+            if self.overlay in CONTAINERS:
                 self._paint_container(p, gw, gh)
             elif self.overlay in ("recipes", "advancements"):
                 self.paint_book(p, gw, gh)
+            elif self.overlay == "sign":  # (a sign's board, written on: decor.py)
+                self.paint_sign_board(p, gw, gh)
             elif self.overlay == "menu":
                 p.fillRect(QRect(0, 0, gw + 1, gh + 1), QColor(16, 16, 16, 176))
                 G.draw_text(p, gw / 2, 40, "Game Menu", align="center")
@@ -482,7 +485,7 @@ class ScreensMixin:
         ex, ey, ez = (math.floor(v) for v in eye)
         b_eye = self.world.get(ex, ey, ez)
         env.underwater = bool(B.WATERY[b_eye])
-        env.in_lava = b_eye == B.LAVA
+        env.in_lava = bool(B.LAVAS[b_eye])
         set_gamma(float(self.opts.get("gamma", 0.5)))
         crack = None
         if self.mining is not None and self.mine_progress > 0:
@@ -510,6 +513,7 @@ class ScreensMixin:
         M = Renderer.basis(yaw, pitch, roll)
         if self.target is not None and self.overlay is None and not self.hide_hud:
             self._paint_outline(p, eye, M, fov, w, h)
+        self.mob_labels(eye, M, fov, w, h)  # (names over named creatures: drawn with the HUD, horses.py)
         if not self.hide_hud:
             self._paint_hand(p, w, h)
         if self.fire > 0 and not env.underwater:
@@ -623,7 +627,7 @@ class ScreensMixin:
     def _paint_hand(self, p: QPainter, w: int, h: int) -> None:
         """The held item - a little textured block, a tool / item sprite, or the bare arm - in 3D at the bottom right
         (camera space, the real game's fixed 70 degree hand view), bobbing with the walk and swinging when used."""
-        if self.overlay is not None and self.overlay not in ("inventory", "crafting", "furnace", "chest", "runes", "brew", "smith", "whet", "trade"):
+        if self.overlay is not None and self.overlay not in CONTAINERS:
             return
         pl = self.player
         held = self.inv.held
@@ -770,6 +774,7 @@ class ScreensMixin:
                 G.draw_item(p, x0 + 3 + i * 20, y0 + 3, s[0], s[1], s[2], self.gs())
         if not self.creative:
             self._paint_bars(p, cx, gh)
+        self.paint_mount_hud(p, cx, gh)  # (the leap gathered in the saddle, a mount's numbers, names: horses.py)
         if self.held_name_time > 0 and self.inv.held is not None:
             name = B.item_name(*self.inv.held[::2])
             alpha = min(1.0, self.held_name_time)

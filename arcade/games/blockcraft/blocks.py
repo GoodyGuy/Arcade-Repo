@@ -272,7 +272,7 @@ NAMES: dict[int, str] = {
     WHEAT_SEEDS: "Wheat Seeds", WHEAT_ITEM: "Wheat",
     BREAD: "Bread", SUGAR: "Sugar", BUCKET: "Bucket", WATER_BUCKET: "Water Bucket", FISH: "Raw Fish",
     COOKED_FISH: "Cooked Fish", FEATHER: "Feather", CHICKEN: "Raw Chicken", COOKED_CHICKEN: "Cooked Chicken",
-    STRING: "String", SLIME_BALL: "Slime Ball", GEM: "Trade Gem",
+    STRING: "String", SLIME_BALL: "Slime Ball", GEM: "Emerald",
     STICK: "Stick", COAL: "Coal", IRON_INGOT: "Iron Ingot", GOLD_INGOT: "Gold Ingot", DIAMOND: "Diamond",
     REDSTONE: "Signal Dust", APPLE: "Apple", PORK: "Raw Porkchop", COOKED_PORK: "Cooked Porkchop",
     BEEF: "Raw Beef", STEAK: "Steak", FLINT: "Flint", FLINT_STEEL: "Flint and Steel", ROTTEN_FLESH: "Rotten Flesh",

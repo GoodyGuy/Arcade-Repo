@@ -313,6 +313,10 @@ def make_generator(seed: int, dim: str = "over", rules: str = ""):  # noqa: ANN2
         from app.arcade.games.blockcraft.flatgen import FlatGenerator
 
         return FlatGenerator(seed, r)
+    if r.get("gen", 1) >= 4:  # villages with every trade, emerald ore (stage 2 E)
+        from app.arcade.games.blockcraft.villages import Generator4
+
+        return Generator4(seed)
     if r.get("gen", 1) >= 3:  # villages (stage 2)
         from app.arcade.games.blockcraft.villages import Generator3
 

@@ -34,12 +34,12 @@ MAX_MONSTERS = 8
 ENTER_CHUNKS = 3  # the land that must stand around the player before the world opens
 SKY_LIMIT = 220.0  # no flying above this
 REPLACEABLE = {B.AIR, B.WATER, B.TALL_GRASS, B.FERN, B.LAVA, B.DEAD_BUSH, B.SEAGRASS, B.DRY_TUFT} | \
-    set(range(B.FLOW + 1, B.FLOW + 8))
+    set(range(B.FLOW + 1, B.FLOW + 8)) | set(B.LAVA_SET)
 PLANTS = {B.TORCH, B.TALL_GRASS, B.FERN, B.DEAD_BUSH, B.SUGAR_CANE, B.OAK_SAPLING, B.RED_MUSHROOM, B.BROWN_MUSHROOM,
           B.SEAGRASS, B.KELP, *B.FLOWERS, *B.CROPS, B.STALAGMITE, B.SUNFLOWER, B.SUNFLOWER_TOP, B.DRY_TUFT,
           B.WISP_BLOOM, B.SULFUR_CRYSTAL}  # they go when the block under them goes
 _STACKS = {B.SUGAR_CANE: B.SUGAR_CANE, B.KELP: B.KELP, B.SUNFLOWER: B.SUNFLOWER_TOP}  # a plant and what stands on it
-WATER_STEP = 5  # game ticks between two steps of running water
+WATER_STEP = 5  # game ticks between two steps of running water (fluids.py: lava is slower)
 ORE_XP = {B.COAL_ORE: (0, 2), B.DIAMOND_ORE: (3, 7), B.REDSTONE_ORE: (1, 5)}
 
 
@@ -278,7 +278,7 @@ class PlayMixin:
         r["time"] = round(self.world_time, 1)
         r[realm_key("furn", self.dim)] = [[*pos, *f.to_json()] for pos, f in self.furnaces.items()]
         if self.dim == "over":
-            r["mobs"] = [m.to_json() for m in sorted(self.mobs, key=lambda m: not m.saddled)  # (saddled ones first)
+            r["mobs"] = [m.to_json() for m in sorted(self.mobs, key=lambda m: not (m.saddled or m.tame or m.label))  # (saddled, tame, named first)
                          if m.kind in ANIMALS and not m.dead][:MAX_MOBS]
         r["armor"] = self.inv.armor_json()
         self._store_extras(r)
@@ -417,8 +417,7 @@ class PlayMixin:
         self._drops_tick()
         self._falling_tick()
         self._furnace_tick()
-        if self.tick_count % WATER_STEP == 0:
-            self._water_tick()
+        self._water_tick()
         self.life_tick()
         self.extras_tick()
         self.more_tick()
@@ -549,11 +548,11 @@ class PlayMixin:
             if m.gone:
                 continue
             d = math.hypot(m.x - p.x, m.z - p.z)
-            if m.hostile and (d > 72 or m.age > 600):
+            if m.hostile and not m.label and (d > 72 or m.age > 600):
                 continue
             if (math.floor(m.x) >> 4, math.floor(m.z) >> 4) not in chunks or (d > 96 and not m.hostile) or \
                     (d > 48 and m.kind == "fish"):
-                if (m.saddled or m.tame or m.kind in BOSSES) and not m.dead:
+                if (m.saddled or m.tame or m.label or m.kind in BOSSES) and not m.dead:
                     keep.append(m)  # a saddled horse waits, however far its rider goes (a hound and a boss too)
                 continue  # walked (or was left) out of the loaded land
             if d < 56 or m.dead:
@@ -886,11 +885,28 @@ class PlayMixin:
             self.blocks_changed(changes, olds)  # (a portal goes out with its frame: more.py)
 
     def _water_tick(self) -> None:
-        """Water runs on a step (see fluids.py); the plants it reaches are washed out as items."""
-        changes, washed = self.water.step(self.world)
+        """Water and lava run (fluids.py: each cell takes its step when its time comes); the plants water reaches
+        are washed out as items, and where it meets lava there is a hiss of steam."""
+        water = self.water
+        if not (water.queue or water.due or self.world.wake):
+            return
+        changes, washed = water.step(self.world, self.tick_count, self.dim == "deep")
         if not changes:
             return
-        self.world.set_many(changes)
+        self.world.set_many(changes, late=True)  # (light and meshes over the next frames: a pour never stalls one)
+        for x, y, z in water.cooled[:3]:
+            self.particles.puff(x + 0.5, y + 1.0, z + 0.5, (235, 235, 240), 6, 0.05)
+        if water.cooled:
+            x, y, z = water.cooled[0]
+            p = self.player
+            self.sfx.play("fizz", max(0.0, 1.0 - math.dist((x, y, z), (p.x, p.y, p.z)) / 24))
+            for c in water.cooled:  # (the goals: seen made, near enough to watch)
+                if math.dist(c, (p.x, p.y, p.z)) < 16:
+                    made = self.world.get(*c)
+                    if made == B.OBSIDIAN:
+                        self.award("obsidian")
+                    elif made in (B.COBBLE, B.STONE):
+                        self.award("stone_gen")
         for x, y, z, _b in washed:  # (a lever or dust washed away: what it fed has to look again)
             self.signals.poke(self.world.get, x, y, z)
         if not self.creative:
@@ -1045,7 +1061,8 @@ class PlayMixin:
                 return
             pos, normal, _ = hit
             x, y, z = pos if SOFT[w.get(*pos)] else (pos[0] + normal[0], pos[1] + normal[1], pos[2] + normal[2])
-            if not w.inside(x, y, z) or not (SOFT[w.get(x, y, z)] or B.FLUID[w.get(x, y, z)]):
+            there = w.get(x, y, z)
+            if not w.inside(x, y, z) or not (SOFT[there] or B.FLUID[there] or B.LAVAS[there] and there != B.LAVA):
                 return
             self._set_blocks([(x, y, z, B.WATER)])
             if not self.creative:
@@ -1095,7 +1112,7 @@ class PlayMixin:
         if self.target is None:
             return
         b = B.base_block(self.world.get(*self.target[0]))
-        if b not in B.NAMES or b in (B.WATER, B.LAVA):
+        if b not in B.NAMES or B.FLUID_OF[b] >= 0:
             return
         for i in range(9):
             s = self.inv.slots[i]
@@ -1128,7 +1145,7 @@ class PlayMixin:
                         continue
                     bx, by, bz = math.floor(x) + dx, math.floor(y) + dy, math.floor(z) + dz
                     b = w.get(bx, by, bz)
-                    if b in (B.AIR, B.BORDER, B.BEDROCK, B.OBSIDIAN, B.WATER, B.LAVA) or not w.inside(bx, by, bz):
+                    if b in (B.AIR, B.BORDER, B.BEDROCK, B.OBSIDIAN) or B.FLUID_OF[b] >= 0 or not w.inside(bx, by, bz):
                         continue
                     if B.CHEST <= b <= B.OLD_CHEST:
                         self.spill_chest((bx, by, bz), b)

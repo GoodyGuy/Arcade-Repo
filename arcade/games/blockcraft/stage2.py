@@ -9,16 +9,18 @@ from PySide6.QtCore import Qt
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft.brewing import DRINKS, BrewMixin, colour_of
+from app.arcade.games.blockcraft.decor import DecorMixin
 from app.arcade.games.blockcraft.enchants import EnchantMixin, tooltip_lines
+from app.arcade.games.blockcraft.horses import HorseMixin
 from app.arcade.games.blockcraft.machines3 import Machines3Mixin
 from app.arcade.games.blockcraft.settlers import SettlerMixin, map_target
 
-STATIONS = ("brew", "smith", "whet", "trade")  # the new screens with slots (and the rune bench, "runes")
-STAGE2_HOST = frozenset({"drink", "ench", "trade"})  # what a joined player may say to the host about them
-STAGE2_JOIN = frozenset({"es", "trv"})  # what the host says back
+STATIONS = ("brew", "smith", "whet", "trade", "pack")  # the new screens with slots (and the rune bench, "runes")
+STAGE2_HOST = frozenset({"drink", "ench", "trade", "sgn"})  # what a joined player may say to the host about them
+STAGE2_JOIN = frozenset({"es", "trv", "deco", "sgo"})  # what the host says back
 
 
-class Stage2Mixin(SettlerMixin, EnchantMixin, BrewMixin, Machines3Mixin):
+class Stage2Mixin(DecorMixin, HorseMixin, SettlerMixin, EnchantMixin, BrewMixin, Machines3Mixin):
     """See the module docstring."""
 
     def _reset_extras(self) -> None:
@@ -27,6 +29,8 @@ class Stage2Mixin(SettlerMixin, EnchantMixin, BrewMixin, Machines3Mixin):
         self._reset_brewing()
         self._reset_settlers()
         self._reset_machines3()
+        self._reset_horses()
+        self._reset_decor()
 
     # --- opening the stations --------------------------------------------------------------------------------------
 
@@ -57,6 +61,8 @@ class Stage2Mixin(SettlerMixin, EnchantMixin, BrewMixin, Machines3Mixin):
             return self._lay_whet(ox, oy)
         if o == "trade":
             return self._lay_trade(ox, oy)
+        if o == "pack":
+            return self._lay_pack(ox, oy)
         return []
 
     def station_get(self, ref: tuple) -> list | None:
@@ -68,6 +74,8 @@ class Stage2Mixin(SettlerMixin, EnchantMixin, BrewMixin, Machines3Mixin):
         if kind == "alc":
             slots = self.alembic_slots()
             return slots[ref[1]] if slots is not None else None
+        if kind == "pak":
+            return self.pack_get(ref[1])
         return None
 
     def station_set(self, ref: tuple, s: list | None) -> None:
@@ -78,6 +86,8 @@ class Stage2Mixin(SettlerMixin, EnchantMixin, BrewMixin, Machines3Mixin):
             slots = self.alembic_slots()
             if slots is not None:
                 slots[ref[1]] = s
+        elif kind == "pak":
+            self.pack_set(ref[1], s)
 
     def station_click(self, ref: tuple, bit: int, shift: bool) -> bool:
         """A click on a new station's slot that is not plain moving of stacks: True when dealt with."""
@@ -86,6 +96,8 @@ class Stage2Mixin(SettlerMixin, EnchantMixin, BrewMixin, Machines3Mixin):
             self.station_take(shift)
             return True
         if kind == "alc" and cur is not None and not self.alembic_takes(ref[1], cur[0]):
+            return True
+        if kind == "pak" and cur is not None and not self.pack_takes(ref[1], cur[0]):
             return True
         if kind == "alc" and ref[1] < 3 and cur is not None and self.get_slot(ref) is None and cur[1] > 1:
             self.set_slot(ref, [cur[0], 1, cur[2]])  # (a bottle at a time)
@@ -96,13 +108,23 @@ class Stage2Mixin(SettlerMixin, EnchantMixin, BrewMixin, Machines3Mixin):
     def station_shift(self, ref: tuple, s: list) -> bool:
         """Shift-click on a slot with a new station open: True when dealt with."""
         kind = ref[0]
-        if kind in ("sta", "alc"):
+        if kind in ("sta", "alc", "pak"):
             left = self.inv.add(*s)
             self.set_slot(ref, None if left <= 0 else [s[0], left, s[2]])
             return True
         if kind != "inv" or self.overlay not in STATIONS or self.overlay == "trade":
             return False  # (a trade: offers are clicked; a stack shifted only moves in the pack)
         i = ref[1]
+        if self.overlay == "pack":  # into the slot it fits: the saddle, the barding, else the chest
+            slots = self.pack_slots() or []
+            for k in range(len(slots)):
+                if (k < 2 and slots[k] is None and self.pack_takes(k, s[0]) and s[1] == 1 and
+                        any(r == ("pak", k) for r, _x, _y in self._lay_pack(0, 0))) or \
+                        (k >= 2 and s[0] not in (B.SADDLE, *B.BARDINGS) and slots[k] is None):
+                    self.pack_set(k, s)
+                    self.inv.slots[i] = None
+                    break
+            return True
         if self.overlay == "brew":
             slots = self.alembic_slots()
             if slots is None:
@@ -151,6 +173,8 @@ class Stage2Mixin(SettlerMixin, EnchantMixin, BrewMixin, Machines3Mixin):
                 raise ValueError
             with self._realm_of(g), self.acting(g):
                 self.trade_msg(g, m)
+        elif t == "sgn":  # words for a sign (decor.py)
+            self.deco_host_msg(g, m)
 
     def stage2_join_msg(self, t: str, m: dict) -> None:
         if t == "es":
@@ -160,6 +184,8 @@ class Stage2Mixin(SettlerMixin, EnchantMixin, BrewMixin, Machines3Mixin):
             self._ench_seed = s
         elif t == "trv":
             self.trade_view_msg(m)
+        elif t in ("deco", "sgo"):
+            self.deco_join_msg(t, m)
 
     # --- painting ----------------------------------------------------------------------------------------------------
 
@@ -173,6 +199,8 @@ class Stage2Mixin(SettlerMixin, EnchantMixin, BrewMixin, Machines3Mixin):
             return self.paint_station(p, ox, oy)
         elif o == "trade":
             return self.paint_trade(p, ox, oy)
+        elif o == "pack":
+            self.paint_pack(p, ox, oy)
         return None
 
     def tooltip_of(self, s: list) -> list:

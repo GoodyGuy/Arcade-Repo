@@ -46,7 +46,7 @@ _SOFT = frozenset({B.AIR, B.TALL_GRASS, B.FERN, B.DEAD_BUSH, B.DRY_TUFT, B.PETAL
 FIREPROOF = {"cinder", "cinder_king"}  # creatures that fire does nothing to
 _COOKS = {raw: done for raw, done in I.SMELT.items() if done in B.FOOD}
 _PORTAL_STONE = frozenset(b for frames, *_rest in PORTAL_KINDS.values() for b in frames)  # flint lights a gate there
-_life.GROWING = _life.GROWING | {B.LAVA, B.CAMPFIRE}
+_life.GROWING = _life.GROWING | B.LAVA_SET | {B.CAMPFIRE}
 
 
 class FireMixin:
@@ -164,7 +164,7 @@ class FireMixin:
                 st["fires"][(x, y, z)] = [0.0, self.world_time]
 
     def _grow(self, x: int, y: int, z: int, b: int, changes: list) -> None:
-        if b == B.LAVA:  # lava sets light to what burns beside or over it
+        if B.LAVAS[b]:  # lava, still or running, sets light to what burns beside or over it
             if self.fire_spreads and self.rng.random() < 0.3:
                 get = self.world.get
                 dx, dy, dz = (int(v) for v in self.rng.integers(-1, 2, 3))
@@ -336,7 +336,8 @@ class FireMixin:
         get, floor = self.world.get, math.floor
         for s in self.shots:  # an arrow through fire carries it on
             if s.kind == "arrow" and not s.stuck:
-                if not s.fire and get(floor(s.x), floor(s.y), floor(s.z)) in (B.FIRE, B.LAVA):
+                n = get(floor(s.x), floor(s.y), floor(s.z))
+                if not s.fire and (n == B.FIRE or B.LAVAS[n]):
                     s.fire = True
                 elif s.fire and self.tick_count % 2 == 0:
                     self.particles.puff(s.x, s.y, s.z, (255, 170, 70), 1, 0.02)

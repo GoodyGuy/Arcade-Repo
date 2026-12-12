@@ -148,6 +148,22 @@ ADVANCEMENTS = [
     ("dispense", "Fire at Will", "Watch a dispenser shoot or throw", B.DISPENSER + 2, (B.DISPENSER,)),
     ("compare", "Weigh It Up", "Set a comparator down", B.COMPARATOR, ()),
     ("trapdoor", "Down the Hatch", "Open a trapdoor", B.TRAPDOOR, ()),
+    # water and lava
+    ("stone_gen", "Endless Stone", "Let water meet running lava", B.COBBLE, ()),
+    ("obsidian", "Cooled Fire", "Pour water over a pool of lava", B.OBSIDIAN, ()),
+    # settlers and their trades
+    ("emerald", "Green Vein", "Mine emerald ore in the mountains", B.EMERALD_ORE, ()),
+    ("workshop", "Open for Business", "Set a work block down in a village", B.FLETCHING_BENCH, ()),
+    ("master", "Master Trader", "Trade with a settler until they are a Master", B.GEM, ()),
+    # horses, donkeys and mules
+    ("tamer", "Broken In", "Stay on a wild horse, donkey or mule until it is yours", B.SADDLE, ()),
+    ("barding", "Dressed for the Road", "Put barding on a horse", B.BARDING0 + 1, ()),
+    ("packer", "Beast of Burden", "Give a donkey or a mule a chest", B.CHEST, ()),
+    ("mule", "Half and Half", "Breed a horse with a donkey", B.GOLDEN_APPLE, ()),
+    ("named", "Name Day", "Give a creature a name with a name tag", B.NAME_TAG, ()),
+    # signs and item frames
+    ("signpost", "Signpost", "Write on a sign", B.SIGN, ()),
+    ("display", "On Display", "Put something in an item frame", B.ITEM_FRAME, ()),
 ]
 # the advancement for setting foot in a biome
 BIOME_ADV = {"sunflower_meadow": "meadow", "savanna": "savanna", "savanna_plateau": "savanna",

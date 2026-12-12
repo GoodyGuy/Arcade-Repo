@@ -570,6 +570,27 @@ def _stage2(sfx) -> None:  # noqa: ANN001
                 for _ in range(int(rng.integers(2, 5)))]
         sfx.add(f"settler{k}", concat(*bits), 0.4)
     sfx.add("settler_hurt", envelope(_soft(_sweep(320, 200, 0.25, "saw", 0.05, 20), 6) * 0.3, 0.005, 0.08), 0.5)
+    _horses(sfx)
+    _decor(sfx)
+
+
+def _horses(sfx) -> None:  # noqa: ANN001
+    """Donkeys and mules, a wild horse's snort, barding put on."""
+    hee = lambda f0, f1, d: envelope(_soft(_sweep(f0, f1, d, "saw", 0.06, 16), 6) * 0.3, 0.02, 0.06)  # noqa: E731
+    haw = lambda f0, f1, d: envelope(_soft(_sweep(f0, f1, d, "saw", 0.03, 8), 10) * 0.34, 0.03, 0.1)  # noqa: E731
+    sfx.add("donkey", concat(hee(820, 900, 0.22), haw(240, 200, 0.32), hee(800, 880, 0.2), haw(230, 190, 0.4)), 0.5)
+    sfx.add("mule", concat(hee(700, 760, 0.2), haw(300, 220, 0.36), silence(0.05), hee(640, 560, 0.3)), 0.5)
+    snort = _band(noise(0.32, 0.9, 6, seed=380), 1, 4) * np.linspace(1.0, 0.2, int(0.32 * RATE)) * 0.9
+    sfx.add("horse_angry", concat(envelope(snort, 0.01, 0.08), envelope(_soft(_sweep(520, 300, 0.45, "saw", 0.12, 18), 5)
+                                                                         * 0.26, 0.02, 0.15)), 0.55)
+    sfx.add("barding", concat(_material("metal", 0.1, 0.7, 381), _material("cloth", 0.12, 0.6, 382),
+                              _material("metal", 0.14, 0.5, 383)), 0.55)
+
+
+def _decor(sfx) -> None:  # noqa: ANN001
+    """Something set in an item frame, and taken out again."""
+    sfx.add("frame_put", concat(_material("wood", 0.05, 0.6, 384), _material("cloth", 0.08, 0.55, 385)), 0.5)
+    sfx.add("frame_take", concat(_material("cloth", 0.07, 0.5, 386), _material("wood", 0.06, 0.45, 387)), 0.5)
 
 
 def _ambience(sfx) -> None:  # noqa: ANN001

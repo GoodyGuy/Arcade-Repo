@@ -33,7 +33,7 @@ from app.arcade.games.blockcraft.online import OnlineMixin
 from app.arcade.games.blockcraft.phase2 import Phase2Mixin
 from app.arcade.games.blockcraft.play import PlayMixin
 from app.arcade.games.blockcraft.render import Env, Renderer, layers
-from app.arcade.games.blockcraft.screens import MAX_CHUNKS, MIN_CHUNKS, PANO_CHUNKS, SPLASHES, ScreensMixin
+from app.arcade.games.blockcraft.screens import CONTAINERS, MAX_CHUNKS, MIN_CHUNKS, PANO_CHUNKS, SPLASHES, ScreensMixin
 from app.arcade.games.blockcraft.stage2 import Stage2Mixin
 from app.arcade.games.blockcraft.worldtype import RulesMixin
 from app.arcade.games.blockcraft.world import World
@@ -44,7 +44,6 @@ DEFAULT_OPTS = {"fov": 70, "chunks": 10, "fancy": True, "smooth": True, "res": "
                 "bob": True, "music": True, "gui": 0, "gamma": 0.5, "particles": True}
 RES_MODES = ("auto", "full", "half")
 SAVE_FORMAT = 2  # 1: the first BlockCraft's walled worlds (their terrain is made anew)
-CONTAINERS = ("inventory", "crafting", "furnace", "chest", "runes", "brew", "smith", "whet", "trade")  # with slots
 _thumb_cache: dict = {}
 log = logging.getLogger(__name__)
 
@@ -316,6 +315,8 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage2Mixin, LobbyMixin, Phase2Mix
         self._reset_enchants()  # (the smith's block and the whetwheel: emptied above)
         if self.overlay == "trade":
             self.trade_closed()  # (settlers.py)
+        elif self.overlay == "pack":
+            self.pack_closed()  # (horses.py)
         self.cursor = None
         self.overlay = None
         self.capture_if_playing()
@@ -481,6 +482,8 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage2Mixin, LobbyMixin, Phase2Mix
             self.creative_scroll = min(max(self.creative_scroll - steps, 0), rows)
         elif self.screen == "game" and self.overlay in ("recipes", "advancements"):
             self.book_scroll(steps)
+        elif self.screen == "game" and self.overlay == "trade":
+            self.trade_wheel(steps)
         elif self.screen == "select":
             self.list_scroll = max(0.0, self.list_scroll - steps * 20)
 

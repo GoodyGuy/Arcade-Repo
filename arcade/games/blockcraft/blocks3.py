@@ -186,6 +186,10 @@ def register(B) -> None:  # noqa: ANN001
     _register_machines(B)
     _register_walls(B)
     _register_brew(B)
+    _register_lava(B)
+    _register_trades(B)
+    _register_items3(B)
+    _register_decor(B)
 
 
 # --- what hangs on a wall ---------------------------------------------------------------------------------------------
@@ -498,4 +502,290 @@ def _register_machines(B) -> None:  # noqa: ANN001
         {"m": "c8c8c8", "l": "e8e8e8", "o": "f06a1a", "y": "ffd040"}, 4, 1))
 
 
-__all__ = ["BLOCKS", "BREW_BLOCKS", "BREW_ITEMS", "MACHINES", "WALL", "WALLS", "register"]
+# --- running lava: lava runs like water (fluids.py), less far and more slowly -----------------------------------------
+LAVA_FLOW = 754  # LAVA_FLOW + level (1..7) is running lava (754 itself is the last of the iron hatches)
+
+
+def _register_lava(B) -> None:  # noqa: ANN001
+    """Running lava, and the tables both fluids share: FLUID_OF (-1 none, 0 water, 1 lava) and AMOUNT (8 a source or
+    a water plant, 7..1 running)."""
+    runs = list(range(LAVA_FLOW + 1, LAVA_FLOW + 8))
+    B.LAVA_FLOW = LAVA_FLOW
+    for b in runs:
+        assert b not in B.NAMES, b
+        B.NAMES[b] = B.NAMES[B.LAVA]
+        B.MATERIAL[b] = B.MATERIAL[B.LAVA]
+    for table in (B.KIND, B.HARDNESS, B.TOOL, B.TIER, B.EMIT, B.LIGHT_ATT, B.FACE_TEX):
+        table[runs] = table[B.LAVA]
+    B.OPAQUE[runs] = False
+    B.SOLID[runs] = False
+    B.LAVAS = np.zeros(B.NB, bool)  # a pool of lava, or lava running
+    B.LAVAS[[B.LAVA, *runs]] = True
+    B.LAVA_SET = frozenset((B.LAVA, *runs))
+    B.LAVA_LEVEL = np.zeros(B.NB, np.int8)
+    B.LAVA_LEVEL[B.LAVA] = 8
+    B.LAVA_LEVEL[runs] = np.arange(1, 8)
+    B.LIGHT_ATT[B.FLOW + 1:B.FLOW + 8] = 0  # (a film of running water dims nothing: no new light as it runs)
+    B.FLUID_OF = np.full(B.NB, -1, np.int8)
+    B.FLUID_OF[B.WATERY] = 0
+    B.FLUID_OF[B.LAVAS] = 1
+    B.AMOUNT = np.where(B.WATERY, np.where(B.FLUID, B.LEVEL, 8), B.LAVA_LEVEL).astype(np.int8)
+
+
+# --- the work blocks of the trades stage 2 E added, and emerald ore ---------------------------------------------------
+TRADE_BLOCKS = dict(EMERALD_ORE=762, FLETCHING_BENCH=763, SMOKEHOUSE=764, TANNING_RACK=765, TOOL_BENCH=766)
+TRADE_NAMES = {"EMERALD_ORE": "Emerald Ore", "FLETCHING_BENCH": "Fletching Bench", "SMOKEHOUSE": "Smokehouse",
+               "TANNING_RACK": "Tanning Rack", "TOOL_BENCH": "Tool Bench"}
+_TRADE_WHOLE = {"EMERALD_ORE": (3.0, 0, 3, "stone"), "FLETCHING_BENCH": (2.5, 1, 0, "wood"),
+                "SMOKEHOUSE": (3.5, 0, 1, "stone"), "TANNING_RACK": (2.5, 1, 0, "wood"), "TOOL_BENCH": (2.5, 1, 0, "wood")}
+
+
+def _trade_textures(B) -> dict:  # noqa: ANN001
+    T: dict[str, np.ndarray] = {}
+    R = np.random.default_rng
+    hx = _hexc
+    # emerald ore: grey stone, a few green crystals with a bright face and a dark edge
+    ore = B._TEX["stone"].copy()
+    for cy, cx in ((3, 4), (5, 11), (10, 3), (12, 10), (8, 7)):
+        for dy, dx, c in ((0, 0, "2ac46a"), (-1, 0, "8af0b0"), (1, 0, "13753a"), (0, -1, "52dc8a"), (0, 1, "1b9a4c"),
+                          (-1, -1, "b8ffd4"), (1, 1, "0e5a2c")):
+            y, x = cy + dy, cx + dx
+            if 0 <= y < 16 and 0 <= x < 16:
+                ore[y, x, :3] = hx(c)
+    T["emerald_ore"] = ore
+    # the fletching bench: birch boards on top, two arrows across them; the sides a bundle of shafts in a rack
+    top = B._TEX["birch_planks"].copy()
+    for k in range(10):  # two arrows, corner to corner
+        for off, y0 in ((0, 3), (0, 8)):
+            y, x = y0 + k // 2, 3 + k
+            if y < 16 and x < 16:
+                top[y, x, :3] = hx("8a6a3a")
+        top[3 + k // 2, 3 + k, :3] = hx("8a6a3a")
+    top[2:5, 2:4, :3] = hx("e8e8e0")  # the fletchings (white feathers)
+    top[7:10, 2:4, :3] = hx("d84a3a")  # (and red ones)
+    top[7, 13:15, :3] = top[12, 13:15, :3] = hx("6a6a70")  # the flint heads
+    top[0, :, :3] = top[15, :, :3] = top[:, 0, :3] = top[:, 15, :3] = hx("7a6440")
+    T["fletching_bench_top"] = top
+    side = B._TEX["oak_planks"].copy()
+    side[1:3, :, :3] = side[13:15, :, :3] = hx("5a4026")
+    for x in range(2, 15, 3):
+        side[3:13, x, :3] = hx("a8844e")
+        side[3, x, :3] = hx("70707a")
+        side[11:13, x, :3] = hx("e8e8e0") if x % 2 else hx("d84a3a")
+    T["fletching_bench"] = side
+    # the smokehouse: a stone hearth, a dark iron door with a glowing slot, a smoke-black grill on top
+    sm = B._TEX["cobblestone"].copy()
+    sm[3:14, 3:13, :3] = hx("2e2a28")
+    sm[3, 3:13, :3] = sm[13, 3:13, :3] = sm[3:14, 3, :3] = sm[3:14, 12, :3] = hx("5a5450")
+    sm[10:12, 5:11, :3] = hx("e07030")
+    sm[10, 6:10, :3] = hx("ffc060")
+    sm[5:8, 6, :3] = sm[5:8, 9, :3] = hx("8a3a2a")  # meat on its hooks
+    sm[5, 6, :3] = sm[5, 9, :3] = hx("b0b0b0")
+    T["smokehouse"] = sm
+    grill = B._pick(R(9131), ["3a3634", "2e2a28", "464240"], [3, 3, 2])
+    grill[::3, :] = hx("6a6460")
+    grill[:, ::3] = hx("6a6460")
+    grill[6:10, 6:10] = hx("1a1716")  # the vent
+    T["smokehouse_top"] = B._rgba(grill)
+    # the tanning rack: a spruce frame, a hide stretched in it with lacing to the frame
+    tr = B._TEX["spruce_planks"].copy()
+    hide = B._pick(R(9132), ["c49a64", "b88c58", "d2a872", "a87c4a"], [4, 3, 2, 2])
+    tr[3:13, 3:13, :3] = hide[3:13, 3:13]
+    tr[2, 2:14, :3] = tr[13, 2:14, :3] = tr[2:14, 2, :3] = tr[2:14, 13, :3] = hx("4a3420")
+    for k in range(4, 13, 2):  # the lacing
+        tr[3, k, :3] = tr[12, k, :3] = tr[k, 3, :3] = tr[k, 12, :3] = hx("e8dcc0")
+    T["tanning_rack"] = tr
+    trt = B._TEX["spruce_planks"].copy()
+    trt[6:10, 3:13, :3] = hx("c49a64")
+    trt[7, 4:12, :3] = hx("d2a872")
+    trt[11:13, 5:11, :3] = hx("8a8a90")  # a scraper
+    T["tanning_rack_top"] = trt
+    # the tool bench: a dark top with a hammer, tongs and a file on it; iron straps and a vice on the sides
+    tb = B._pick(R(9133), ["4a3a2a", "54422e", "3e3022"], [3, 3, 2])
+    tb[::5, :] = hx("2e241a")
+    tb[2:4, 2:7] = hx("9a9aa2")  # the hammer's head
+    tb[4:13, 4] = hx("7a5430")
+    tb[3:13, 9] = tb[3:13, 11] = hx("6a6a72")  # the tongs
+    tb[3, 10] = tb[12, 10] = hx("6a6a72")
+    tb[10:14, 13:15] = hx("8a8a92")  # the file
+    T["tool_bench_top"] = B._rgba(tb)
+    ts = B._TEX["oak_planks"].copy()
+    ts[2:4, :, :3] = ts[12:14, :, :3] = hx("6a6a72")
+    for x in (2, 7, 13):
+        ts[2:4, x, :3] = ts[12:14, x, :3] = hx("b0b0b8")
+    ts[5:10, 6:10, :3] = hx("5a5a62")  # the vice
+    ts[6:8, 10:14, :3] = hx("7a7a84")
+    T["tool_bench"] = ts
+    return T
+
+
+def _register_trades(B) -> None:  # noqa: ANN001
+    for name, n in TRADE_BLOCKS.items():
+        assert n not in B.NAMES, n
+        setattr(B, name, n)
+        B.NAMES[n] = TRADE_NAMES[name]
+    K, H, TL, TR, M = B.KIND, B.HARDNESS, B.TOOL, B.TIER, B.MATERIAL
+    for name, (hard, tool, tier, mat) in _TRADE_WHOLE.items():
+        b = TRADE_BLOCKS[name]
+        K[b], H[b], TL[b], TR[b], M[b] = B.K_OPAQUE, hard, tool, tier, mat
+        B.OPAQUE[b] = B.SOLID[b] = True
+    for name, img in _trade_textures(B).items():
+        B._add(name, img)
+    B.TEX_INDEX = {name: i for i, name in enumerate(B.TEXTURES)}
+    B.ATLAS = np.stack([B._TEX[n] for n in B.TEXTURES])
+    B.ATLAS_RGB = B.ATLAS[..., :3].astype(np.float32)
+    B.ATLAS_ALPHA = B.ATLAS[..., 3] > 127
+    F = B._faces
+    F(B.EMERALD_ORE, "emerald_ore")
+    F(B.FLETCHING_BENCH, "fletching_bench", "fletching_bench_top", "oak_planks")
+    F(B.SMOKEHOUSE, "smokehouse", "smokehouse_top", "cobblestone")
+    F(B.TANNING_RACK, "tanning_rack", "tanning_rack_top", "spruce_planks")
+    F(B.TOOL_BENCH, "tool_bench", "tool_bench_top", "oak_planks")
+    for b in TRADE_BLOCKS.values():
+        t = B.FACE_TEX[b, 4]
+        B.AVG_COLOUR[b] = B.ATLAS_RGB[t][B.ATLAS_ALPHA[t]].mean(0)
+    B.DROPS2[B.EMERALD_ORE] = [(B.GEM, 1)]
+    B.PLACEABLE |= set(TRADE_BLOCKS.values())
+    B.CREATIVE_ITEMS += list(TRADE_BLOCKS.values())
+
+
+# --- the things of stage 2 D and F: golden food, name tags, barding (horse armour) ----------------------------------
+ITEMS3 = dict(GOLDEN_APPLE=392, NAME_TAG=393, BARDING0=394)  # four bardings: leather, iron, gold, diamond (394-397)
+ITEM3_NAMES = {392: "Golden Apple", 393: "Name Tag", 394: "Leather Barding", 395: "Iron Barding",
+               396: "Golden Barding", 397: "Diamond Barding"}
+BARDING_KINDS = ("leather", "iron", "gold", "diamond")
+BARDING_COLOURS = {"leather": ("9a6a3a", "6a4422"), "iron": ("d8d8dc", "8a8a94"), "gold": ("f4cc3a", "a8801c"),
+                   "diamond": ("6ae4e0", "1a8a8a")}
+BARDING_WARD = (3, 5, 7, 11)  # armour points each gives its horse
+
+
+def _register_items3(B) -> None:  # noqa: ANN001
+    from app.arcade.games.blockcraft.blocks2 import _art, _shade
+
+    for n, name in ITEM3_NAMES.items():
+        assert n not in B.NAMES, n
+        B.NAMES[n] = name
+    B.GOLDEN_APPLE, B.NAME_TAG, B.BARDING0 = 392, 393, 394
+    B.BARDINGS = tuple(range(394, 398))
+    B.UNSTACKED2 = B.UNSTACKED2 | set(B.BARDINGS)
+    B.FOOD[B.GOLDEN_APPLE] = (4, 9.6)
+    B.CREATIVE_ITEMS += [392, 393, *B.BARDINGS]
+    B._SPRITES[B.GOLDEN_APPLE] = _shade(_art(
+        ["......s.....", ".....sl.....", "..gggsggg...", ".ggyggggyg..", "gggyyggggggg", "ggyygggggggg",
+         "gggggggggggg", "gggggggggggg", ".ggggggggggo", ".gggggggggo.", "..ggggggoo..", "...ggg.oo..."],
+        {"g": "f4c838", "y": "fff0a0", "o": "c89418", "s": "6a4a2a", "l": "5ab040"}, 2, 2))
+    B._SPRITES[B.NAME_TAG] = _shade(_art(
+        ["ss..........", ".ss.........", "..sttttttt..", ".sttttttttt.", "sttht......t", "sttt.ttttt.t",
+         ".ttt.......t", "..ttttttttt.", "...tttttttt."],
+        {"s": "d8d0c0", "t": "c8a070", "h": "5a4a3a"}, 4, 2))
+    for k, kind in enumerate(BARDING_KINDS):
+        lt, dk = BARDING_COLOURS[kind]
+        B._SPRITES[B.BARDING0 + k] = _shade(_art(
+            ["..........mm..", ".........mmmm.", "........mmdmm.", "........mmmm..", ".......mmmm...",
+             "..mmmmmmmmm...", ".mmmmmmmmmm...", "mmdmmmdmmmm...", "mmmmmmmmmm....", "m.d..d...m....",
+             "m.........m...", ".........."],
+            {"m": lt, "d": dk}, 2, 1))
+
+
+# --- signs and item frames (stage 2 F) --------------------------------------------------------------------------------
+DECOR = dict(SIGN=767, WALL_SIGN=771, ITEM_FRAME=775)  # four each: a standing sign by the way its words face; on a wall
+SIGN_OUT = ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1))  # the way the words of sign k face (away from wall k)
+
+
+def _decor_textures(B) -> dict:  # noqa: ANN001
+    hx = _hexc
+    T: dict[str, np.ndarray] = {}
+    board = B._TEX["oak_planks"].copy()  # a board of light planks, a darker rim round the part that is the sign
+    rng = np.random.default_rng(9141)
+    for y in range(4, 12):
+        board[y, 1:15, :3] = (board[y, 1:15, :3].astype(np.int16) + 10 + rng.integers(-6, 7, (14, 1))).clip(0, 255)
+    board[4, 1:15, :3] = board[11, 1:15, :3] = hx("7a5a32")
+    board[4:12, 1, :3] = board[4:12, 14, :3] = hx("7a5a32")
+    T["sign_board"] = board
+    fr = np.zeros((16, 16, 4), np.uint8)  # a frame of birch round a square of leather
+    fr[2:14, 2:14, :3], fr[2:14, 2:14, 3] = hx("8a5a32"), 255
+    leather = B._pick(np.random.default_rng(9142), ["8a5a32", "7e5230", "966236"], [4, 3, 2])
+    fr[4:12, 4:12, :3] = leather[4:12, 4:12]
+    wood = B._TEX["birch_planks"]
+    for y in range(2, 14):
+        for x in range(2, 14):
+            if x < 4 or x > 11 or y < 4 or y > 11:
+                fr[y, x, :3] = wood[y, x, :3]
+    fr[2, 2:14, :3] = fr[13, 2:14, :3] = fr[2:14, 2, :3] = fr[2:14, 13, :3] = hx("9a8460")
+    fr[4, 4:12, :3] = fr[4:12, 4, :3] = hx("5a3a20")  # (the shadow of the frame on the leather)
+    T["item_frame"] = fr
+    return T
+
+
+def _decor_shapes() -> tuple[dict, dict, dict]:
+    t = _T
+    shapes, slots, boxes = {}, {}, {}
+    wsign = _plate((0, 4.5 * t, t), (1.5 * t, 12.5 * t, 15 * t), (t, 4 * t))
+    frame = _plate((0, 2 * t, 2 * t), (t, 14 * t, 14 * t), (2 * t, 2 * t))
+    for name, faces, (lo, hi) in (("wsign", wsign, ((0, 4.5 * t, t), (1.5 * t, 12.5 * t, 15 * t))),
+                                  ("wframe", frame, ((0, 2 * t, 2 * t), (t, 14 * t, 14 * t)))):
+        for k in range(4):
+            shapes[f"{name}{k}"] = [(_turn(k, o), _turn(k, u, True), _turn(k, v, True), uv, s) for o, u, v, uv, s in faces]
+            a, b = _turn(k, lo), _turn(k, hi)
+            boxes[f"{name}{k}"] = (tuple(min(p, q) for p, q in zip(a, b)), tuple(max(p, q) for p, q in zip(a, b)))
+    board = _box6((7.25 * t, 7 * t, t), (8.75 * t, 15 * t, 15 * t), (t, 4 * t, 14 * t, 8 * t), (t, 4 * t, 1.5 * t, 14 * t),
+                  (t, 4 * t, 1.5 * t, 8 * t))
+    post = _box6((7 * t, 0, 7 * t), (9 * t, 7 * t, 9 * t), (7 * t, 0, 2 * t, 7 * t), (7 * t, 7 * t, 2 * t, 2 * t),
+                 (7 * t, 0, 2 * t, 7 * t))
+    for name, k in (("ssign_x", 0), ("ssign_z", 2)):  # the board across x (words to +-x), or turned across z
+        shapes[name] = [(_turn(k, o), _turn(k, u, True), _turn(k, v, True), uv, s) for o, u, v, uv, s in board + post]
+        slots[name] = [4] * 6 + [0] * 6  # (the post: the bark of a log)
+        a, b = _turn(k, (7.25 * t, 0, t)), _turn(k, (8.75 * t, 15 * t, 15 * t))
+        boxes[name] = (tuple(min(p, q) for p, q in zip(a, b)), tuple(max(p, q) for p, q in zip(a, b)))
+    return shapes, slots, boxes
+
+
+def _register_decor(B) -> None:  # noqa: ANN001
+    from app.arcade.games.blockcraft.blocks2 import _art, _shade
+
+    for name, n in DECOR.items():
+        assert all(b not in B.NAMES for b in range(n, n + 4)), n
+        setattr(B, name, n)
+        setattr(B, name + "S", tuple(range(n, n + 4)))
+    for name, img in _decor_textures(B).items():
+        B._add(name, img)
+    B.TEX_INDEX = {name: i for i, name in enumerate(B.TEXTURES)}
+    B.ATLAS = np.stack([B._TEX[n] for n in B.TEXTURES])
+    B.ATLAS_RGB = B.ATLAS[..., :3].astype(np.float32)
+    B.ATLAS_ALPHA = B.ATLAS[..., 3] > 127
+    shapes, slots, boxes = _decor_shapes()
+    B.SHAPES2.update(shapes)
+    B.SLOTS2.update(slots)
+    K, H, TL, TR, M = B.KIND, B.HARDNESS, B.TOOL, B.TIER, B.MATERIAL
+    for k in range(4):
+        for b, name, shape, hard, pic in ((B.SIGN + k, "Sign", "ssign_x" if k < 2 else "ssign_z", 1.0, "sign_board"),
+                                          (B.WALL_SIGN + k, "Sign", f"wsign{k}", 1.0, "sign_board"),
+                                          (B.ITEM_FRAME + k, "Item Frame", f"wframe{k}", 0.3, "item_frame")):
+            B.NAMES[b] = name
+            K[b], H[b], TL[b], TR[b], M[b] = B.K_CROSS, hard, 1, 0, "wood"
+            B._faces(b, pic)
+            B.THIN2[b] = shape
+            B.OUTLINE[b] = boxes[shape]
+            B.ATTACH[b] = (0, -1, 0) if b in B.SIGNS else WALLS[k]
+            B._BASE[b] = B.ITEM_FRAME if b in B.ITEM_FRAMES else B.SIGN
+            t = B.FACE_TEX[b, 4]
+            B.AVG_COLOUR[b] = B.ATLAS_RGB[t][B.ATLAS_ALPHA[t]].mean(0)
+        B.FACE_TEX[B.SIGN + k, 0] = B.TEX_INDEX["oak_log"]
+    every = (*B.SIGNS, *B.WALL_SIGNS, *B.ITEM_FRAMES)
+    B.ALL_SIGNS = frozenset((*B.SIGNS, *B.WALL_SIGNS))
+    B.STIFF = B.STIFF + every
+    B.USE2 = frozenset({*B.USE2, *every})
+    B.PLACEABLE |= {B.SIGN, B.ITEM_FRAME}
+    B.CREATIVE_ITEMS += [B.SIGN, B.ITEM_FRAME]
+    B._SPRITES[B.SIGN] = _shade(_art(
+        ["bbbbbbbbbbbbbb", "bllllllllllllb", "blddlddddldllb", "bllllllllllllb", "bldddlldddlllb", "bllllllllllllb",
+         "bbbbbbbbbbbbbb", "......pp......", "......pp......", "......pp......", "......pp......", "......pp......"],
+        {"b": "7a5a32", "l": "c8a46a", "d": "8a6a3e", "p": "6a4a2a"}, 2, 1))
+    B._SPRITES[B.ITEM_FRAME] = _shade(_art(
+        ["wwwwwwwwwwww", "wwwwwwwwwwww", "wwkkkkkkkkww", "wwkllllllkww", "wwklllllllww", "wwklllllllww",
+         "wwklllllllww", "wwklllllllww", "wwklllllllww", "wwwwwwwwwwww", "wwwwwwwwwwww"],
+        {"w": "d8c898", "k": "5a3a20", "l": "8a5a32"}, 3, 2))
+
+
+__all__ = ["BLOCKS", "BREW_BLOCKS", "BREW_ITEMS", "DECOR", "ITEMS3", "MACHINES", "SIGN_OUT", "TRADE_BLOCKS", "WALL", "WALLS",
+           "register"]
