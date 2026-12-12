@@ -268,7 +268,7 @@ class Shot(Body):
         self.vx, self.vy, self.vz = dx / d * speed, dy / d * speed, dz / d * speed
         self.life = 5.0
         self.dead = False
-        self.glow = kind in ("fire", "shard")
+        self.glow = kind in ("fire", "shard", "orb")
 
     def tick(self, world) -> None:  # noqa: ANN001 - a World
         self.remember()

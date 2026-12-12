@@ -686,5 +686,6 @@ NEW_KINDS = tuple(_NEW)
 PACED = PACED | {"donkey", "mule"}
 
 from app.arcade.games.blockcraft import equines as _equines  # noqa: E402, F401 - horses, donkeys and mules
+from app.arcade.games.blockcraft import fauna3 as _fauna3  # noqa: E402, F401 - stage 3: the charged blastcap, the Verge's own
 
 __all__ = ["ARCHERS", "NAMES", "NEW_KINDS", "PACED", "SEA_LIFE", "SKINS", "TAME_FOOD", "look_of"]

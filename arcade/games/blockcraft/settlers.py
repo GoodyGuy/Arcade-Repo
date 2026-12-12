@@ -476,7 +476,7 @@ class SettlerMixin:
         w = self.world
         here = self._players_at()
         for px, pz in here:
-            for site in w.gen.hamlets(px - 80, pz - 80, px + 80, pz + 80):
+            for site in w.gen.hamlets_ready(px - 80, pz - 80, px + 80, pz + 80):  # (the rest are planned meanwhile)
                 sid = site["id"]
                 self._vsites[sid] = site
                 if sid in self.villages_alive or (site["x"] >> 4, site["z"] >> 4) not in w.chunks:
@@ -487,7 +487,7 @@ class SettlerMixin:
             homes = {getattr(m, "village", None) for m in self.mobs}
             near = set()
             for px, pz in here:
-                near |= {s["id"] for s in w.gen.hamlets(px - 110, pz - 110, px + 110, pz + 110)}
+                near |= {s["id"] for s in w.gen.hamlets_ready(px - 110, pz - 110, px + 110, pz + 110)}
             self.villages_alive = {i for i in self.villages_alive if i in homes or i in near}
 
     def _new_person(self, rng: np.random.Generator, job: str, bed: int, sta: int, kid: float,

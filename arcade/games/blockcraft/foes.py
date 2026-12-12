@@ -27,7 +27,11 @@ MAX_SNAPJAWS = 2
 HOUND_HEALTH = 24.0
 ALTAR_CHARGE = 18.0  # seconds until the Storm Altar may be struck again
 _SHOT_OF = {"quillback": "quill", "emberwisp": "fire"}
-_PUFF = {"quill": (226, 214, 186), "fire": (255, 150, 50), "shard": (170, 220, 250), "boulder": (120, 124, 112)}
+_PUFF = {"quill": (226, 214, 186), "fire": (255, 150, 50), "shard": (170, 220, 250), "boulder": (120, 124, 112),
+         "orb": (190, 150, 255)}
+# the floor where a hazard is about to break out, and the hazard itself (roots have their own line of dust)
+_WARN = {"vent": (90, 80, 80), "bolt": (250, 240, 130), "rift": (120, 70, 200)}
+_LIVE = {"vent": (255, 150, 50), "bolt": (255, 250, 190), "rift": (200, 150, 255)}
 _PLAIN = ("zombie", "spider", "slime")  # the monsters of anywhere: others may come in their place
 _PHASE_SAY = {"wyrm": ("", "The Sky Wyrm calls the storm!", "The Sky Wyrm is wild with rage!"),
               "cinder_king": ("", "The hall splits: fire vents open!"),
@@ -189,8 +193,9 @@ class FoesMixin:
             self.sfx.play("quill" if m.kind == "quillback" else "fireball", near)
         elif ev == "burst":
             m.gone = True
-            self.particles.puff(m.x, m.y + 0.6, m.z, (196, 62, 40), 24, 0.3)
-            self.explode(m.x, m.y + 0.6, m.z, 3.0, blocks=bool(self.record.get("grief")))
+            charged = m.kind == "blastcap" and m.skin == 1  # (struck near by lightning: stage 3)
+            self.particles.puff(m.x, m.y + 0.6, m.z, (92, 150, 240) if charged else (196, 62, 40), 40 if charged else 24, 0.3)
+            self.explode(m.x, m.y + 0.6, m.z, 5.0 if charged else 3.0, blocks=bool(self.record.get("grief")))
         elif ev == "hiss":
             self.sfx.play("fuse", near * 0.7)
         elif ev in ("zap", "roar"):
@@ -253,7 +258,7 @@ class FoesMixin:
                     p.vx += s.vx * 0.5
                     p.vz += s.vz * 0.5
             if s.dead:
-                self.particles.puff(s.x, s.y, s.z, _PUFF[s.kind], 6, 0.08)
+                self.particles.puff(s.x, s.y, s.z, _PUFF.get(s.kind, (220, 220, 220)), 6, 0.08)
                 continue
             if s.kind == "fire" and self.tick_count % 2 == 0:
                 self.particles.puff(s.x, s.y, s.z, (255, 170, 70), 1, 0.02)
@@ -285,7 +290,7 @@ class FoesMixin:
                         f = (k + (t % 2)) / 13
                         puff(x + (x2 - x) * f, y + 0.15, z + (z2 - z) * f, (110, 86, 50), 1, 0.02)
                 elif t % 3 == 0:
-                    puff(x, y + 0.2, z, (90, 80, 80) if kind == "vent" else (250, 240, 130), 2, 0.05)
+                    puff(x, y + 0.2, z, _WARN.get(kind, (250, 240, 130)), 2, 0.05)
                 if hz[4] <= 0 and kind == "bolt":
                     self.flash = 1.0
                     self.sfx.play("thunder", 0.8)
@@ -299,13 +304,13 @@ class FoesMixin:
                     f = max(0.0, min(1.0, ((p.x - x) * ux + (p.z - z) * uz) / (ux * ux + uz * uz)))
                     hit = math.hypot(p.x - x - ux * f, p.z - z - uz * f) < 0.9 and abs(p.y - y) < 2.0
                 else:
-                    puff(x, y + 0.3, z, (255, 150, 50) if kind == "vent" else (255, 250, 190), 4, 0.25)
+                    puff(x, y + 0.3, z, _LIVE.get(kind, (255, 250, 190)), 4, 0.25)
                     hit = math.hypot(p.x - x, p.z - z) < 1.3 and -1.0 < p.y - y < 3.5
                 if hurt and hit and hz[6] and (kind != "vent" or t % 10 == 0):
                     self.damage(hz[6], "mob")
                     if kind == "vent" and not self.fireproof():
                         self.fire = max(self.fire, 3.0)
-                    elif kind == "roots":
+                    elif kind in ("roots", "rift"):  # (thrown up once; the line or the rift stays a moment)
                         p.vy = 0.5
                         hz[6] = 0.0
             if hz[5] > 0:

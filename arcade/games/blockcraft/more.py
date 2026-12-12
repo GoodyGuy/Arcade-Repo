@@ -305,7 +305,7 @@ class MoreMixin:
         """The whole pane of portal that ``cell`` is part of, and whether its ring still holds it."""
         get = self.world.get
         frames = PORTAL_KINDS[_PORTAL_OF[b]][0]
-        ux, uz = (1, 0) if b in (B.DEEP_PORTAL, B.SKY_PORTAL) else (0, 1)
+        ux, uz = (1, 0) if b == PORTAL_KINDS[_PORTAL_OF[b]][1] else (0, 1)  # (the first pane block: along x)
         pane, todo, sound = {cell}, [cell], True
         while todo and len(pane) <= 64:
             x, y, z = todo.pop()

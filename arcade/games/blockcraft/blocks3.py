@@ -190,6 +190,9 @@ def register(B) -> None:  # noqa: ANN001
     _register_trades(B)
     _register_items3(B)
     _register_decor(B)
+    from app.arcade.games.blockcraft import blocks4  # (stage 3: the reworked lands' cover, the Verge's own)
+
+    blocks4.register(B)
 
 
 # --- what hangs on a wall ---------------------------------------------------------------------------------------------

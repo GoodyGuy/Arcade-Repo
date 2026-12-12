@@ -60,7 +60,7 @@ MAX_PLAYERS = 8
 GHOST_CHUNKS = 4  # the land the host keeps standing around a joined player
 VIEW = 64.0  # a joined player is told of the creatures within this many blocks
 CHAT_MAX = 120
-REALMS = ("over", "deep", "isles")
+REALMS = ("over", "deep", "isles", "verge")
 _COORD = 3.0e7
 _BAD = (TypeError, ValueError, KeyError, IndexError, AttributeError, OverflowError, AssertionError)
 _AXES = frozenset({(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)})
@@ -566,7 +566,7 @@ class OnlineMixin:
         super().store_world()
         r = self.record
         if self.joined:  # (nothing of the host's world is kept here)
-            for key in ("edits", "edits_deep", "edits_isles"):
+            for key in ("edits", "edits_deep", "edits_isles", "edits_verge"):
                 r.pop(key, None)
             return
         if not self.hosting:
@@ -817,7 +817,7 @@ class OnlineMixin:
                 if dim != self.dim and dim not in self.bg:
                     self._bg_open(dim)
                 if go["at"] is None:  # the realm's own way in
-                    s = g.own["spawn"] if dim != "isles" else \
+                    s = g.own["spawn"] if dim not in ("isles", "verge") else \
                         (self.gen_spawn if dim == self.dim else self.bg[dim]["st"]["gen_spawn"])
                     go["at"] = (s[0], s[2])
         # the realms without the host
@@ -1143,7 +1143,7 @@ class OnlineMixin:
                 self._ghost_go(g, "over", respawn=bool(m.get("respawn")))
         elif t == "portal":
             kind = m.get("k")
-            if kind not in ("deep", "isles") or g.dim is None or g.away:
+            if kind not in ("deep", "isles", "verge") or g.dim is None or g.away:
                 raise ValueError
             with self._realm_of(g), self.acting(g):
                 from app.arcade.games.blockcraft.more import _PORTAL_OF
@@ -1460,7 +1460,8 @@ class OnlineMixin:
 
     def mob_died(self, m: Mob) -> None:
         super().mob_died(m)
-        if m.kind in BOSSES:  # everybody who stood in the fight has beaten it
+        if m.kind in BOSSES and m.kind != "sovereign":  # everybody who stood in the fight has beaten it
+            # (the Sovereign's end is for everyone in the Verge: stage3.py)
             for other in self._others():
                 b = self._body(other)
                 if math.hypot(b.x - m.x, b.z - m.z) < 64:
@@ -1839,7 +1840,7 @@ class OnlineMixin:
                 self._view = None
                 self.close_container()
             self._view = None
-        elif t in STAGE2_JOIN:
+        elif t in STAGE2_JOIN or t == "s3":  # (s3: the end of the Verge and its words: stage3.py)
             self.stage2_join_msg(t, m)
         else:
             raise ValueError
@@ -1918,9 +1919,11 @@ class OnlineMixin:
         self.screen, self.overlay, self.acc = "game", None, 0.0
         self.capture_if_playing()
         super().say(f"You enter {REALM_NAMES[self.dim]}", 4.5)
-        if self.dim != "over":
+        if self.dim == "verge":  # (no gate home until the Sovereign falls: stage3.py)
+            super().say("Way home: beat the Sovereign, or Esc > Return to the Overworld", 9.0)
+        elif self.dim != "over":
             super().say("Way home: back the way you came, or Esc > Return to the Overworld", 9.0)
-        self.award("deep" if self.dim == "deep" else ("isles" if self.dim == "isles" else ""))
+        self.award(self.dim if self.dim in ("deep", "isles", "verge") else "")
         self._say_host({"t": "here"})
 
     def portal_travel(self, kind: str) -> None:
@@ -2145,7 +2148,7 @@ class OnlineMixin:
         try:
             self.waves = [[_f(w[0]), _f(w[1]), _f(w[2]), _f(w[3], 0, 200), 99.0, 0.0] for w in (waves or [])[:32]]
             self.hazards = [[h[0], _f(h[1]), _f(h[2]), _f(h[3]), 1.0 if h[4] else 0.0, 0.3, 0.0, _f(h[5]), _f(h[6])]
-                            for h in (hazards or [])[:64] if h[0] in ("roots", "vent", "bolt", "cloud")]
+                            for h in (hazards or [])[:64] if h[0] in ("roots", "vent", "bolt", "cloud", "rift")]
         except _BAD:
             self.waves, self.hazards = [], []
         if self.target_mob is not None and self.target_mob not in self.mobs:
@@ -2349,6 +2352,9 @@ class OnlineMixin:
             super().break_block(x, y, z)
             return
         b = self.world.get(x, y, z)
+        if b == B.ANCHOR and self.dim == "verge" and not self.creative:  # (an anchor stone is struck: the host says)
+            self._act("use", (x, y, z), [], extra={"n": [0, 1, 0], "f": True, "k": False})
+            return
         if b in (B.AIR, B.BORDER) or ((B.HARDNESS[b] < 0 or b == B.BEDROCK) and not self.creative):
             return
         new = B.WATER if B.WATER_PLANTS[b] else B.AIR

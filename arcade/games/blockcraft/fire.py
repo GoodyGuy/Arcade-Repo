@@ -320,12 +320,31 @@ class FireMixin:
 
     def _lightning(self) -> None:
         """A flash of the storm now and then comes down near the player and sets light to what it strikes."""
-        if not self.fire_spreads or self.rng.random() > 0.35:
+        if self.rng.random() > 0.35:
             return
-        p, w = self.player, self.world
-        a, r = float(self.rng.uniform(0, 6.283)), float(self.rng.uniform(8, 40))
-        x, z = math.floor(p.x + math.cos(a) * r), math.floor(p.z + math.sin(a) * r)
+        p = self.player
+        caps = [m for m in self.mobs if m.kind == "blastcap" and m.skin == 0 and math.dist((m.x, m.z), (p.x, p.z)) < 40]
+        if caps and self.rng.random() < 0.5:  # (a bolt goes for what stands out: a blastcap out in the storm)
+            m = caps[int(self.rng.integers(len(caps)))]
+            x, z = math.floor(m.x), math.floor(m.z)
+        else:
+            a, r = float(self.rng.uniform(0, 6.283)), float(self.rng.uniform(8, 40))
+            x, z = math.floor(p.x + math.cos(a) * r), math.floor(p.z + math.sin(a) * r)
+        self.strike(x, z)
+
+    def strike(self, x: int, z: int) -> None:
+        """A bolt comes down at (x, z): a blastcap within four blocks of it is charged (stage 3); what burns there is lit
+        when fire spreads in this world."""
+        w = self.world
         y = w.top_y(x, z)
+        self.particles.puff(x + 0.5, y + 1.5, z + 0.5, (230, 240, 255), 12, 0.25)
+        for m in self.mobs:
+            if m.kind == "blastcap" and m.skin == 0 and math.dist((m.x, m.z), (x + 0.5, z + 0.5)) < 4.0:
+                m.skin = 1
+                m.health = float(E.MOB_HEALTH["blastcap"])
+                self.particles.puff(m.x, m.y + 0.8, m.z, (120, 180, 255), 24, 0.3)
+        if not self.fire_spreads:
+            return
         if w.get(x, y, z) in FLAMMABLE or w.get(x, y - 1, z) in FLAMMABLE or w.get(x, y, z) in _GREEN:
             cell = (x, y + 1, z)
             if w.get(*cell) in _SOFT and len(self._fires()["fires"]) < MAX_FIRES:  # (a bolt lights even in the rain)

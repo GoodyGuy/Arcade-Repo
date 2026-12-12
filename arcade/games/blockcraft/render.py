@@ -109,6 +109,10 @@ class Env:
             self.day, self.daylight, self.sunset, self.stars = 0.7, F32(0.82), 0.0, 0.9
             self.sky_top, self.fog = np.array([14, 18, 54], F32), np.array([70, 112, 152], F32)
             self.ambient, self.clouds = 0.13, False
+        elif self.realm == "verge":  # (stage 3) the Verge: a violet gloaming that never moves, a few cold stars
+            self.day, self.daylight, self.sunset, self.stars = 0.35, F32(0.6), 0.0, 0.55
+            self.sky_top, self.fog = np.array([30, 14, 48], F32), np.array([86, 58, 112], F32)
+            self.ambient, self.clouds, self.fog_range = 0.16, False, (30.0, 170.0)
         elif self.rain > 0.0 or self.flash > 0.0:  # under rain clouds: a grey, darker sky, no sunset, no stars
             r, k = min(float(self.rain), 1.0), 0.26 + 0.74 * day
             self.sky_top = self.sky_top + (np.array([70, 78, 92], F32) * k - self.sky_top) * (0.92 * r)
@@ -368,7 +372,11 @@ _HAZARD_LOOK = {"roots": (B.OAK_LOG, (0.42, 0.03, 0.42), ((0.0, 0.7, 0.0, (0.16,
                                                     (-0.12, 1.6, 0.1, (0.23, 0.23, 0.23)), (0.06, 2.15, 0.0, (0.15, 0.15, 0.15)))),
                 "bolt": (B.GLOWSTONE, (0.7, 0.03, 0.7),
                          # (it ends above the head: whoever stands in it sees the flash, not the inside of a box)
-                         tuple((0.22 * (-1) ** k, 3.3 + 2.0 * k, 0.1 * (-1) ** (k // 2), (0.13, 1.0, 0.13)) for k in range(12)))}
+                         tuple((0.22 * (-1) ** k, 3.3 + 2.0 * k, 0.1 * (-1) ** (k // 2), (0.13, 1.0, 0.13)) for k in range(12))),
+                # the Sovereign's rift (stage 3): a dark crack, then shards of the Verge's crystal thrust up from it
+                "rift": (B.VERGE_LAMP, (0.75, 0.03, 0.75), ((0.0, 0.5, 0.0, (0.22, 0.5, 0.22)), (0.4, 0.35, -0.3, (0.14, 0.35, 0.14)),
+                                                       (-0.35, 0.4, 0.35, (0.15, 0.4, 0.15)), (0.3, 0.25, 0.42, (0.1, 0.25, 0.1)),
+                                                       (-0.42, 0.3, -0.36, (0.12, 0.3, 0.12))))}
 
 
 def hazard_boxes(waves: list, hazards: list, tick: int, origin: tuple) -> np.ndarray:
@@ -719,12 +727,12 @@ void main() {
             vec3 a = abs(d); float m = max(a.x, max(a.y, a.z));
             vec2 uv = (m == a.y ? d.xz / m : (m == a.x ? d.yz / m : d.xy / m)) * 150.0;
             float h = hash(floor(uv) + (m == a.y ? 7.0 : (m == a.x ? 19.0 : 31.0)) * sign(dot(d, vec3(1.0))));
-            if (h > 0.972) {
+            if (h > 0.978) {  // (stage 3: fewer and dimmer, as the owner asked; a rare few still stand out)
                 float h2 = fract(h * 937.13), h3 = fract(h * 5711.7);
                 vec2 f = fract(uv) - 0.5 - (vec2(h2, h3) - 0.5) * 0.4;
-                float size = 0.16 + 0.22 * h2 * h2;
+                float size = 0.14 + 0.2 * h2 * h2;
                 float core = step(max(abs(f.x), abs(f.y)), size);
-                float bright = 0.16 + 0.6 * h3 * h3 * h3;
+                float bright = 0.07 + 0.33 * h3 * h3 * h3 * h3;
                 float tw = 0.75 + 0.25 * sin(u_time * (1.1 + 2.6 * h2) + h * 700.0);
                 c += mix(vec3(1.0, 0.9, 0.78), vec3(0.78, 0.88, 1.0), h2) * core * bright * tw * u_stars
                     * clamp(d.y * 5.0 + 0.1, 0.0, 1.0);
@@ -751,7 +759,7 @@ void main() {
                 vec3 cc = mix(vec3(0.1, 0.11, 0.17), vec3(1.0), u_dayf);
                 cc = mix(cc, vec3(1.0, 0.62, 0.42), u_sunset * 0.5);
                 cc = mix(cc, u_horizon * (0.62 + 0.3 * n), u_rain * 0.9);
-                c = mix(c, cc, min(0.84 + 0.14 * u_rain, 1.0) * clamp(1.0 - t / 1100.0, 0.0, 1.0));
+                c = mix(c, cc, min(mix(0.97, 0.84, u_dayf) + 0.14 * u_rain, 1.0) * clamp(1.0 - t / 1100.0, 0.0, 1.0));  // (no stars through a cloud at night)
             }
         }
     }

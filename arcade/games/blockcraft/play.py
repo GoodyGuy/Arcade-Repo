@@ -124,7 +124,7 @@ class PlayMixin:
         self.mode = "creative" if record.get("mode") == "creative" else "survival"
         self.title_world = None  # the title screen's land makes room
         self.start_helpers()
-        self.dim = record.get("dim") if record.get("dim") in ("deep", "isles") else "over"
+        self.dim = record.get("dim") if record.get("dim") in ("deep", "isles", "verge") else "over"
         self.world = World(int(record.get("seed", 0)), self.pool,
                            str(record.get(realm_key("edits", self.dim), "") or ""),
                            bool(self.opts.get("smooth", True)), self.dim, rules_text(record.get("rules")))
@@ -548,7 +548,7 @@ class PlayMixin:
             if m.gone:
                 continue
             d = math.hypot(m.x - p.x, m.z - p.z)
-            if m.hostile and not m.label and (d > 72 or m.age > 600):
+            if m.hostile and not m.label and m.kind not in BOSSES and (d > 72 or m.age > 600):
                 continue
             if (math.floor(m.x) >> 4, math.floor(m.z) >> 4) not in chunks or (d > 96 and not m.hostile) or \
                     (d > 48 and m.kind == "fish"):

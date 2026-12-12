@@ -334,15 +334,19 @@ def build(sfx) -> None:  # noqa: ANN001 - the game's SoundBank
     _page2(sfx)
     _stage2(sfx)
     _ambience(sfx)
+    from app.arcade.games.blockcraft import sounds3
+
+    sounds3.stage3(sfx)  # the Verge, its Sovereign, the new places and creatures
     for name, (samples, volume, loop) in list(sfx._samples.items()):  # noqa: SLF001 - none may clip when written
         peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
         if peak > 0.97:
             sfx.add(name, samples * (0.97 / peak), volume, loop)
     if isinstance(sfx, Bank):
         sfx.scan()
-        sfx.start(lambda: _music(sfx))
+        sfx.start(lambda: (_music(sfx), sounds3.music(sfx)))
     else:
         _music(sfx)
+        sounds3.music(sfx)
 
 
 def _sweep(f0: float, f1: float, dur: float, wave_: str = "sine", vibrato: float = 0.0, rate_hz: float = 0.0,

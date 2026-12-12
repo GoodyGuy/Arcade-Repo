@@ -636,9 +636,9 @@ GROUND = {"rabbit": (*_GREEN, B.SAND, B.RED_SAND, B.SNOW), "horse": (B.GRASS, B.
           "parrot": (B.GRASS, B.KAPOK_LEAVES, B.OAK_LEAVES, B.KAPOK_LOG)}
 HERD = {"polar_bear": (1, 2), "camel": (1, 3), "frog": (1, 3), "parrot": (1, 3), "horse": (2, 4), "rabbit": (1, 3)}
 DRY_BIOMES = frozenset({"desert", "painted_mesa", "mesa_woodland", "mesa_spires", "savanna", "savanna_plateau",
-                        "savanna_crags", "dunes", "canyon", "steppe", "volcanic_badlands"})  # where mummies walk at night
+                        "savanna_crags", "dunes", "canyon", "steppe", "volcanic_badlands", "eroded_mesa"})  # mummies
 COLD_BIOMES = frozenset({"snowy_plains", "ice_spires", "taiga", "frozen_ocean", "tundra", "snowy_taiga", "high_peaks",
-                         "cold_ocean"})  # ... and wights
+                         "cold_ocean", "snowy_forest"})  # ... and wights
 # what each animal eats from the hand: it follows whoever holds it, and two that were fed have young
 FOOD_OF = {"cow": (B.WHEAT_ITEM,), "sheep": (B.WHEAT_ITEM,), "pig": (B.APPLE, B.PUMPKIN, B.BROWN_MUSHROOM),
            "chicken": (B.WHEAT_SEEDS,), "rabbit": (*B.FLOWERS, B.TALL_GRASS), "horse": (B.WHEAT_ITEM, B.APPLE, B.HAY, B.SUGAR),
@@ -964,8 +964,9 @@ class Mob(Body):
         moved = math.hypot(self.x - self.px, self.z - self.pz)
         self.swing_amount += (min(moved * 4, 1.0) - self.swing_amount) * 0.4
         self.swing += moved * 4 * 2.5
-        # zombies (and the other dead of the night) burn in the sun: under a roof, in water or in rain they do not
-        if self.kind in SUN_BURNS and day > 0.5 and not self.in_water:
+        # zombies (and the other dead of the night) burn in the sun: under a roof, in water, in rain or under an old
+        # helmet (``skin`` 1: stage3.py) they do not
+        if self.kind in SUN_BURNS and day > 0.5 and not self.in_water and not self.skin:
             sky, _ = world.light_at(math.floor(self.x), math.floor(self.y + 1.6), math.floor(self.z))
             if sky >= 15:
                 if self.burning <= 2.5:  # (topped up by halves: a point of harm each half second, not each tick)

@@ -320,7 +320,7 @@ class LifeMixin:
         elif dim == "deep":
             x, z = p.x, p.z  # straight down
         else:
-            x, z = (self.gen_spawn if dim == "isles" else self.spawn)[::2]
+            x, z = (self.gen_spawn if dim in ("isles", "verge") else self.spawn)[::2]
         p.x, p.z = x, z
         self.gen_at = (x, z)
         self.gen_progress = 0.0
@@ -361,16 +361,18 @@ class LifeMixin:
         self.capture_if_playing()
         self.progress_changed.emit()
         self.say(f"You enter {REALM_NAMES[self.dim]}", 4.5)
-        if self.dim != "over":
+        if self.dim == "verge":  # (no gate home until the Sovereign falls: stage3.py)
+            self.say("Way home: beat the Sovereign, or Esc > Return to the Overworld", 9.0)
+        elif self.dim != "over":
             self.say(("Way home: back through the portal" if via else "Way home: the gate under your feet") +
                      ", or Esc > Return to the Overworld", 9.0)
-        self.award("deep" if self.dim == "deep" else ("isles" if self.dim == "isles" else ""))
+        self.award(self.dim if self.dim in ("deep", "isles", "verge") else "")
 
     def _landing(self, x: int, z: int) -> tuple[int, int, int]:
         """Somewhere to stand on arriving in a realm for the first time: (x, y of the feet, z)."""
         w = self.world
         if self.dim != "deep":
-            sx, sy, sz = self.gen_spawn if self.dim == "isles" else self.spawn
+            sx, sy, sz = self.gen_spawn if self.dim in ("isles", "verge") else self.spawn
             return math.floor(sx), int(sy), math.floor(sz)
         get, solid = w.get, B.SOLID
         for radius in range(0, 32, 2):  # the nearest dry floor with room above it

@@ -298,9 +298,19 @@ _FIELD_SPOT = (0, -15)
 
 
 def make_generator(seed: int, dim: str = "over", rules: str = ""):  # noqa: ANN201
-    """The generator of a realm of a seed: the overworld ("over"), the Deep ("deep") or the Sky Isles ("isles").
-    ``rules`` is the world's rules as one text (flatgen.rules_text): "" for a world made before there were any."""
+    """The generator of a realm of a seed: the overworld ("over"), the Deep ("deep"), the Sky Isles ("isles") or the
+    Verge ("verge"). ``rules`` is the world's rules as one text (flatgen.rules_text): "" for a world made before there
+    were any."""
     r = json.loads(rules) if rules else {}
+    gen = r.get("gen", 1) if type(r.get("gen", 1)) is int else 1
+    if dim == "verge":  # (stage 3: one Verge, whatever the world's age)
+        from app.arcade.games.blockcraft.verge import VergeGenerator
+
+        return VergeGenerator(seed)
+    if dim in ("deep", "isles") and gen >= 5:  # the reworked Deep and Sky Isles (stage 3)
+        from app.arcade.games.blockcraft.worldgen5 import DeepGenerator5, IslesGenerator5
+
+        return DeepGenerator5(seed) if dim == "deep" else IslesGenerator5(seed)
     if dim in ("deep", "isles"):
         from app.arcade.games.blockcraft.realms import realm_generator
 
@@ -313,6 +323,10 @@ def make_generator(seed: int, dim: str = "over", rules: str = ""):  # noqa: ANN2
         from app.arcade.games.blockcraft.flatgen import FlatGenerator
 
         return FlatGenerator(seed, r)
+    if gen >= 5:  # the reworked lands, caves, strongholds (stage 3)
+        from app.arcade.games.blockcraft.worldgen5 import Generator5
+
+        return Generator5(seed)
     if r.get("gen", 1) >= 4:  # villages with every trade, emerald ore (stage 2 E)
         from app.arcade.games.blockcraft.villages import Generator4
 

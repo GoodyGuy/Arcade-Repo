@@ -35,6 +35,7 @@ from app.arcade.games.blockcraft.play import PlayMixin
 from app.arcade.games.blockcraft.render import Env, Renderer, layers
 from app.arcade.games.blockcraft.screens import CONTAINERS, MAX_CHUNKS, MIN_CHUNKS, PANO_CHUNKS, SPLASHES, ScreensMixin
 from app.arcade.games.blockcraft.stage2 import Stage2Mixin
+from app.arcade.games.blockcraft.stage3 import Stage3Mixin
 from app.arcade.games.blockcraft.worldtype import RulesMixin
 from app.arcade.games.blockcraft.world import World
 
@@ -48,7 +49,7 @@ _thumb_cache: dict = {}
 log = logging.getLogger(__name__)
 
 
-class BlockCraftGame(RulesMixin, OnlineMixin, Stage2Mixin, LobbyMixin, Phase2Mixin, ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, MoreMixin, FoesMixin, PlayMixin, ArcadeGame):
+class BlockCraftGame(RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMixin, Phase2Mixin, ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, MoreMixin, FoesMixin, PlayMixin, ArcadeGame):
     """The game widget: menus, a world being played, and its saved worlds."""
 
     game_id = "blockcraft"
@@ -146,6 +147,9 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage2Mixin, LobbyMixin, Phase2Mix
 
     def handle_escape(self) -> bool:
         if self.net_escape():
+            return True
+        if self.screen == "game" and self.ending is not None and self.overlay is None:
+            self.ending = None  # (the ending's credits are skipped: stage3.py)
             return True
         if self.screen == "game":
             if self.overlay in CONTAINERS or self.overlay in ("recipes", "advancements"):
@@ -923,10 +927,10 @@ def _clean_record(r) -> dict | None:  # noqa: ANN001
         for key in ("edits", "player", "spawn", "furn", "mobs", "visited", "size", "height"):  # land is made anew
             rec.pop(key, None)  # (the inventory, the game mode and the day are kept)
         rec["fmt"] = SAVE_FORMAT
-    for key in ("edits", "edits_deep", "edits_isles"):
+    for key in ("edits", "edits_deep", "edits_isles", "edits_verge"):
         if not isinstance(rec.get(key, ""), str):
             rec[key] = ""
-    if rec.get("dim") not in ("deep", "isles"):
+    if rec.get("dim") not in ("deep", "isles", "verge"):
         rec["dim"] = "over"
     for k in ("last", "created"):
         if not isinstance(rec.get(k, 0), (int, float)):

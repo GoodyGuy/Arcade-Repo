@@ -13,6 +13,7 @@ Worlds of generator 1 and 2 never get this, so nothing of an old world changes."
 
 from __future__ import annotations
 
+import sys
 import threading
 
 import numpy as np
@@ -22,6 +23,7 @@ from app.arcade.games.blockcraft.worldgen import HEIGHT, MARGIN, RSIZE, SEA, has
 from app.arcade.games.blockcraft.worldgen2 import POND_CELL, SITE_CELL, Generator2
 
 CELL = 320  # one village at most in every square of this many blocks
+_SWITCH = sys.getswitchinterval()  # (the interpreter's own: see Generator3._planner)
 EDGE = 78  # ... its centre at least this far inside the square (two villages never touch)
 REACH = 72  # the farthest block of a village from its centre
 JOBS = ("farmer", "fisher", "smith", "mason", "scholar", "herder", "brewer", "cartographer",  # (generator 3's eight)
@@ -137,6 +139,43 @@ class Generator3(Generator2):
         return out
 
     villages = hamlets
+
+    def hamlets_ready(self, x0: float, z0: float, x1: float, z1: float) -> list[dict]:
+        """``hamlets``, but only the villages already planned: the rest of the rectangle, and a cell round it, are
+        planned on a helper thread meanwhile (a plan is tens of milliseconds: the game's frame never waits on one)."""
+        out, want = [], []
+        for i in range(int(x0 // CELL) - 1, int(x1 // CELL) + 2):
+            for j in range(int(z0 // CELL) - 1, int(z1 // CELL) + 2):
+                site = self._plans.get((i, j), 0)
+                if site == 0:
+                    want.append((i, j))
+                elif site is not None and x0 <= site["x"] <= x1 and z0 <= site["z"] <= z1:
+                    out.append(site)
+        if want:
+            with self._lock:
+                wanted = self.__dict__.setdefault("_wanted", set())
+                wanted.update(want)
+                start = not self.__dict__.get("_planning")
+                self._planning = True
+            if start:
+                threading.Thread(target=self._planner, daemon=True).start()
+        return out
+
+    def _planner(self) -> None:
+        # while it plans, the game's thread gets the interpreter back within half a millisecond, not five (shortcut:
+        # the switch interval is the whole program's; a helper process would be the full answer if this is not enough)
+        was = _SWITCH
+        sys.setswitchinterval(min(was, 0.0005))
+        try:
+            while True:
+                with self._lock:
+                    if not self._wanted:
+                        self._planning = False
+                        return
+                    i, j = self._wanted.pop()
+                self.plan(i, j)
+        finally:
+            sys.setswitchinterval(was)
 
     def nearest_village(self, x: float, z: float, within: float = 1200.0) -> dict | None:
         best = None
