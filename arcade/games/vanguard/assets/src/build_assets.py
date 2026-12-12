@@ -3,7 +3,8 @@
     "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" -b --factory-startup
         --python app/arcade/games/vanguard/assets/src/build_assets.py -- [out folder] [picture folder] [names ...]
 
-Writes hero_<id>.npz (seven heroes, each with its weapon on the GUN joint), view_<id>.npz (the weapon and both hands as
+Writes hero_<id>.npz (seven heroes, each with its weapon on the GUN joint; the light model the game draws at a
+distance), hero_<id>_hi.npz (the near model: hands with fingers, modelled faces, folds, kit; group heroes_hi), view_<id>.npz (the weapon and both hands as
 the player sees them; both come from heroes.py), cart.npz and the landmarks clock.npz, dome.npz, idol.npz, mill.npz into the game's assets folder, and one
 turntable picture per group into the picture folder so the shapes can be looked at. All designs are the game's own.
 Axes: right, up, forward, in metres; a hero stands 1.8 tall before the game scales it."""
@@ -194,9 +195,12 @@ def mill():
     K.tube([(0, 9.25, 0), (0, 9.5, 0)], [2.3, 2.3], dk, n=12)  # the cap on its curb
     K.ball((0, 9.5, -0.2), (2.25, 2.1, 2.75), red, gloss=0.35, seg=14, rings=10, cut=0.0)
     K.ball((0, 11.62, -0.2), 0.2, gold, seg=8, rings=6, gloss=0.8)
-    K.tube([(0, 10.2, 1.4), (0, 10.2, 3.25)], [0.36, 0.27], dk, n=10)  # the wind shaft and its hub
-    K.ball((0, 10.2, 3.3), 0.3, gold, seg=8, rings=6, gloss=0.8)
+    K.tube([(0, 10.2, 1.4), (0, 10.2, 3.0)], [0.36, 0.29], dk, n=10)  # the wind shaft
     H = (0.0, 10.2, 3.12)
+    K.piv = [(0.0, 0.0, 0.0), H]
+    K.part(1)  # the hub and the sails turn together about the shaft (the game spins joint 1 about its forward axis)
+    K.tube([(0, 10.2, 2.98), (0, 10.2, 3.25)], [0.3, 0.27], dk, n=10)
+    K.ball((0, 10.2, 3.3), 0.3, gold, seg=8, rings=6, gloss=0.8)
     for i in range(4):  # the sails: a stock, a lattice on its trailing side, cloth on the inner half
         q = 0.42 + i * math.pi / 2
         d = (math.sin(q), math.cos(q))
@@ -212,6 +216,7 @@ def mill():
             r = 1.3 + k * 5.1 / 7
             K.rod(at(r, -0.4), at(r, 1.45), 0.035, wood)
         K.box(at(2.75, 0.74, 0.03), (1.36, 2.8, 0.03), cloth, bevel=0.0, rot=(0, q, 0))
+    K.part(0)
     K.rod((0, 9.9, -2.6), (0, 4.6, -5.4), 0.09, wood)  # the tail pole that turns the cap, and its braces
     for sx in (-1, 1):
         K.rod((sx * 1.7, 9.7, -1.2), (0, 6.6, -4.35), 0.06, wood)
@@ -220,6 +225,7 @@ def mill():
 
 
 JOBS = {"heroes": [("hero_" + h, lambda h=h: hero(h), 2.1) for h in RIG],
+        "heroes_hi": [("hero_" + h + "_hi", lambda h=h: hero(h, hi=True), 2.1) for h in RIG],
         "views": [("view_" + h, lambda h=h: view(h), 1.2) for h in RIG],
         "cart": [("cart", cart, 4.4)],
         "landmarks": [("clock", clock, 12.5), ("dome", dome, 12.5), ("idol", idol, 12.5), ("mill", mill, 19.0)]}

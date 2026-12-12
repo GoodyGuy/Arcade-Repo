@@ -526,8 +526,9 @@ void main() {
         float sc = kind < 0.5 ? 2.2 : kind < 1.5 ? 9.0 : kind < 2.5 ? 5.0 : kind < 3.5 ? 2.5 : kind < 4.5 ? 9.0 : 3.5;
         if (env) sc = kind < 8.5 ? 0.4 : kind < 9.5 ? 0.8 : kind < 10.5 ? 0.5 : kind < 11.5 ? 1.0 : kind < 12.5 ? 0.3 : 0.5;
         // kept light: the heroes stay clean colour blocks, the material only shows close up
-        float dk = kind < 0.5 ? 0.3 : kind < 1.5 ? 0.45 : kind < 2.5 ? 0.3 : kind < 3.5 ? 0.5 : kind < 4.5 ? 0.15 : kind < 6.5 ? 0.12 : 0.5;
-        float bk = kind < 0.5 ? 0.05 : kind < 1.5 ? 0.15 : kind < 2.5 ? 0.12 : kind < 3.5 ? 0.12 : kind < 4.5 ? 0.06 : kind < 6.5 ? 0.0 : 0.25;
+        // (the near models carry their own creases and seams, so the grain stays soft: no mottle over the colour)
+        float dk = kind < 0.5 ? 0.15 : kind < 1.5 ? 0.32 : kind < 2.5 ? 0.22 : kind < 3.5 ? 0.3 : kind < 4.5 ? 0.12 : kind < 6.5 ? 0.1 : 0.4;
+        float bk = kind < 0.5 ? 0.04 : kind < 1.5 ? 0.11 : kind < 2.5 ? 0.08 : kind < 3.5 ? 0.1 : kind < 4.5 ? 0.05 : kind < 6.5 ? 0.0 : 0.2;
         float near = clamp(1.6 - length(u_cam - v_pos) / 14.0, 0.0, 1.0);  // far away it would only shimmer
         dk *= near; bk *= near;
         if (env) { dk = kind > 12.5 ? 0.7 : 1.0; bk = 0.12; }
@@ -939,6 +940,7 @@ class Renderer:
         self.mesh_bufs: dict = {}
         self.static_meshes: list = []
         self.shadow_quality = 2  # 0 off, 1 soft, 2 sharp
+        self.lod = None  # heroes nearer the camera than this (metres) are drawn with their near model; None: by quality
         self.outlines = True
         self.md: MapData | None = None
         self._view: tuple | None = None  # the rows of the map that were uploaded
@@ -1230,9 +1232,15 @@ class Renderer:
         return fbo
 
     # --- meshes ---------------------------------------------------------------------------------------------------
+    def _near(self) -> float:
+        """How near a hero must be to be drawn with its near model (hero_<id>_hi): never on Low."""
+        return self.lod if self.lod is not None else (0.0, 9.0, 16.0)[self.quality]
+
     def _mesh_buf(self, name: str) -> _Buf | None:
         if name in self.mesh_bufs:
             return self.mesh_bufs[name]
+        if name.startswith("hero_") and not name.endswith("_hi") and self._near() > 0.0:
+            self._mesh_buf(name + "_hi")  # made with the far one, so a hero coming near does not stall the frame
         b = None
         data = MESH.load(name)
         if data is not None:
@@ -1254,11 +1262,13 @@ class Renderer:
         return b
 
     def _draw_meshes(self, prog: QOpenGLShaderProgram, draws: list, vp: np.ndarray, grow: float = 0.0,
-                     only: float = 0.0, lit: bool = False) -> None:
-        """Every mesh in ``draws`` with ``prog`` (already set up when ``lit``); ``only``: just those flagged so."""
+                     only: float = 0.0, lit: bool = False, near: float = 0.0) -> None:
+        """Every mesh in ``draws`` with ``prog`` (already set up when ``lit``); ``only``: just those flagged so;
+        ``near``: a hero within this distance of the camera is drawn with its near model (shadows keep the far one)."""
         if not draws:
             return
         f = self.f
+        cx, cy, cz = (float(v) for v in self.cam)
         prog.bind()
         self._mat(prog, "u_vp", vp)
         f.glUniform1f(self._u(prog, "u_grow"), grow)
@@ -1266,7 +1276,13 @@ class Renderer:
         for d in draws:
             if only and d.flag < only - 0.5:
                 continue
-            b = self._mesh_buf(d.name)
+            b = None
+            if near > 0.0 and d.name.startswith("hero_"):
+                o = d.mats[0]
+                if (o[0, 3] - cx) ** 2 + (o[1, 3] - cy) ** 2 + (o[2, 3] - cz) ** 2 < near * near:
+                    b = self._mesh_buf(d.name + "_hi")
+            if b is None:
+                b = self._mesh_buf(d.name)
             if b is None:
                 continue
             m = d.mats
@@ -1347,7 +1363,12 @@ class Renderer:
         f.glDrawArrays(GL_TRIANGLES, 0, self.world.count)
         self.world.vao.release()
         self._draw_parts(self.p_dpart, self.props, self.lvp_s)
+        spin = [d for d in self.static_meshes if d.spin is not None]
+        for d in spin:  # a turning part is left out here (this picture is drawn once): it casts with the moving things
+            d.mats[1] = 0.0
         self._draw_meshes(self.p_dmesh, self.static_meshes, self.lvp_s)
+        for d in spin:
+            d.mats[1] = d.mats[0]
         self.sh_s.release()
 
     def _shadow_dynamic(self, rows: np.ndarray, meshes: list | None = None) -> np.ndarray:
@@ -1484,13 +1505,16 @@ class Renderer:
         self._textures()
         self._upload_map()
         self._shadow_static()
+        spin = [d for d in self.static_meshes if d.spin is not None]
+        for d in spin:
+            d.turn(t)
         self.fov, self.view_w, self.view_h = fov, w, h
         lights = sorted(lights or [], key=lambda L: (L[0] - self.cam[0]) ** 2 + (L[1] - self.cam[2]) ** 2)[:MAX_LIGHTS]
         lvp_d = self.lvp_s
         shadows = self.sh_s is not None and self.sh_d is not None
         if shadows:
             lvp_d = self._shadow_dynamic(rows if casters is None else casters,
-                                         meshes if cast_meshes is None else cast_meshes)
+                                         list((meshes if cast_meshes is None else cast_meshes) or ()) + spin)
             f.glActiveTexture(GL_TEXTURE0 + 1)
             f.glBindTexture(GL_TEXTURE_2D, self.sh_s.texture())
             f.glActiveTexture(GL_TEXTURE0 + 2)
@@ -1539,7 +1563,7 @@ class Renderer:
             f.glStencilFunc(GL_ALWAYS, 1, 0xFF)
             f.glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE)
             self._draw_parts(prog, self.dyn, vp)
-            self._draw_meshes(mprog, meshes or [], vp, lit=True)
+            self._draw_meshes(mprog, meshes or [], vp, lit=True, near=self._near())
             if self.outlines:
                 f.glStencilFunc(GL_NOTEQUAL, 1, 0xFF)
                 f.glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP)
@@ -1551,7 +1575,7 @@ class Renderer:
                 f.glUniform1f(self._u(line, "u_alpha"), 1.0)
                 self._draw_parts(line, self.dyn, vp, grow=0.022, only=1.0)
                 self._line_cols, self._line_alpha = (ally, enemy), 1.0
-                self._draw_meshes(self.p_mline, meshes or [], vp, grow=0.022, only=1.0)
+                self._draw_meshes(self.p_mline, meshes or [], vp, grow=0.022, only=1.0, near=self._near())
                 line.bind()
                 # revealed enemies show through everything
                 f.glDisable(GL_DEPTH_TEST)
@@ -1560,7 +1584,7 @@ class Renderer:
                 f.glUniform1f(self._u(line, "u_alpha"), 0.5)
                 self._draw_parts(line, self.dyn, vp, grow=0.012, only=3.0)
                 self._line_alpha = 0.5
-                self._draw_meshes(self.p_mline, meshes or [], vp, grow=0.012, only=3.0)
+                self._draw_meshes(self.p_mline, meshes or [], vp, grow=0.012, only=3.0, near=self._near())
                 f.glDisable(GL_BLEND)
                 f.glEnable(GL_DEPTH_TEST)
             f.glDisable(GL_STENCIL_TEST)

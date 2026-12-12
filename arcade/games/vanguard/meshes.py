@@ -4,6 +4,7 @@ falls back to the old boxes."""
 from __future__ import annotations
 
 import logging
+import math
 import os
 
 import numpy as np
@@ -41,18 +42,29 @@ def load(name: str) -> dict | None:
 
 class MeshDraw:
     """One mesh to draw this frame: its joints' matrices (model to world, row-major 4x4), the team colour for the
-    faces marked for it, the outline flag (0 none, 1 ally, 2 enemy, 3 revealed), a hit flash and extra glow."""
-    __slots__ = ("name", "mats", "team", "flag", "flash", "glow")
+    faces marked for it, the outline flag (0 none, 1 ally, 2 enemy, 3 revealed), a hit flash and extra glow.
+    ``spin``: for scenery with a turning part (joint 1, e.g. a windmill's sails), its pivot in the model's axes and
+    how fast it turns about the model's forward axis (radians a second); the renderer turns it."""
+    __slots__ = ("name", "mats", "team", "flag", "flash", "glow", "spin")
 
     def __init__(self, name: str, mats: np.ndarray, team: tuple = (1.0, 1.0, 1.0), flag: float = 0.0,
                  flash: float = 0.0, glow: float = 0.0) -> None:
         self.name, self.mats, self.team, self.flag, self.flash, self.glow = name, mats, team, flag, flash, glow
+        self.spin = None
+
+    def turn(self, t: float) -> None:
+        """Joint 1 of a spinning mesh at time ``t``: joint 0's matrix turned about the pivot."""
+        p, rate = self.spin
+        c, s = math.cos(t * rate), math.sin(t * rate)
+        r = np.array([[c, -s, 0.0, 0.0], [s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]])
+        r[:3, 3] = p - r[:3, :3] @ p  # about the pivot
+        self.mats[1] = self.mats[0] @ r
 
 
 def placed(name: str, x: float, y: float, z: float, yaw: float = 0.0, scale: float = 1.0) -> MeshDraw | None:
-    """A one-part mesh standing on the map at (x, y), height z, its forward along ``yaw``."""
-    import math
-    if load(name) is None:
+    """A mesh standing on the map at (x, y), height z, its forward along ``yaw``. A second joint turns (see spin)."""
+    data = load(name)
+    if data is None:
         return None
     ca, sa = math.cos(yaw), math.sin(yaw)
     m = np.eye(4, dtype=np.float32)
@@ -60,7 +72,13 @@ def placed(name: str, x: float, y: float, z: float, yaw: float = 0.0, scale: flo
     m[:3, 1] = (0.0, scale, 0.0)
     m[:3, 2] = (ca * scale, 0.0, sa * scale)
     m[:3, 3] = (x, z, y)
-    return MeshDraw(name, m[None])
+    d = MeshDraw(name, np.repeat(m[None], min(len(data["piv"]), 2), 0))
+    if len(d.mats) > 1:
+        d.spin = (np.asarray(data["piv"][1], np.float64), SPIN.get(name, 0.6))
+    return d
+
+
+SPIN = {"mill": -0.55}  # radians a second (seen from the front, the sails go round sunwise)
 
 
 def split(items: list) -> tuple[list, list]:

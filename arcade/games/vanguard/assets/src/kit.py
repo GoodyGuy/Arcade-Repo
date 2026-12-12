@@ -48,9 +48,12 @@ class Kit:
         self.reach = {}  # joint -> how far its bend spreads
         self.joint = 0
         self.fine = fine
+        self.fk = 1.5 if fine else 1.0  # how much finer a fine model's shapes are
         self.piv = [(0.0, 0.0, 0.0)]
         self.axis = {}  # joint -> its bone's direction, where the pivots do not say
         self.wide = {}  # joint -> only what lies this near its bone bends with it
+        self.hi = False  # the near (high detail) model: hires.py's pieces, folds, a cavity bake
+        self.balls = {}  # joint -> how much of the top of its limb follows the parent (shoulders, hips)
 
     def part(self, j, soft=False, mat=None):
         self.joint, self.blend = j, soft
@@ -83,7 +86,7 @@ class Kit:
         """A skin over rings along the path ``pts``. A radius is r or (across, along-the-other-axis); ``side`` says
         which way 'across' is; ``power`` above 2 squares the section off. ``cols``: one colour per ring."""
         if self.fine:
-            n = int(n * 1.6)
+            n = int(n * (self.fk + 0.1))
         P = [_v(p) for p in pts]
         s0 = _v(side).normalized()
         rings = []
@@ -144,7 +147,7 @@ class Kit:
     def ball(self, c, r, col, gloss=0.3, emis=0.0, seg=10, rings=7, cut=None):
         """A ball of radius r or (right, up, forward). ``cut``: keep only what is above this height (a dome)."""
         if self.fine:
-            seg, rings = int(seg * 1.5), int(rings * 1.5)
+            seg, rings = int(seg * self.fk), int(rings * self.fk)
         out = bmesh.ops.create_uvsphere(self.bm, u_segments=seg, v_segments=rings, radius=1.0)
         vs = out["verts"]
         r3 = (r, r, r) if isinstance(r, (int, float)) else r
@@ -174,11 +177,12 @@ class Kit:
         return (f, [col] * len(vs))
 
     def skin(self, rings, col, n=16, sub=3, gloss=0.25, emis=0.0, colf=None, caps=(True, True), front=(0, 0, 1),
-             right=(1, 0, 0), split=None, emit=True):
+             right=(1, 0, 0), split=None, emit=True, bump=None):
         """A smooth skin through ``rings`` = (x, y, z, half width, front depth, back depth[, power]), each ring
         ``sub`` times resampled on a Catmull-Rom curve. ``colf(u, a)`` gives a face its colour (u 0-1 along, a the
         angle in degrees: 0 front, 90 the model's right); ``split`` = [(u, joint), ...] gives the faces below each u
-        to that joint. Returns the Surf, which plates can be laid on."""
+        to that joint; ``bump(u, a)`` pushes the skin out along its normal (metres: folds, creases). Returns the Surf,
+        which plates can be laid on (they follow the bumps)."""
         R = [tuple(r) + ((2.0,) if len(r) < 7 else ()) for r in rings]
         fine = []
         m = len(R)
@@ -190,7 +194,7 @@ class Kit:
                                          * t * t + (-p0[c] + 3 * p1[c] - 3 * p2[c] + p3[c]) * t ** 3)
                                   for c in range(7)))
         fine.append(R[-1])
-        S = Surf(fine, front, right)
+        S = Surf(fine, front, right, bump)
         if not emit:
             return S
         nr = len(fine)
@@ -242,15 +246,16 @@ class Kit:
         return S
 
     def blob(self, c, size, col, p=2.0, k=6, rot=(0.0, 0.0, 0.0), deform=None, colf=None, gloss=0.3, emis=0.0,
-             emit=True):
+             emit=True, frame=None):
         """A rounded form: an ellipsoid at p = 2, a soft-cornered box as p grows, its faces a tidy cube grid.
         ``size`` are the half sizes (right, up, forward); ``deform(x, y, z)`` reshapes the unit form (-1..1 each way)
-        before it is sized; ``colf(x, y, z)`` colours a face by where it sits on the unit form."""
-        B = Blob(c, size, p, rot, deform)
+        before it is sized; ``colf(x, y, z)`` colours a face by where it sits on the unit form; ``frame``: the form's own
+        right, up and forward axes (game axes) instead of ``rot``."""
+        B = Blob(c, size, p, rot, deform, frame)
         if not emit:
             return B
         if self.fine:
-            k = int(k * 1.5)
+            k = int(k * self.fk)
         cache = {}
 
         def vert(key, d):
@@ -290,10 +295,18 @@ class Kit:
               trim_emis=0.0, shape=None, gloss=0.4, emis=0.0, edge=0.4, solid=False, trim_gloss=None):
         """A plate with thickness lying on the surface ``S`` (a skin's or a blob's) between u0-u1 and the angles
         a0-a1, its corners rounded and its rim chamfered. ``shape(s, t)`` (both -1..1) reshapes the outline;
-        ``trim``: the rim's own colour; ``solid``: closed underneath as well (cloth that hangs free)."""
+        ``trim``: the rim's own colour; ``solid``: closed underneath as well (cloth that hangs free). On the near model
+        a big painted or metal plate is laid as two halves with a seam between them (a panel line)."""
+        if (self.hi and shape is None and not solid and self.mat in (0, 3) and 100.0 <= a1 - a0 <= 200.0
+                and u1 - u0 > 0.05):
+            m, g = (a0 + a1) / 2, 1.1
+            kw = dict(lift=lift, thick=thick, res=(res[0], max(res[1] // 2 + 1, 3)), corner=corner, trim=trim,
+                      trim_emis=trim_emis, gloss=gloss, emis=emis, edge=edge, trim_gloss=trim_gloss)
+            self.plate(S, u0, u1, a0, m - g, col, **kw)
+            return self.plate(S, u0, u1, m + g, a1, col, **kw)
         nu, na = res
         if self.fine:
-            nu, na = nu + 2, na + 2
+            nu, na = nu + round((self.fk - 1.0) * 4), na + round((self.fk - 1.0) * 4)
         top, low = [], []
         for i in range(nu + 1):
             rt, rl = [], []
@@ -406,6 +419,18 @@ class Kit:
                 elif floor is not None and d.z < -0.05 and (p.z - floor) / -d.z < ao_reach:
                     hit += w * 0.6
             ao[i] = 1.0 - ao_strength * hit / max(tot, 1e-6)
+            if self.hi:  # the near model: a short reach as well, so creases, seams and the gaps between fingers darken
+                hit = 0.0
+                for d in dirs:
+                    w = d.dot(n)
+                    if w <= 0.05:
+                        d, w = -d, -w
+                        if w <= 0.05:
+                            continue
+                    h = tree.ray_cast(p, d, 0.05)
+                    if h[0] is not None:
+                        hit += w * (1.0 - h[3] / 0.05)
+                ao[i] *= 1.0 - 0.5 * hit / max(tot, 1e-6)
         bm.free()
         pos = co[li]
         v = np.empty((nt * 3, 13), np.float32)
@@ -460,6 +485,11 @@ class Kit:
                         best = (k, w)
             if best and best[1] > 0.002:
                 out[i] = j + 32 * best[0] + 1024 * round(best[1] * 255)
+            elif j in self.balls:  # a shoulder or a hip: the top of the limb leans on the body it hangs from
+                up = float(pos[i][1] - piv[j][1])
+                k = min(max((up + 0.03) / 0.1, 0.0), 1.0)
+                if k > 0.01:
+                    out[i] = j + 32 * par[j] + 1024 * round(k * k * (3 - 2 * k) * self.balls[j] * 255)
         return out.astype(np.float32)
 
     def save(self, path, name, piv=None, extra=None, floor=None, ao_reach=0.45):
@@ -486,8 +516,9 @@ class Kit:
 class Surf:
     """A skin as something to ask: where is the point at u (0-1 along) and angle a (degrees, 0 front, 90 right)."""
 
-    def __init__(self, rings, front=(0, 0, 1), right=(1, 0, 0)):
+    def __init__(self, rings, front=(0, 0, 1), right=(1, 0, 0), bump=None):
         self.R = rings
+        self.bump = bump
         self.fr = []
         fv, rv = Vector(front), Vector(right)
         n = len(rings)
@@ -512,7 +543,7 @@ class Surf:
     def centre(self, u):
         return Vector(self._mix(u)[0][:3])
 
-    def at(self, u, a):
+    def at0(self, u, a):
         r, f, s = self._mix(u)
         q = math.radians(a)
         ca, sa = math.cos(q), math.sin(q)
@@ -520,11 +551,17 @@ class Surf:
         d = r[4] if ca >= 0 else r[5]
         return Vector(r[:3]) + f * (d * math.copysign(abs(ca) ** e, ca)) + s * (r[3] * math.copysign(abs(sa) ** e, sa))
 
-    def nrm(self, u, a):
+    def at(self, u, a):
+        if self.bump is None:
+            return self.at0(u, a)
+        return self.at0(u, a) + self.nrm(u, a, self.at0) * self.bump(u, a)
+
+    def nrm(self, u, a, at=None):
+        at = at or self.at
         du = 0.5 / (len(self.R) - 1)
-        p = self.at(u, a)
-        tu = self.at(min(u + du, 1.0), a) - self.at(max(u - du, 0.0), a)
-        ta = self.at(u, a + 4.0) - self.at(u, a - 4.0)
+        p = at(u, a)
+        tu = at(min(u + du, 1.0), a) - at(max(u - du, 0.0), a)
+        ta = at(u, a + 4.0) - at(u, a - 4.0)
         n = tu.cross(ta)
         if n.length < 1e-12:
             n = p - self.centre(u)
@@ -544,7 +581,7 @@ class Surf:
 class Blob:
     """A rounded form as something to ask: u 0-1 is bottom to top, a the angle round it (0 front, 90 right)."""
 
-    def __init__(self, c, size, p, rot, deform):
+    def __init__(self, c, size, p, rot, deform, frame=None):
         self.c, self.size, self.p, self.deform = Vector(c), size, p, deform
         cp, sp, cq, sq, cy, sy = math.cos(rot[0]), math.sin(rot[0]), math.cos(rot[1]), math.sin(rot[1]), \
             math.cos(rot[2]), math.sin(rot[2])
@@ -552,6 +589,9 @@ class Blob:
         rz = Matrix(((cq, -sq, 0), (sq, cq, 0), (0, 0, 1)))
         ry = Matrix(((cy, 0, sy), (0, 1, 0), (-sy, 0, cy)))
         self.m = ry @ rx @ rz
+        if frame is not None:  # columns: the form's right, up and forward
+            ax, ay, az = (Vector(v).normalized() for v in frame)
+            self.m = Matrix(((ax.x, ay.x, az.x), (ax.y, ay.y, az.y), (ax.z, ay.z, az.z)))
 
     def along(self, d):
         p = self.p

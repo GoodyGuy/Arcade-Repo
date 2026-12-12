@@ -8,6 +8,8 @@ import json
 import math
 import os
 
+import hires as HR
+from mathutils import Vector
 from kit import TEAM, Kit, mix, shade
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -33,12 +35,17 @@ PROP = {
 }
 
 
-def new_kit(hid, fine=False):
-    K = Kit(fine)
+def new_kit(hid, fine=False, hi=False):
+    K = Kit(fine or hi)
     K.piv = RIGS["heroes"][hid]["piv"]
     K.parents = RIGS["parent"]
     K.reach = {int(k): v for k, v in RIGS["reach"].items()}
     K.axis = {HEAD: (0, 1, 0), CHEST: (0, 1, 0)}
+    K.hi = hi
+    if hi:
+        K.fk = 1.3
+    if hi:  # the tops of the upper arms and thighs lean on the chest and hips, so a raised limb shows no crack
+        K.balls = {UARM_L: 0.55, UARM_R: 0.55, ULEG_L: 0.5, ULEG_R: 0.5}
     return K
 
 
@@ -59,7 +66,16 @@ def body(K, hid, P, C):
     S = {}
     hw, hd, ww, wd = P["hip_w"], P["hip_d"], P["waist_w"], P["waist_d"]
     cw, cf, cb, nr = P["chest_w"], P["chest_f"], P["chest_b"], P["neck_r"]
-    K.part(CHEST, soft=True, mat=C.get("torso_mat", CLOTH))
+    hi = K.hi
+    tm = C.get("torso_mat", CLOTH)
+
+    def creases(mat, joints, deep=1.0):  # the near model: the suit creases at the joints (a rubber suit is ribbed)
+        if not hi:
+            return None
+        rubber = mat in (RUBBER, PAINT)
+        return HR.folds(joints, depth=(0.005 if rubber else 0.007) * deep, ring=rubber, width=0.026 if rubber else 0.032)
+
+    K.part(CHEST, soft=True, mat=tm)
     S["torso"] = K.skin(
         [(0, 0.82, 0, hw * 0.45, hd * 0.7, hd * 0.75, 2.2), (0, 0.89, 0, hw * 0.94, hd * 0.98, hd * 1.05, 2.4),
          (0, 0.97, 0, hw, hd, hd * 1.08, 2.4), (0, 1.05, 0, (hw + ww) / 2, (hd + wd) / 2, (hd + wd) / 2, 2.4),
@@ -67,10 +83,11 @@ def body(K, hid, P, C):
          (0, 1.22, 0.004, ww + (cw - ww) * 0.6, wd + (cf - wd) * 0.62, wd + (cb - wd) * 0.5, 2.5),
          (0, 1.33, 0.01, cw, cf, cb, 2.7), (0, 1.42, 0.006, cw * 0.98, cf * 0.9, cb * 0.98, 2.7),
          (0, ny - 0.045, 0, cw * 0.6, cf * 0.58, cb * 0.72, 2.3), (0, ny, 0, nr * 1.2, nr * 1.15, nr * 1.2, 2.0)],
-        C["torso"], n=20, sub=3, colf=C.get("torso_f"))
+        C["torso"], n=32 if hi else 20, sub=4 if hi else 3, colf=C.get("torso_f"),
+        bump=creases(tm, [(0.44, 0.0)], 0.6))
     K.part(HEAD, soft=True, mat=C.get("neck_mat", SKIN))
     S["neck"] = K.skin([(0, ny - 0.03, 0, nr * 1.1, nr * 1.05, nr * 1.1), (0, ny + 0.02, 0.004, nr, nr, nr),
-                        (0, ny + 0.1, 0.01, nr * 0.95, nr, nr * 0.95)], C["neck"], n=12, sub=2)
+                        (0, ny + 0.1, 0.01, nr * 0.95, nr, nr * 0.95)], C["neck"], n=18 if hi else 12, sub=2)
     hs = b["hand"]
     ar, fr = P["arm_r"], P["fore_r"]
     for side, ju, jl, jh, nm in ((-1, UARM_L, LARM_L, HAND_L, "l"), (1, UARM_R, LARM_R, HAND_R, "r")):
@@ -83,16 +100,24 @@ def body(K, hid, P, C):
                  (x, ey + 0.035, 0, ar * 0.84, ar * 0.86, ar * 0.9), (x, ey - 0.035, 0.004, fr * 0.92, fr * 0.94, fr * 0.96),
                  (x, ey - la * 0.34, 0.008, fr * 1.04, fr * 1.06, fr * 1.02), (x, ey - la * 0.7, 0.008, fr * 0.86, fr * 0.84, fr * 0.84),
                  (x, wy + 0.012, 0.006, fr * 0.62, fr * 0.6, fr * 0.6)]
-        S["arm_" + nm] = K.skin(rings, C["arm"], n=12, sub=3, split=[(4.5 / 8, ju)], colf=C.get("arm_f"))
-        # the hand: a palm, a block of four fingers curled a little, a thumb
+        am = C.get("arm_mat", CLOTH)
+        S["arm_" + nm] = K.skin(rings, C["arm"], n=18 if hi else 12, sub=5 if hi else 3, split=[(4.5 / 8, ju)],
+                                colf=C.get("arm_f"), bump=creases(am, [(0.5625, 0.0), (0.8, 0.0)]))
         g = C["glove"]
         K.part(jh, mat=C.get("glove_mat", LEATHER))
+        if hi:  # a gloved hand with its fingers, closed as if on a grip
+            armour = C.get("glove_mat", LEATHER) == METAL
+            HR.hand(K, (x, wy, 0.0), (0, -1, 0), (side, 0, 0), side, hs, g, plate=shade(g, 1.12) if armour else None,
+                    knuckles=shade(g, 0.8) if armour else None, cuff=fr * 0.64 + 0.004, n=10)
+            continue
+        # the hand: a palm, a block of four fingers curled a little, a thumb
         K.blob((x, wy - 0.05 * hs, 0.006), (0.024 * hs, 0.05 * hs, 0.043 * hs), g, p=3.0, k=4)
         K.blob((x, wy - 0.108 * hs, 0.016 * hs), (0.022 * hs, 0.036 * hs, 0.041 * hs), shade(g, 0.94), p=3.4, k=4,
                colf=lambda bx, by, bz, g=g: shade(g, 0.55) if (abs(abs(bz * 2.0) % 1.0 - 0.5) > 0.44 and by < 0.5)
                else shade(g, 0.94))
         K.blob((x - side * 0.012 * hs, wy - 0.065 * hs, 0.05 * hs), (0.016 * hs, 0.036 * hs, 0.018 * hs), g, p=2.6, k=3,
                rot=(0.5, 0, 0))
+    for side, ju, jl, jh, nm in ((-1, UARM_L, LARM_L, HAND_L, "l"), (1, UARM_R, LARM_R, HAND_R, "r")):
         if C.get("cuff"):
             K.part(jl, mat=C.get("cuff_mat", LEATHER))
             K.plate(S["arm_" + nm], 0.86, 0.985, 0, 359.9, C["cuff"], lift=0.002, thick=0.008 * hs, res=(2, 14),
@@ -107,7 +132,9 @@ def body(K, hid, P, C):
                  (x, KNEE_Y + 0.035, 0.012, tr * 0.77, tr * 0.86, tr * 0.76), (x, KNEE_Y - 0.04, 0.008, sr * 0.98, sr * 1.02, sr * 1.02),
                  (x, 0.4, 0.0, sr * 1.02, sr * 0.9, sr * 1.2), (x, 0.26, 0, sr * 0.8, sr * 0.78, sr * 0.88),
                  (x, 0.11, 0, sr * 0.7, sr * 0.7, sr * 0.74)]
-        S["leg_" + nm] = K.skin(rings, C["leg"], n=12, sub=3, split=[(4.5 / 8, ju)], colf=C.get("leg_f"))
+        lm = C.get("leg_mat", CLOTH)
+        S["leg_" + nm] = K.skin(rings, C["leg"], n=18 if hi else 12, sub=5 if hi else 3, split=[(4.5 / 8, ju)],
+                                colf=C.get("leg_f"), bump=creases(lm, [(0.5625, 180.0), (0.12, 0.0)]))
         bc = C["boot"]
         toe, sole = C.get("toe", bc), C.get("sole", DARK)
         K.part(jf, mat=C.get("boot_mat", LEATHER))
@@ -122,13 +149,22 @@ def body(K, hid, P, C):
         K.blob((x, bh * 0.86, 0.05), (bw, bh, bl), bc, p=3.0, k=6, deform=bshape, gloss=0.4,
                colf=lambda ax, ay, az, bc=bc, toe=toe, sole=sole: sole if ay < -0.62 else (toe if az > 0.55 else bc))
         K.skin([(x, 0.25, 0.0, sr * 0.98, sr * 0.96, sr * 1.04), (x, 0.17, 0.004, sr * 1.04, sr * 1.06, sr * 1.08),
-                (x, 0.1, 0.01, bw * 0.9, bw * 0.95, bw * 0.95)], bc, n=12, sub=2, gloss=0.4, caps=(True, False))
+                (x, 0.1, 0.01, bw * 0.9, bw * 0.95, bw * 0.95)], bc, n=18 if hi else 12, sub=2, gloss=0.4, caps=(True, False))
+        if hi:  # a strap over the instep with its buckle, and a welt where the upper meets the sole
+            K.m(LEATHER).tube([(x - bw * 1.02, 0.115, 0.1), (x, 0.16, 0.12), (x + bw * 1.02, 0.115, 0.1)],
+                              [(0.016, 0.005)] * 3, shade(bc, 0.7), n=6, power=4.0, side=(0, 0, 1))
+            HR.buckle(K, (x + side * bw * 0.55, 0.145, 0.125), 0.026, 0.024, (200, 196, 186), face=(side * 0.5, 0.4, 0.8))
+            K.part(jf, mat=RUBBER)
+            K.tube([(x, 0.035, -bl * 0.62), (x, 0.035, bl * 1.05)], [(bw * 1.03, 0.012), (bw * 0.9, 0.012)], sole,
+                   n=16, power=3.0, caps=(True, True))
     return S
 
 
-def face(K, c, r, skin, brow=(60, 44, 36), eyes=True, mouth=True):
+def face(K, c, r, skin, brow=(60, 44, 36), eyes=True, mouth=True, iris=(70, 52, 40)):
     """A bare head: skull with a jaw and chin, nose, ears, and when ``eyes`` the eyes under their brows.
     Returns the head's surface (hair and visors are plates on it)."""
+    if K.hi:
+        return HR.face(K, c, r, skin, brow=brow, eyes=eyes, mouth=mouth, iris=iris)
     K.part(HEAD, mat=SKIN)
 
     def jaw(x, y, z):
@@ -159,8 +195,30 @@ def face(K, c, r, skin, brow=(60, 44, 36), eyes=True, mouth=True):
     return H
 
 
-def hair_cap(K, c, r, col, front=0.42, back=-0.55, grow=1.08, fringe=0.0):
-    """Hair as one shape over the skull: it ends higher on the forehead than at the nape."""
+def hair_cap(K, c, r, col, front=0.42, back=-0.55, grow=1.08, fringe=0.0, lk=None, lk_size=1.0, lk_back=False):
+    """Hair as one shape over the skull: it ends higher on the forehead than at the nape. ``lk``: on the near model,
+    rows of locks over it for volume (see hires.locks)."""
+    if K.hi:  # the near model: the hair as a thick shell with a clean hairline, locks over it for volume
+        K.part(HEAD, mat=HAIR)
+        Hc = K.blob((c[0], c[1] + r * 0.02, c[2] - r * 0.02), (r * 0.93 * grow, r * 1.12 * grow, r * 1.06 * grow), col,
+                    p=2.3, emit=False)
+
+        def edge(a):  # the u of the hairline at angle a
+            y0 = back + (front - back) * (math.cos(math.radians(a)) * 0.5 + 0.5) ** 1.5
+            return 0.5 + math.degrees(math.asin(max(min(y0, 1.0), -1.0))) / 180.0
+
+        lo = min(edge(a) for a in range(0, 360, 5))
+
+        def hairline(s_, t_):
+            e = (edge(t_ * 180.0) - lo) / (0.995 - lo) * 2.0 - 1.0
+            return e + (s_ + 1.0) / 2.0 * (1.0 - e), t_
+
+        K.plate(Hc, lo, 0.995, -180.0, 180.0, col, lift=-0.004, thick=0.016 * grow, res=(10, 26), corner=0.0,
+                shape=hairline, gloss=0.35, trim=shade(col, 0.82))
+        if lk:
+            HR.locks(K, Hc, col, rows=lk, size=lk_size * r / 0.125, back=lk_back, lift=0.012,
+                     ok=lambda u, a: u > edge(a) + 0.07)
+        return Hc
     K.part(HEAD, mat=HAIR)
 
     def cut(x, y, z):
@@ -170,7 +228,8 @@ def hair_cap(K, c, r, col, front=0.42, back=-0.55, grow=1.08, fringe=0.0):
         return x, y, z
 
     return K.blob((c[0], c[1] + r * 0.02, c[2] - r * 0.02), (r * 0.93 * grow, r * 1.12 * grow, r * 1.06 * grow), col,
-                  p=2.3, k=8, deform=cut, gloss=0.35)
+                  p=2.3, k=8, deform=cut, gloss=0.35, colf=(lambda bx, by, bz: shade(col, 0.86 + 0.14 * max(by, 0.0)))
+                  if K.hi else None)
 
 
 def strap(K, pts, w, col, t=0.008, n=4):
@@ -298,10 +357,13 @@ def gun(K, hid, o, joint=GUN):
         grip(wh)
         K.m(PAINT).blob(P(fx, fy, fz), (0.024, 0.024, 0.08), wh, p=4.0, k=3)
         K.box(P(0, 0.075, 0.02), (0.014, 0.03, 0.016), gd, bevel=0.004)
+    if K.hi:
+        HR.gun_detail(K, hid, P, (40, 42, 50))
 
 
 # --- the seven heroes -----------------------------------------------------------------------------------------------
-def hero(hid, fine=False):
+def hero(hid, fine=False, hi=False):
+    """A hero; ``hi``: the near model (finer forms, hands with fingers, modelled faces, kit; hires.py)."""
     R = RIGS["heroes"][hid]
     b = R["build"]
     P = PROP[R["role"]]
@@ -309,7 +371,7 @@ def hero(hid, fine=False):
     ua, la = b["arm"]
     hr = P["head_r"]
     hc = (0.0, ny + 0.165, 0.012)  # the head's middle
-    K = new_kit(hid, fine)
+    K = new_kit(hid, fine, hi)
     if hid == "dozer":  # the Foreman: a walking site machine in hi-vis yellow
         ye, st, dk, og, vs = (244, 186, 44), (66, 70, 82), (40, 42, 52), (255, 150, 40), (120, 220, 255)
         S = body(K, hid, P, {"torso": dk, "neck": dk, "neck_mat": RUBBER, "torso_mat": RUBBER, "arm": dk, "arm_mat": RUBBER,
@@ -475,14 +537,14 @@ def hero(hid, fine=False):
         for side, nm, jl in ((-1, "l", LLEG_L), (1, "r", LLEG_R)):
             K.part(jl, mat=LEATHER)
             PL(K, S["leg_" + nm], 0.5, 0.2, 0, 359.9, lt, thick=0.01, res=(5, 12), corner=0.0, trim=shade(lt, 0.75))
-        H = face(K, hc, hr, sk, mouth=False)
+        H = face(K, hc, hr, sk, mouth=False, iris=(40, 120, 110))
         K.part(HEAD, mat=CLOTH)
         K.skin([(0, ny - 0.03, 0.0, 0.085, 0.085, 0.08, 2.2), (0, ny + 0.01, 0.008, 0.108, 0.112, 0.1, 2.2),
                 (0, ny + 0.055, 0.012, 0.1, 0.108, 0.092, 2.2), (0, ny + 0.085, 0.012, 0.07, 0.08, 0.07, 2.2)],
                tn, n=16, sub=3, caps=(False, False))  # the scarf, rolled round the neck
         K.plate(H, 0.1, 0.44, -96, 96, tn, lift=0.002, thick=0.012, res=(5, 12), corner=4.0, trim=shade(tn, 0.85))  # and up over the nose
         K.plate(Ct, -0.38, 0.25, 196, 232, tn, lift=0.03, thick=0.01, res=(6, 3), solid=True, corner=6.0)
-        hair_cap(K, hc, hr, (50, 40, 36), front=0.5, back=-0.3)
+        hair_cap(K, hc, hr, (50, 40, 36), front=0.5, back=-0.3, lk=((0.36, 7, 75), (0.46, 6, 60)), lk_size=0.8, lk_back=True)
         K.m(LEATHER)
 
         def crown(bx, by, bz):
@@ -594,8 +656,8 @@ def hero(hid, fine=False):
             K.blob((side * hip, KNEE_Y, 0.088), (0.056, 0.062, 0.032), og, p=2.8, k=4, gloss=0.5)
             K.m(LEATHER)
             PL(K, L, 0.46, 0.2, -95, 95, (48, 52, 50), thick=0.014, res=(5, 8), trim=og)
-        H = face(K, hc, hr, sk, brow=hair)
-        hair_cap(K, hc, hr, hair, front=0.5, back=-0.2, grow=1.05)
+        H = face(K, hc, hr, sk, brow=hair, iris=(110, 74, 40))
+        hair_cap(K, hc, hr, hair, front=0.5, back=-0.2, grow=1.05, lk=((0.6, 8, 160), (0.72, 7, 140)), lk_size=0.7)
         K.blob((0, hc[1] + hr * 0.95, hc[2] + hr * 0.1), (hr * 0.3, hr * 0.42, hr * 0.95), og, p=2.6, k=5, rot=(-0.12, 0, 0),
                gloss=0.4)  # the bright crest of hair
         K.part(HEAD, mat=LEATHER)
@@ -645,7 +707,8 @@ def hero(hid, fine=False):
             K.part(jl, mat=RUBBER)
             PL(K, S["leg_" + nm], 0.5, 0.2, 0, 359.9, wh, thick=0.01, res=(5, 12), corner=0.0, trim=mt)
         H = face(K, hc, hr, sk, eyes=False)
-        hair_cap(K, hc, hr, hair, front=0.46, back=-0.72, grow=1.1, fringe=0.25)
+        hair_cap(K, hc, hr, hair, front=0.46, back=-0.72, grow=1.1, fringe=0.25,
+                 lk=((0.56, 9, 150), (0.7, 9, 150), (0.82, 7, 130), (0.93, 4, 100)))
         K.blob((0, hc[1] + hr * 0.95, hc[2] - hr * 0.72), (hr * 0.4, hr * 0.4, hr * 0.4), hair, p=2.2, k=4, gloss=0.35)  # a bun
         K.part(HEAD, mat=GLASS)
         K.plate(H, 0.49, 0.63, -76, 76, mt, lift=0.012, thick=0.01, res=(3, 10), trim=wh, emis=0.7, gloss=0.95, corner=5.0)
@@ -684,7 +747,7 @@ def hero(hid, fine=False):
             K.part(jl, mat=LEATHER)
             PL(K, S["leg_" + nm], 0.5, 0.2, 0, 359.9, nv, thick=0.01, res=(5, 12), corner=0.0, trim=gd, trim_gloss=0.9)
         H = face(K, hc, hr, sk, eyes=False, brow=hair)
-        hair_cap(K, hc, hr, hair, front=0.6, back=-0.25, grow=1.04)
+        hair_cap(K, hc, hr, hair, front=0.6, back=-0.25, grow=1.04, lk=((0.36, 7, 70), (0.46, 6, 60)), lk_size=0.8, lk_back=True)
         K.part(HEAD, mat=CLOTH)
 
         def cap(bx, by, bz):
@@ -700,7 +763,61 @@ def hero(hid, fine=False):
         K.m(GLASS).plate(H, 0.5, 0.62, -72, 72, (255, 236, 190), lift=0.012, thick=0.01, res=(3, 10), trim=gd, emis=0.8,
                          gloss=0.95, corner=5.0)
     gun(K, hid, K.piv[GUN])
+    if hi:
+        kit_hi(K, hid, S, hc, hr)
     return K
+
+
+def kit_hi(K, hid, S, hc, hr):
+    """The near model's extra kit: rivets on the armour, buckles on the belts and straps, pouches."""
+    T = S["torso"]
+
+    def rivets(y0, y1, a0, a1, out, col=(150, 156, 168)):
+        K.m(METAL)
+        for y in (y0, y1):
+            for a in (a0, a1):
+                u = T.uy(y)
+                p = T.at(u, a) + T.nrm(u, a) * out
+                K.ball(tuple(p), 0.0075, col, seg=8, rings=5, gloss=0.85)
+
+    if hid == "dozer":
+        K.part(CHEST)
+        rivets(1.235, 1.45, -62, 62, 0.034)
+        K.part(HIPS)
+        for sx in (-1, 1):
+            HR.pouch(K, (sx * 0.15, 1.03, -0.16), math.pi - sx * 0.5, (0.05, 0.05, 0.03), (70, 62, 54))
+    elif hid == "caldera":
+        K.part(CHEST)
+        rivets(1.215, 1.45, -66, 66, 0.036, (210, 140, 80))
+    elif hid == "flint":
+        K.part(CHEST)
+        HR.buckle(K, (-0.035, 1.32, 0.137), 0.03, 0.03, (214, 180, 120), face=(0.1, 0.25, 1.0), up=(0.55, 0.8, 0))
+        K.part(HIPS)
+        HR.pouch(K, (0.14, 1.03, 0.075), 0.55, (0.038, 0.042, 0.022), (150, 104, 70))
+        HR.pouch(K, (0.165, 1.03, -0.035), 1.9, (0.034, 0.04, 0.02), (150, 104, 70))
+    elif hid == "wren":
+        K.part(HIPS)
+        HR.buckle(K, (0, 1.1, 0.098), 0.04, 0.032, (90, 240, 255))
+        K.part(ULEG_R)
+        HR.pouch(K, (0.15, 0.8, 0.0), math.pi / 2, (0.04, 0.05, 0.02), (62, 52, 86), snap=(232, 72, 150))
+        HR.buckle(K, (0.16, 0.86, 0.0), 0.02, 0.016, (244, 244, 250), face=(1, 0, 0))
+    elif hid == "nitra":
+        K.part(CHEST)
+        HR.buckle(K, (0.15, 1.14, 0.105), 0.034, 0.03, (240, 150, 50), face=(0.4, 0.2, 1.0), up=(0.6, 0.8, 0))
+        K.part(HIPS)
+        for sx in (-1, 1):
+            HR.pouch(K, (sx * 0.11, 1.03, -0.13), math.pi - sx * 0.45, (0.04, 0.045, 0.024), (58, 66, 58),
+                     flap=(96, 172, 74), snap=(240, 150, 50))
+    elif hid == "tonic":
+        K.part(HIPS)
+        HR.pouch(K, (0.13, 1.03, 0.06), 1.15, (0.036, 0.04, 0.022), (250, 250, 244), flap=(118, 222, 190),
+                 snap=(150, 104, 230))
+    else:  # beacon
+        K.part(HIPS)
+        HR.pouch(K, (0.12, 1.03, -0.085), 2.25, (0.036, 0.042, 0.022), (52, 76, 170), flap=(40, 58, 140),
+                 snap=(242, 202, 92))
+        HR.pouch(K, (-0.12, 1.03, -0.085), -2.25, (0.036, 0.042, 0.022), (52, 76, 170), flap=(40, 58, 140),
+                 snap=(242, 202, 92))
 
 
 # --- first person: the weapon and both hands in the eye's axes, the trigger grip at the origin -------------------------
@@ -713,37 +830,52 @@ SLEEVE = {"dozer": ((244, 186, 44), PAINT, (255, 150, 40)), "caldera": ((200, 11
           "beacon": ((52, 76, 170), CLOTH, (242, 202, 92))}
 
 
+GRIP = {"dozer": "top", "caldera": "top", "flint": "under", "tonic": "under", "beacon": "under", "nitra": "vert",
+        "wren": "vert"}  # how the other hand holds the weapon: over a carry handle, under the fore-end, round a grip
+FORE_HALF = {"flint": (0.008, 0.028), "tonic": (0.0, 0.022), "beacon": (0.0, 0.024)}  # the fore-end: lift, half height
+
+
 def view(hid):
     K = Kit(fine=True)
+    K.hi = True  # the first-person weapon is always the near one
     b = RIGS["heroes"][hid]["build"]
     fx, fy, fz = b["fore"]
     hs = min(b["hand"], 1.3)
     gun(K, hid, (0.0, 0.0, 0.0), joint=0)  # one joint: the whole thing moves with the eye
     K.part(0)
     (g, gm), (s, sm, band) = GLOVE[hid], SLEEVE[hid]
+    armour = gm == METAL
 
-    def hand(at, wrist_from, thumb_side):
-        """A hand closed on a grip at ``at``: palm behind it, four fingers wrapped in front, the thumb over, and
-        the forearm running back out of the picture to ``wrist_from``."""
-        x, y, z = at
-        K.m(gm).blob((x, y, z - 0.03 * hs), (0.04 * hs, 0.048 * hs, 0.026 * hs), g, p=3.0, k=5)
-        for i in range(4):  # the fingers, one by one, curled round
-            fy_ = y + (0.036 - i * 0.024) * hs
-            K.blob((x - thumb_side * 0.004 * hs, fy_, z + 0.012 * hs), (0.043 * hs, 0.0115 * hs, 0.03 * hs), shade(g, 0.96),
-                   p=3.2, k=4)
-        K.blob((x + thumb_side * 0.036 * hs, y + 0.03 * hs, z + 0.0), (0.014 * hs, 0.016 * hs, 0.04 * hs), g, p=2.8, k=4,
-               rot=(0.2, 0, 0))
-        wx, wy, wz = wrist_from
-        w0 = (x, y - 0.012 * hs, z - 0.055 * hs)
-        mid = (w0[0] + (wx - w0[0]) * 0.4, w0[1] + (wy - w0[1]) * 0.4, w0[2] + (wz - w0[2]) * 0.4)
+    def arm(kc, d, o, side, wrist_from, curl, thumb):
+        """A hand with its knuckles at ``kc`` (see hires.hand for d and o), the sleeve running back out of the
+        picture to ``wrist_from``."""
+        d, o = Vector(d).normalized(), Vector(o).normalized()
+        w = Vector(kc) - d * (0.093 * hs)
         r = 0.036 * hs
+        K.m(gm)
+        HR.hand(K, w, d, o, side, hs, g, curl=curl, thumb=thumb, plate=shade(g, 1.12) if armour else None,
+                knuckles=shade(g, 0.8) if armour else None, cuff=r * 1.0, n=12)
+        w0 = w - d * (0.02 * hs)
+        far = Vector(wrist_from)
+        mid = w0 + (far - w0) * 0.4
         K.m(sm)
-        A = K.skin([w0 + (r * 0.95, r * 0.9, r * 0.9), mid + (r * 1.35, r * 1.3, r * 1.3), (wx, wy, wz, r * 1.7, r * 1.6, r * 1.6)],
-                   s, n=14, sub=4, front=(0, 1, 0), caps=(True, False))
-        K.m(gm).plate(A, 0.0, 0.14, 0, 359.9, shade(g, 0.85), lift=0.002, thick=0.006, res=(2, 14), corner=0.0)
-        K.m(PAINT).plate(A, 0.2, 0.27, 0, 359.9, band, lift=0.003, thick=0.006, res=(2, 14), corner=0.0,
+        A = K.skin([tuple(w0) + (r * 0.95, r * 0.9, r * 0.9), tuple(mid) + (r * 1.35, r * 1.3, r * 1.3),
+                    tuple(far) + (r * 1.7, r * 1.6, r * 1.6)], s, n=22, sub=6, front=(0, 1, 0), caps=(True, False),
+                   bump=HR.folds([(0.42, 200.0), (0.62, 160.0)], depth=0.005, width=0.05) if sm == CLOTH else None)
+        K.m(gm).plate(A, 0.0, 0.12, 0, 359.9, shade(g, 0.85), lift=0.002, thick=0.006, res=(2, 16), corner=0.0)
+        K.m(PAINT).plate(A, 0.2, 0.27, 0, 359.9, band, lift=0.003, thick=0.006, res=(2, 16), corner=0.0,
                          emis=1.0 if hid in ("dozer", "caldera", "wren", "tonic") else 0.0)
 
-    hand((0.0, -0.06, -0.005), (0.1, -0.3, -0.5), -1.0)
-    hand((fx, fy - (0.025 if fy < 0 else -0.01), fz), (-0.3, -0.36, -0.3), 1.0)
+    lean = -0.22  # the trigger grip's slant (gun(): grip)
+    t = (0.0, math.cos(lean), math.sin(lean))
+    arm((0.034, -0.05, 0.03), (0.0, -t[2], t[1]), (1, 0, 0), 1, (0.1, -0.3, -0.5), (1.75, 1.45, 0.6), 0.7)
+    kind = GRIP[hid]
+    if kind == "top":  # the palm over the carry handle, the fingers round it
+        yh = fy + (0.04 if hid == "caldera" else 0.035)
+        arm((fx + 0.014, yh + 0.012, fz + 0.02), (1, 0, 0), (0, 1, 0), -1, (-0.3, -0.36, -0.3), (1.6, 1.5, 0.6), 0.6)
+    elif kind == "under":  # the fore-end lying in the palm
+        lift, hh = FORE_HALF[hid]
+        arm((fx + 0.016, fy + lift - hh * 0.6, fz), (1, 0, 0.3), (0, -1, 0), -1, (-0.3, -0.36, -0.3), (1.3, 1.2, 0.6), 0.35)
+    else:  # round a fore grip (or, for the pistol, round the trigger hand)
+        arm((fx - 0.034, fy - 0.006, fz + 0.03), (0, 0, 1), (-1, 0, 0), -1, (-0.3, -0.36, -0.3), (1.75, 1.45, 0.6), 0.7)
     return K

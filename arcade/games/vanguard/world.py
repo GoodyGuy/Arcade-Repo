@@ -32,6 +32,7 @@ class World:
         self.room: list = md.room.astype(int).tolist()
         self.door: list = md.door.astype(int).tolist()
         self.has_slab = bool((md.sb < NO_SLAB / 2).any())
+        self.posts: list = [tuple(map(float, p)) for p in getattr(md, "posts", ())]
         self.room_owner: dict[int, int | None] = {}
         self.closed: set[int] = set()  # rooms whose doors are shut
         self.rows = (0, md.h)  # the rows of the map that are in play (control: one section a round)
@@ -82,6 +83,9 @@ class World:
                         return False
                     if rm != cur_room and owner.get(rm) != team:
                         return False
+        for px, py, pr, ptop in self.posts:  # a round tower: the cells inside it are smaller than its foot
+            if ptop > top and (x - px) ** 2 + (y - py) ** 2 < (pr + r) ** 2:
+                return False
         return True
 
     def ground(self, x: float, y: float, z: float, r: float, step: float = STEP) -> float:

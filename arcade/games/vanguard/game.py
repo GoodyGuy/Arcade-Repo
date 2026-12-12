@@ -760,7 +760,11 @@ class VanguardGame(ArcadeGame):
                 fov = math.radians(56)
             r.set_camera(*cam)
             rows, ms = scene.rows_and_meshes(rows)
-            img = r.render(w, h, fov, t, self._dpr(), rows, vignette=0.7, meshes=ms)
+            r.lod = 40.0  # the line-up is looked at close: the near models on every quality
+            try:
+                img = r.render(w, h, fov, t, self._dpr(), rows, vignette=0.7, meshes=ms)
+            finally:
+                r.lod = None
             p.drawImage(QPointF(0, 0), img)  # one pixel of the picture on one of the screen, never stretched
         except RuntimeError:
             g = QLinearGradient(0, 0, 0, h)
@@ -821,7 +825,11 @@ class VanguardGame(ArcadeGame):
         if m.area != self._fly_area:
             self._fly_area, self._fly_t0 = m.area, self.screen_t
         k = (self.screen_t - self._fly_t0) / FLY_TIME
-        return k if k < 1.0 else None
+        if k >= 1.0:
+            return None
+        if m.banners:  # the card says the round and the place: their banners would only follow it out
+            m.banners[:] = [b for b in m.banners if b[0] != m.md.name and not str(b[0]).startswith("ROUND ")]
+        return k
 
     @staticmethod
     def _fly_camera(m, me, k: float) -> tuple:  # noqa: ANN001

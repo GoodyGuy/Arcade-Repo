@@ -50,6 +50,7 @@ class MapData:
         self.glows: list = []  # their halos: (x, y, z, radius, r, g, b, strength)
         self.fx_rows: list = []  # see-through scenery
         self.meshes: list = []  # landmark meshes: (name, x, y, z, yaw, scale)
+        self.posts: list = []  # round solids a hero cannot walk into, besides the cells: (x, y, radius, top)
         self.escort_bonus = 0.0  # seconds a checkpoint adds on top of the usual bonus (a long track needs more)
         self.cart_rate = 1.0  # the cart's speed on this map, as a share of the usual
         self.overview = (0.0, 0.0, 30.0)  # where the menu's camera looks: (x, y, distance)

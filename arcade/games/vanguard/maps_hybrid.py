@@ -215,6 +215,7 @@ def amberfield() -> MapData:
     # ------------------------------------------------------------------------------------ things to look at -------
     if load_mesh("mill") is not None:
         md.meshes.append(("mill", 120.0, 12.0, 4.0, math.pi / 2 + 0.5, 1.0))
+        md.posts.append((120.0, 12.0, 3.3, 10.0))  # its round foot (3.35 m), which the cells inside only part fill
     else:
         b.add(M.windmill(120.0, 12.0, 4.0, (224, 210, 182), (170, 70, 52)))
     _glow(md, 120.0, 15.5, 6.5, (255, 204, 120), 12.0)

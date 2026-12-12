@@ -43,7 +43,8 @@ ENVIRONMENT KIT (headless Blender 5.3, envkit.py with kit.py)
   env_win_arch.npz - made for this game - envkit.py
   env_win_chalet.npz - made for this game - envkit.py
 
-HEROES AND FIRST-PERSON WEAPONS (headless Blender 5.3, heroes.py with kit.py; the rig is rig.json, export_rig.py)
+HEROES AND FIRST-PERSON WEAPONS (headless Blender 5.3, heroes.py and hires.py with kit.py; the rig is rig.json,
+export_rig.py; hero_<id>.npz is the light model drawn at a distance, hero_<id>_hi.npz the near one; nothing downloaded)
   hero_beacon.npz - made for this game - heroes.py
   hero_caldera.npz - made for this game - heroes.py
   hero_dozer.npz - made for this game - heroes.py
@@ -51,19 +52,27 @@ HEROES AND FIRST-PERSON WEAPONS (headless Blender 5.3, heroes.py with kit.py; th
   hero_nitra.npz - made for this game - heroes.py
   hero_tonic.npz - made for this game - heroes.py
   hero_wren.npz - made for this game - heroes.py
-  view_beacon.npz - made for this game - heroes.py
-  view_caldera.npz - made for this game - heroes.py
-  view_dozer.npz - made for this game - heroes.py
-  view_flint.npz - made for this game - heroes.py
-  view_nitra.npz - made for this game - heroes.py
-  view_tonic.npz - made for this game - heroes.py
-  view_wren.npz - made for this game - heroes.py
+  hero_beacon_hi.npz - made for this game - heroes.py, hires.py (build_assets.py group heroes_hi)
+  hero_caldera_hi.npz - made for this game - heroes.py, hires.py (build_assets.py group heroes_hi)
+  hero_dozer_hi.npz - made for this game - heroes.py, hires.py (build_assets.py group heroes_hi)
+  hero_flint_hi.npz - made for this game - heroes.py, hires.py (build_assets.py group heroes_hi)
+  hero_nitra_hi.npz - made for this game - heroes.py, hires.py (build_assets.py group heroes_hi)
+  hero_tonic_hi.npz - made for this game - heroes.py, hires.py (build_assets.py group heroes_hi)
+  hero_wren_hi.npz - made for this game - heroes.py, hires.py (build_assets.py group heroes_hi)
+  view_beacon.npz - made for this game - heroes.py, hires.py (hands with fingers)
+  view_caldera.npz - made for this game - heroes.py, hires.py (hands with fingers)
+  view_dozer.npz - made for this game - heroes.py, hires.py (hands with fingers)
+  view_flint.npz - made for this game - heroes.py, hires.py (hands with fingers)
+  view_nitra.npz - made for this game - heroes.py, hires.py (hands with fingers)
+  view_tonic.npz - made for this game - heroes.py, hires.py (hands with fingers)
+  view_wren.npz - made for this game - heroes.py, hires.py (hands with fingers)
 
 LANDMARKS AND THE CART (headless Blender 5.3, build_assets.py with kit.py)
   cart.npz - made for this game - build_assets.py
   clock.npz - made for this game - build_assets.py
   dome.npz - made for this game - build_assets.py
   idol.npz - made for this game - build_assets.py
+  mill.npz - made for this game - build_assets.py (the sails are joint 1; the game turns them)
 
 MAP PICTURES (the game's own renderer, make_previews.py)
   preview_frostline.png - made for this game - make_previews.py
