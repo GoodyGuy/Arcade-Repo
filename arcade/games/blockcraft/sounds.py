@@ -88,6 +88,7 @@ class Bank(SoundBank):
     first plays, and the least recently heard ones are let go."""
 
     MAX_LIVE = 120  # takes that keep a player (each is one voice)
+    muffle = 1.0  # everything is this much quieter (the ears under water: water2.py)
 
     def __init__(self, folder: Path | str | None = None) -> None:
         super().__init__()
@@ -218,7 +219,7 @@ class Bank(SoundBank):
         if not self._enabled or audio.is_muted():
             return
         try:
-            take, volume = self.pick(name, volume)
+            take, volume = self.pick(name, volume * self.muffle)
         except Exception:  # noqa: BLE001
             log.debug("blockcraft sound %s", name, exc_info=True)
             take = name if name in self._samples else None
@@ -330,6 +331,8 @@ def build(sfx) -> None:  # noqa: ANN001 - the game's SoundBank
         sfx.add(f"note{i}", note, 0.32)
     _voices(sfx)
     _newer(sfx)
+    _page2(sfx)
+    _stage2(sfx)
     _ambience(sfx)
     for name, (samples, volume, loop) in list(sfx._samples.items()):  # noqa: SLF001 - none may clip when written
         peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
@@ -472,6 +475,101 @@ def _newer(sfx) -> None:  # noqa: ANN001
                            tone(f / 2, 0.6, "sine", 0.2, attack=0.01, release=0.25, decay=2.5),
                            _soft(noise(0.6, 0.5, 9, seed=225 + k), 50) * 2.0) for k, f in enumerate(notes)])
         sfx.add(f"boss_{kind}", _soft(cue, 3), 0.6)
+
+
+def _page2(sfx) -> None:  # noqa: ANN001
+    """The things of the second page: bows and shields, the new machines, the tools of the farm, the creatures."""
+    t = lambda d: np.arange(int(d * RATE)) / RATE  # noqa: E731
+    twang = mix(tone(196, 0.32, "triangle", 0.4, decay=9), tone(392, 0.32, "sine", 0.15, decay=12),
+                _band(noise(0.05, 0.7, 40, seed=300), 1, 4))
+    sfx.add("bow", envelope(twang, 0.002, 0.12), 0.5)
+    sfx.add("bow_draw", envelope(_band(noise(0.45, 0.6, 1.5, seed=301), 6, 30) * 1.4 +
+                                 _sweep(140, 210, 0.45, "saw") * 0.05, 0.08, 0.1), 0.35)
+    sfx.add("hit_mark", envelope(_band(noise(0.09, 0.9, 30, seed=302), 2, 8) + tone(300, 0.09, "sine", 0.3, decay=30),
+                                 0.002, 0.04), 0.5)
+    sfx.add("shield", mix(_material("wood", 0.16, 0.9, 303), tone(160, 0.16, "sine", 0.35, decay=20)), 0.6)
+    sfx.add("break_wood", mix(_material("wood", 0.35, 0.9, 304), _band(noise(0.35, 0.8, 9, seed=305), 2, 7)), 0.7)
+    sfx.add("break_stone", mix(_material("stone", 0.35, 0.9, 306), _band(noise(0.35, 0.8, 9, seed=307), 1, 5)), 0.7)
+    sfx.add("chest_open", envelope(concat(_soft(_sweep(320, 150, 0.22, "saw", 0.08, 30), 6) * 0.25,
+                                          _material("wood", 0.12, 0.7, 308)), 0.01, 0.06), 0.5)
+    sfx.add("clack", concat(tone(1100, 0.015, "square", 0.25), _material("wood", 0.06, 0.6, 309)), 0.45)
+    sfx.add("fizz", envelope(_band(noise(0.7, 0.7, 4, seed=310), 1, 2) * 0.8, 0.01, 0.3), 0.4)
+    sfx.add("target", mix(tone(880, 0.25, "sine", 0.3, decay=10), tone(1320, 0.25, "sine", 0.15, decay=14),
+                          _material("cloth", 0.1, 0.7, 311)), 0.5)
+    bell = sum(tone(f, 2.2, "sine", a, decay=d) for f, a, d in ((523.3, 0.3, 1.2), (1046.5, 0.15, 1.8),
+                                                                (1567.9, 0.1, 2.4), (2637.0, 0.05, 3.5)))
+    sfx.add("bell", envelope(mix(bell, _band(noise(0.03, 0.6, 80, seed=312), 1, 3)), 0.002, 0.6), 0.6)
+    sfx.add("shear", concat(*[envelope(_band(noise(0.05, 0.9, 40, seed=313 + k), 1, 3), 0.002, 0.02)
+                              for k in range(2)]), 0.45)
+    slosh = _soft(noise(0.5, 0.8, 4, seed=315), 10) * 1.6 * (0.5 + 0.5 * np.sin(2 * np.pi * 7 * t(0.5)))
+    sfx.add("milk", envelope(slosh, 0.03, 0.15), 0.45)
+    # the creatures of the second page
+    bleat = _soft(_sweep(520, 440, 0.55, "saw", 0.09, 22), 6)
+    sfx.add("goat", envelope(bleat * 0.32, 0.03, 0.2), 0.5)
+    rattle = concat(*[envelope(_band(noise(0.03, 0.9, 50, seed=320 + k), 1, 3), 0.002, 0.012) for k in range(4)])
+    for kind in ("archer", "dust_archer", "frost_archer"):
+        sfx.add(kind, rattle * 0.6, 0.45)
+    growl = _soft(_sweep(96, 64, 0.9, "saw", 0.05, 8), 12) + _soft(noise(0.9, 0.5, 2, seed=325), 24) * 1.2
+    sfx.add("bear", envelope(np.clip(growl * 0.45, -1, 1), 0.08, 0.35), 0.6)
+    sfx.add("bee", envelope(_soft(_sweep(220, 236, 0.8, "saw", 0.02, 30), 3) * 0.12, 0.1, 0.25), 0.3)
+    sfx.add("crab", concat(*[envelope(_band(noise(0.025, 0.8, 60, seed=326 + k), 1, 2), 0.001, 0.01)
+                             for k in range(3)]) * 0.6, 0.35)
+    sfx.add("deer", envelope(_sweep(700, 520, 0.3, "sine", 0.04, 20) * 0.28, 0.02, 0.12), 0.4)
+    clicks = concat(*[envelope(_sweep(2600 + 200 * k, 3400, 0.04, "sine") * 0.25, 0.002, 0.015) for k in range(5)])
+    sfx.add("dolphin", concat(clicks, envelope(_sweep(1800, 3200, 0.3, "sine", 0.05, 25) * 0.25, 0.02, 0.1)), 0.4)
+    sfx.add("eagle", envelope(_soft(_sweep(2400, 1500, 0.7, "saw", 0.05, 40), 4) * 0.22, 0.03, 0.3), 0.4)
+    sfx.add("monkey", concat(*[envelope(_soft(_sweep(900 + 120 * k, 1300, 0.09, "saw"), 4) * 0.28, 0.005, 0.03)
+                               for k in range(4)]), 0.4)
+    sfx.add("scorpion", envelope(_band(noise(0.4, 0.9, 6, seed=330), 1, 2) * 0.9, 0.01, 0.15), 0.4)
+    sfx.add("shadecat", envelope(_soft(_sweep(600, 900, 0.5, "saw", 0.06, 8), 5) * 0.25 +
+                                 _band(noise(0.5, 0.4, 3, seed=331), 1, 4) * 0.5, 0.05, 0.2), 0.45)
+    sfx.add("snow_fox", envelope(_soft(_sweep(1300, 800, 0.22, "saw", 0.05, 30), 4) * 0.25, 0.01, 0.08), 0.4)
+    gulp = envelope(_soft(noise(0.35, 0.8, 6, seed=332), 18) * 1.6 + _sweep(240, 90, 0.35, "sine") * 0.3, 0.02, 0.12)
+    for kind in ("squid", "glow_squid", "angler", "turtle"):
+        sfx.add(kind, gulp, 0.35)
+    sfx.add("shark", envelope(_soft(noise(0.6, 0.8, 2, seed=333), 30) * 2.2, 0.08, 0.3), 0.4)
+    song = _sweep(180, 420, 2.2, "sine", 0.08, 1.5) * 0.3 + _sweep(90, 210, 2.2, "sine", 0.08, 1.5) * 0.2
+    sfx.add("whale", envelope(_soft(song, 6), 0.5, 0.8), 0.45)
+    # the chime block: twelve notes in each of four voices (the block under it picks the voice)
+    for n in range(12):
+        f = 369.99 * 2 ** (n / 12.0)  # F sharp up an octave, a semitone a step
+        sfx.add(f"note_harp{n}", mix(tone(f, 0.9, "triangle", 0.32, decay=4.5), tone(f * 2, 0.9, "sine", 0.08, decay=7)),
+                0.4)
+        sfx.add(f"note_bass{n}", mix(tone(f / 4, 0.7, "triangle", 0.45, decay=5), tone(f / 2, 0.7, "sine", 0.12, decay=8)),
+                0.45)
+        sfx.add(f"note_chime{n}", mix(tone(f * 2, 1.4, "sine", 0.25, decay=2.5), tone(f * 5.4, 1.4, "sine", 0.06, decay=5)),
+                0.4)
+        sfx.add(f"note_drum{n}", envelope(_band(noise(0.18, 0.8, 22, seed=340 + n), 1, 4) * 0.7 +
+                                          _sweep(f / 3, f / 6, 0.18, "sine") * 0.5, 0.002, 0.08), 0.45)
+
+
+def _stage2(sfx) -> None:  # noqa: ANN001
+    """Brewing, enchanting, the smith's block and the whetwheel, the settlers and their trades."""
+    t = lambda d: np.arange(int(d * RATE)) / RATE  # noqa: E731
+    sfx.add("gulp", envelope(_soft(noise(0.16, 0.8, 8, seed=360), 14) * 1.5 + _sweep(300, 140, 0.16, "sine") * 0.35,
+                             0.01, 0.06), 0.45)
+    bubbles = concat(*[envelope(_sweep(600 + 90 * k, 1100 + 120 * k, 0.05, "sine") * 0.22, 0.003, 0.03)
+                       for k in (0, 3, 1, 4, 2)])
+    sfx.add("brew", mix(bubbles, tone(880, 0.3, "sine", 0.12, decay=8)), 0.45)
+    sfx.add("glass", mix(_band(noise(0.25, 0.9, 60, seed=361), 1, 2) * 0.9, tone(2350, 0.25, "sine", 0.18, decay=14),
+                         tone(3120, 0.25, "sine", 0.12, decay=18)), 0.6)
+    shimmer = sum(tone(f, 1.2, "sine", 0.1, decay=2.5) for f in (659.3, 830.6, 987.8, 1318.5))
+    sfx.add("enchant", envelope(mix(shimmer * (0.6 + 0.4 * np.sin(2 * np.pi * 9 * t(1.2))),
+                                    _band(noise(1.2, 0.3, 2, seed=362), 1, 2) * 0.4), 0.05, 0.6), 0.5)
+    sfx.add("smith", concat(mix(_material("metal", 0.12, 0.9, 363), tone(1250, 0.12, "sine", 0.25, decay=22)),
+                            mix(_material("metal", 0.16, 0.8, 364), tone(940, 0.4, "sine", 0.2, decay=9))), 0.6)
+    sfx.add("whet", envelope(_band(noise(0.6, 0.8, 3, seed=365), 3, 14) * (0.6 + 0.4 * np.sin(2 * np.pi * 6 * t(0.6))),
+                             0.05, 0.2), 0.45)
+    sfx.add("trade_yes", concat(_soft(_sweep(380, 470, 0.12, "saw"), 6) * 0.22, _soft(_sweep(470, 560, 0.14, "saw"), 6)
+                                * 0.22), 0.45)
+    sfx.add("trade_no", _soft(_sweep(330, 240, 0.3, "saw", 0.04, 12), 6) * 0.24, 0.45)
+    for k in range(4):  # what settlers say to each other and to whoever comes near: a murmur, a few rising sounds
+        rng = np.random.default_rng(370 + k)
+        bits = [envelope(_soft(_sweep(float(rng.uniform(170, 260)), float(rng.uniform(200, 330)),
+                                      float(rng.uniform(0.07, 0.14)), "saw", 0.03, 18), 7) * 0.24, 0.01, 0.04)
+                for _ in range(int(rng.integers(2, 5)))]
+        sfx.add(f"settler{k}", concat(*bits), 0.4)
+    sfx.add("settler_hurt", envelope(_soft(_sweep(320, 200, 0.25, "saw", 0.05, 20), 6) * 0.3, 0.005, 0.08), 0.5)
 
 
 def _ambience(sfx) -> None:  # noqa: ANN001

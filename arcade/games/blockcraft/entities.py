@@ -126,13 +126,16 @@ class Player(Body):
     """The player: Minecraft's movement constants per 20 Hz tick."""
 
     EYE = 1.62
+    FLAT_EYE = 0.4  # lying flat (swimming, or in a gap too low to stand up in): the eyes, in a box 0.6 high
     pace = 1.0  # how fast for a player (brews, a shield held up)
     leap = 0.0  # added to a jump
     slowfall = False
     seen = 18.0  # from how far the creatures of the night notice them
     weight = 0.0  # 0 .. 1: how much the armour worn drags in water
-    swimming = False  # under water and making way (the stroke is drawn from this)
+    swim_boost = 1.0  # Seafoot boots: faster in the water (enchants.py)
+    swimming = False  # flat: making way under water or sprinting in it, or in a gap too low to stand (the stroke)
     climbing = False  # on a ladder or a vine
+    eye_s = EYE  # the eyes' height now: they go down to FLAT_EYE and back up over a few ticks
 
     def __init__(self, x: float, y: float, z: float) -> None:
         super().__init__(x, y, z)
@@ -147,8 +150,16 @@ class Player(Body):
         self.landed_fall = 0.0  # set when landing: the fall distance (damage, sounds)
         self.jumped = False
 
+    @property
+    def height(self) -> float:  # (flat it is as high as wide: through a gap one block high)
+        return 0.6 if self.swimming else 1.8
+
     def eye_height(self) -> float:
-        return self.EYE - (0.08 if self.sneaking and not self.flying else 0.0)
+        return self.eye_s - (0.08 if self.sneaking and not self.flying else 0.0)
+
+    def room_to_stand(self, world) -> bool:  # noqa: ANN001
+        hw = self.width / 2 - 0.01
+        return not world.solid_boxes(self.x - hw, self.y + 0.01, self.z - hw, self.x + hw, self.y + 1.79, self.z + hw)
 
     def tick(self, world, forward: float, strafe: float, jump: bool, sneak: bool, sprint: bool,  # noqa: ANN001
              creative: bool) -> None:
@@ -159,8 +170,11 @@ class Player(Body):
         self.sneaking = sneak and not self.flying
         forward *= 0.98
         strafe *= 0.98
+        was_swimming = self.swimming
         self.swimming = self.climbing = False
-        if self.sneaking and not self.in_water:
+        if was_swimming and not self.room_to_stand(world):
+            self.swimming = True  # too low here to stand up: still flat (on dry ground it crawls)
+        if (self.sneaking or self.swimming) and not self.in_water:
             forward *= 0.3
             strafe *= 0.3
         if forward <= 0 or self.sneaking or self.hit_wall and not self.flying:
@@ -186,13 +200,17 @@ class Player(Body):
             under = self.in_water and bool(B.WATERY[world.get(math.floor(self.x), math.floor(self.y + self.EYE),
                                                               math.floor(self.z))])
             accel = (0.034 if sprint and under and forward > 0 else 0.02) * (1.0 - 0.35 * self.weight) * \
-                min(self.pace, 1.5)
+                min(self.pace, 1.5) * (self.swim_boost if self.in_water else 1.0)
             if under and forward > 0:  # a stroke goes where the eyes look
                 pt = math.radians(self.pitch)
                 self.vy -= math.sin(pt) * accel * forward * 0.8
                 forward *= max(0.25, math.cos(pt))
-                self.swimming = True
                 self.sprinting = sprint
+            # the stroke: begun with the eyes under (or sprinting with the chest in the water), and kept at the top
+            # while the body is still in the water (a swimmer bobs up to breathe: that must not break the stroke)
+            if forward > 0 and self.in_water and (under or (was_swimming or sprint) and bool(B.WATERY[world.get(
+                    math.floor(self.x), math.floor(self.y + (0.3 if was_swimming else 0.9)), math.floor(self.z))])):
+                self.swimming = True
             if jump:
                 self.vy += 0.04  # up, and treading water at the top
             elif sneak and self.in_water:
@@ -250,6 +268,8 @@ class Player(Body):
             self.bob += (min(dist * 20 / 4.3, 1.0) - self.bob) * 0.4
         else:
             self.bob *= 0.6
+        eye = self.FLAT_EYE if self.swimming else self.EYE
+        self.eye_s = eye if abs(eye - self.eye_s) < 0.02 else self.eye_s + (eye - self.eye_s) * 0.4
 
 
 # --- models ------------------------------------------------------------------------------------------------------
@@ -580,8 +600,8 @@ MOB_HEALTH = {"pig": 10, "cow": 10, "sheep": 8, "zombie": 20, "chicken": 4, "fis
               "polar_bear": 30, "camel": 24, "frog": 4, "parrot": 5, "mummy": 24, "wight": 18}
 MOB_DROPS = {"pig": [(B.PORK, 1, 3)], "cow": [(B.BEEF, 1, 3)], "sheep": [(B.WOOL, 1, 1)],
              "zombie": [(B.ROTTEN_FLESH, 0, 2)], "chicken": [(B.CHICKEN, 1, 1), (B.FEATHER, 0, 2)],
-             "fish": [(B.FISH, 1, 1)], "spider": [(B.STRING, 0, 2)], "slime": [(B.SLIME_BALL, 0, 2)],
-             "cinder": [(B.COAL, 0, 2)], "wyrm": [(B.GEM, 12, 16), (B.DIAMOND, 5, 8), (B.GOLD_INGOT, 6, 10)],
+             "fish": [(B.FISH, 1, 1)], "spider": [(B.STRING, 0, 2), (B.SPIDER_EYE, 0, 1)],
+             "slime": [(B.SLIME_BALL, 0, 2)], "cinder": [(B.COAL, 0, 2), (B.EMBER_DUST, 0, 2)], "wyrm": [(B.GEM, 12, 16), (B.DIAMOND, 5, 8), (B.GOLD_INGOT, 6, 10)],
              "rabbit": [(B.RAW_RABBIT, 1, 1), (B.RABBIT_HIDE, 0, 1)], "horse": [(B.LEATHER, 0, 2)],
              "polar_bear": [(B.FISH, 0, 2), (B.LEATHER, 0, 1)], "camel": [(B.LEATHER, 0, 2)],
              "frog": [(B.SLIME_BALL, 0, 1)], "parrot": [(B.FEATHER, 1, 2)],
@@ -640,6 +660,7 @@ GRUDGE = {"polar_bear"}  # struck, these strike back
 GLOWERS: set = set()  # these are drawn lit whatever the light on them
 JUMP: dict = {}  # kind -> how hard it jumps at a step in its way (0.42: one block)
 RIDEABLE = {"horse", "bison"}  # these take a saddle
+THINGS: set = set()  # kinds in the list of creatures that are things: a boat, a cart, the float on a line
 
 
 def look_of(m) -> str:  # noqa: ANN001 - a Mob
@@ -698,6 +719,11 @@ class Mob(Body):
     """An animal or a zombie."""
 
     gone = False  # taken out of the world without a trace (a blastcap that burst)
+    fx_pace = 1.0  # a potion of speed or slowness on it (brewing.py)
+    fx: dict | None = None  # the effects on it: name -> [seconds left, level]
+    plunder = 0  # struck with a Plunder sword: more drops (enchants.py)
+    asleep = False  # a settler lying in its bed: it neither thinks nor moves (settlers.py)
+    gaze = 6.0  # how near a player must be for it to stand and look at them (a settler at work: nearer)
 
     def __init__(self, kind: str, x: float, y: float, z: float, rng: np.random.Generator) -> None:
         super().__init__(x, y, z)
@@ -795,6 +821,8 @@ class Mob(Body):
             self.vy -= 0.08
             self.move(world, 0, self.vy, 0)
             return events
+        if self.asleep:
+            return events
         brain = BRAINS.get(self.kind)
         if brain is not None:  # the ones that fly, hunt under water or rule a realm (bestiary.py)
             brain(self, world, player, day, events)
@@ -871,7 +899,7 @@ class Mob(Body):
                 forward = 1.0 if self.moving else 0.0
                 # look at a nearby player
                 self.head_pitch = 0.0
-                if dist < 6 and not self.moving:
+                if dist < self.gaze and not self.moving:
                     self.target_yaw = math.degrees(math.atan2(-dx, dz))
                 if self.home is not None:  # never far from home
                     hx, hz = self.home[0] - self.x, self.home[2] - self.z
@@ -908,7 +936,7 @@ class Mob(Body):
             elif self.kind == "parrot" and self.on_ground and forward and self.rng.random() < 0.08:
                 self.vy = 0.5  # a flutter up
             slip = 0.546 if self.on_ground else 0.91
-            accel = speed * 0.3 if self.on_ground else 0.02
+            accel = speed * 0.3 * self.fx_pace if self.on_ground else 0.02  # (fx_pace: a potion on it, brewing.py)
             self.move_relative(0, forward, accel)
             self.move(world, self.vx, self.vy, self.vz)
             if self.on_ground:
@@ -1069,8 +1097,10 @@ class ItemEntity(Body):
         self.age += TICK
         self.delay -= TICK
         self.check_liquids(world)
-        if self.in_water:
-            self.vy += 0.005
+        if self.in_water:  # it floats: up to the top, where it lies and rides the current (water2.py)
+            self.vy = self.vy * 0.85 + 0.047
+            self.vx *= 0.92
+            self.vz *= 0.92
         self.move(world, self.vx, self.vy, self.vz)
         self.vy = (self.vy - 0.04) * 0.98
         f = 0.6 * 0.98 if self.on_ground else 0.98

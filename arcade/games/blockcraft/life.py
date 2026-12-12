@@ -233,8 +233,8 @@ class LifeMixin:
         """May this plant (or torch) stand at (x, y, z)? ``pos``: the block that was clicked."""
         w = self.world
         below, here = w.get(x, y - 1, z), w.get(x, y, z)
-        if block == B.TORCH:
-            return bool(B.SOLID[below] or B.SOLID[w.get(*pos)])
+        if block == B.TORCH:  # (on the side of a block it is a torch on the wall: machines2.place_block)
+            return bool(B.SOLID[below])
         if block in (B.SEAGRASS, B.KELP):
             return here == B.WATER and bool(B.SOLID[below] or below == block)
         if here != B.AIR and here not in _SOFT_PLANTS:

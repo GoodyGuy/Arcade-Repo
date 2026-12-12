@@ -262,6 +262,10 @@ def mob_boxes(m, a: float, light: np.ndarray, origin: tuple) -> np.ndarray:  # n
     inst[:, 7] = np.array([0.0, sw, -sw, m.head_pitch, arm, fist], F32)[L.part_kinds[look]]
     if m.death > 0:
         inst[:, 11] = min(m.death, 1.0) * math.pi / 2
+    elif m.asleep:  # a settler in bed: every part turned about the feet, on its back, the head behind (settlers.py)
+        inst[:, 8:11] += inst[:, 4:7]
+        inst[:, 4:7] = 0.0
+        inst[:, 7] = math.pi / 2
     if m.baby > 0:  # the young: the same animal, smaller
         inst[:, 4:7] *= BABY_SCALE
         inst[:, 8:11] *= BABY_SCALE
@@ -288,6 +292,16 @@ def mob_boxes(m, a: float, light: np.ndarray, origin: tuple) -> np.ndarray:  # n
         band[0, 12:15] = (3.4 / 16, 3.4 / 16, 0.6 / 16)
         band[0, 16:19] = np.asarray(tint) * np.array([1.0, 0.16, 0.14])
         inst = np.concatenate([inst, band])
+    if m.asleep and m.death <= 0:  # ... under a quilt of red wool, the head out
+        k = BABY_SCALE if m.baby > 0 else 1.0
+        quilt = inst[:1].copy()
+        quilt[0, 4:7] = 0.0
+        quilt[0, 7] = math.pi / 2
+        quilt[0, 8:11] = (0.0, 10.0 / 16 * k, 0.0)
+        quilt[0, 12:15] = (8.8 / 16 * k, 10.8 / 16 * k, 2.8 / 16 * k)
+        quilt[0, 15] = 0.0
+        quilt[0, 20:26] = B.FACE_TEX[B.WOOL + 14]
+        inst = np.concatenate([inst, quilt])
     if m.saddled:  # a saddle on its back: one more box, dark leather
         seat = inst[:1].copy()
         k = BABY_SCALE if m.baby > 0 else 1.0
@@ -453,7 +467,8 @@ const int FLIP[4] = int[4](1, 3, 0, 2);
 void main() {
     vec4 P = floor(a_pos * 255.0 + 0.5);
     vec4 D = floor(a_dat * 255.0 + 0.5);
-    int t = int(P.w), flags = int(D.y), id = gl_VertexID;
+    int t = int(P.w) + (P.y > 127.5 ? 256 : 0), flags = int(D.y), id = gl_VertexID;  // (shape 256 on: y's top bit)
+    P.y = mod(P.y, 128.0);
     if ((flags & 1) != 0) id = FLIP[id];
     float u = float(id & 1), v = float(id >> 1);
     vec3 p = P.xyz + O[t] + U[t] * u + V[t] * v + u_off;
@@ -487,7 +502,8 @@ const float AO[4] = float[4](0.42, 0.6, 0.8, 1.0);
 void main() {
     vec4 P = floor(a_pos * 255.0 + 0.5);
     vec4 D = floor(a_dat * 255.0 + 0.5);
-    int t = int(P.w), flags = int(D.y), id = gl_VertexID;
+    int t = int(P.w) + (P.y > 127.5 ? 256 : 0), flags = int(D.y), id = gl_VertexID;  // (shape 256 on: y's top bit)
+    P.y = mod(P.y, 128.0);
     if ((flags & 1) != 0) id = FLIP[id];
     float u = float(id & 1), v = float(id >> 1);
     vec3 p = P.xyz + O[t] + U[t] * u + V[t] * v + u_off;
@@ -981,7 +997,7 @@ class Renderer:
             top = 1
             for raw in data:
                 if raw:
-                    top = max(top, int(np.frombuffer(raw, np.uint8)[1::FACE_BYTES].max()) + 2)
+                    top = max(top, int((np.frombuffer(raw, np.uint8)[1::FACE_BYTES] & 127).max()) + 2)
             if top != entry[2]:
                 entry[2] = top
                 changed = True

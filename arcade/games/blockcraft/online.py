@@ -37,6 +37,7 @@ from app.arcade.games.blockcraft import book
 from app.arcade.games.blockcraft import entities as E
 from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft.bestiary import BOSSES, Shot
+from app.arcade.games.blockcraft.brewing import Alembic
 from app.arcade.games.blockcraft.entities import ANIMALS, TICK, BlockEntity, ItemEntity, Mob, Player
 from app.arcade.games.blockcraft.gear import OFF, armor_code
 from app.arcade.games.blockcraft.extras import CHEST_SLOTS, is_chest
@@ -45,12 +46,14 @@ from app.arcade.games.blockcraft.fluids import Water
 from app.arcade.games.blockcraft.life import REALM_NAMES, realm_key
 from app.arcade.games.blockcraft.render import Env
 from app.arcade.games.blockcraft.signals import Signals
+from app.arcade.games.blockcraft.stage2 import STAGE2_HOST, STAGE2_JOIN
 from app.arcade.games.blockcraft.sounds import material_of
 from app.arcade.games.blockcraft.world import World
 
 log = logging.getLogger(__name__)
 
-VERSION = 2  # of what is said over the wire: both sides must have the same
+VERSION = 5  # of what is said over the wire: both sides must have the same (3: joined players ride; 4: stage 2;
+# 5: a creature's coat and sleep)
 GAME_ID = "blockcraft"
 MAX_PLAYERS = 8
 GHOST_CHUNKS = 4  # the land the host keeps standing around a joined player
@@ -70,7 +73,7 @@ _OWN = ("player", "health", "inv", "fire", "sleep", "riding", "spawn", "hurt_coo
         "mouse_buttons", "use_click", "effects")
 # what is one realm's own (swapped into the game while the host ticks a realm in the background)
 _REALM = ("world", "dim", "mobs", "drops", "falling", "furnaces", "water", "signals", "chests", "shots", "waves",
-          "hazards", "heartseeds", "altar_charge", "hamlets_alive", "gen_spawn", "env")
+          "hazards", "heartseeds", "altar_charge", "hamlets_alive", "gen_spawn", "env", "alembics")
 
 
 def _player_model() -> list:
@@ -92,6 +95,11 @@ def _player_model() -> list:
 
 E.MODELS["player"], E.MOB_SIZE["player"], E.MOB_HEALTH["player"], E.MOB_SPEED["player"] = \
     _player_model(), (0.6, 1.8), 20, 0.2
+
+
+def _pose_bits(pose: int) -> int:
+    """A joined player's pose (shield, swimming, bow, eating) as the bits of a figure's flags (64 is the seat)."""
+    return ((pose & 7) << 3) | ((pose & 8) << 4)
 
 
 # --- checking what came over the wire -----------------------------------------------------------------------------
@@ -119,7 +127,7 @@ def _slot(v):  # noqa: ANN001, ANN201 - a stack [item, count, wear] or None
         return None
     if type(v) is not list or len(v) != 3 or type(v[0]) is not int or v[0] not in B.NAMES:
         raise ValueError
-    return [v[0], _i(v[1], 1, B.max_stack(v[0])), _i(v[2], 0, 1 << 30)]
+    return [v[0], _i(v[1], 1, B.max_stack(v[0])), _i(v[2], 0, 1 << 160)]  # (wear, enchants and a name: blocks.py)
 
 
 def clean_text(s, limit: int = CHAT_MAX) -> str:  # noqa: ANN001
@@ -255,8 +263,10 @@ class Ghost:
         self.mirror = net.Mirror()
         self.sounds: list = []
         self.sparks: list = []
-        self.view: tuple | None = None  # the chest or furnace they have open: (kind, place)
+        self.view: tuple | None = None  # the chest, furnace or alembic they have open: (kind, place)
         self.view_sent: list = []
+        self.view_fire: list = []
+        self.ench_seed = 0  # what the rune bench rolls its offers from for them (enchants.py)
         self.inv_seq = 0
         self.inv_base: list = []
         self.spawn_sent: tuple | None = None
@@ -265,7 +275,8 @@ class Ghost:
         self.t_chat = 0.0
         self.t_fix = 0.0
         self.jump_ok = True  # the next reported place may be anywhere (they were just put somewhere)
-        self.pose = 0  # bit 0 shield up, 1 swimming, 2 bow drawn (as they say; the others are shown it)
+        self.pose = 0  # bit 0 shield up, 1 swimming, 2 bow drawn, 3 eating (as they say; the others are shown it)
+        self.ride_in = (0.0, 0.0, False, False)  # in a saddle or a seat: forward, strafe, jump, sneak (as they say)
         self.bad = 0
         self.remote = Remote(pid, name, game.rng)
         self.own = {"player": self.body, "health": 20.0, "inv": self.inv, "fire": 0.0, "sleep": None, "riding": None,
@@ -304,6 +315,8 @@ class Ghost:
             self.body.yaw, self.body.pitch = float(look[0]), max(-90.0, min(90.0, float(look[1])))
         self.home = d.get("dim") if d.get("dim") in REALMS else "over"
         self.inv_base = self.inv.to_json()
+        es = d.get("ench_seed")
+        self.ench_seed = es if type(es) is int and 0 < es < (1 << 31) else int(game.rng.integers(1, 1 << 30))
 
     def data(self) -> dict:
         own, b = self.own, self.body
@@ -314,7 +327,8 @@ class Ghost:
                 "saturation": round(float(own["saturation"]), 1), "xp_total": int(own["xp_total"]),
                 "spawn": [round(v, 2) for v in own["spawn"]], "pos": dict(self.pos),
                 "dim": self.dim or (self.going or {}).get("dim") or self.home, "adv": list(self.adv),
-                "look": [round(b.yaw % 360, 1), round(b.pitch, 1)], "last": int(time.time())}
+                "look": [round(b.yaw % 360, 1), round(b.pitch, 1)], "last": int(time.time()),
+                "ench_seed": int(self.ench_seed)}
 
 
 class Remote(Mob):
@@ -325,7 +339,7 @@ class Remote(Mob):
         self.pid, self.name = pid, name
         self.to = (0.0, 0.0, 0.0, 0.0)
         self.held = self.off = self.armor = 0
-        self.sneak = self.block = self.swim = self.drawing = False
+        self.sneak = self.block = self.swim = self.drawing = self.seat = self.eating = False
         self.ping = 0
         self.dim = "over"
         self.fresh = True
@@ -335,6 +349,9 @@ class Remote(Mob):
         self.head_pitch = math.radians(max(-60.0, min(60.0, pitch)))
         self.held, self.sneak = held, bool(flags & 1)
         self.block, self.swim, self.drawing = bool(flags & 8), bool(flags & 16), bool(flags & 32)
+        self.seat = bool(flags & 64)  # (riding)
+        self.eating = bool(flags & 128)  # (a bite or a drink at the mouth)
+        self.height = 0.6 if self.swim else 1.8
         if flags & 2:
             self.attack_anim = 1.0
         self.health = 0.0 if flags & 4 else 20.0
@@ -419,6 +436,8 @@ class OnlineMixin:
         self._go: tuple | None = None
         self._hi: dict | None = None
         self._waiting = False
+        self._ride_nid = 0  # joined: the mount the host has us on (0: none)
+        self._ride_sent: list = []
         self._clock = QTimer(self)  # keeps an online game going while the arcade has this one paused
         self._clock.setInterval(16)
         self._clock.timeout.connect(self._clock_step)
@@ -640,7 +659,7 @@ class OnlineMixin:
         if own["spawn"] != g.spawn_sent:
             g.spawn_sent = own["spawn"]
             self._to(g, {"t": "spawn", "p": [round(v, 2) for v in own["spawn"]]})
-        own["riding"] = own["overlay"] = None
+        own["overlay"] = None
         now = g.inv.to_json()
         if now != g.inv_base:
             old = {e[0]: e[1:] for e in g.inv_base}
@@ -678,10 +697,11 @@ class OnlineMixin:
         w.changed, w.inbox = [], []
         sig = Signals()
         sig.full = self.container_full
+        sig.fill = self.comparator_fill
         st = {"world": w, "dim": dim, "mobs": [], "drops": [], "falling": [], "furnaces": {}, "water": Water(),
               "signals": sig, "chests": {}, "shots": [], "waves": [], "hazards": [], "heartseeds": {},
               "altar_charge": 0.0, "hamlets_alive": set(), "gen_spawn": w.gen.find_spawn(),
-              "env": Env(self.tod, self.time, dim)}
+              "env": Env(self.tod, self.time, dim), "alembics": {}}
         self.bg[dim] = {"st": st}
         with self._realm(dim):
             self._load_furnaces(r)
@@ -819,6 +839,7 @@ class OnlineMixin:
                     for _ in range(steps):
                         with self.acting(cast[0]):
                             self.world_tick()
+                        self._ghost_rides()
                 self._arrivals()
                 self._tell(now)
         if self.screen == "game":
@@ -912,9 +933,9 @@ class OnlineMixin:
         for m in self.mobs:
             if abs(m.x - bx) < VIEW and abs(m.z - bz) < VIEW and not m.gone:
                 flags = (m.baby > 0) | (m.saddled << 1) | (m.tame << 2) | ((m.hurt > 0) << 3) | \
-                    ((m.burning > 0) << 4) | ((m.attack_anim > 0) << 5) | (m.sitting << 6)
+                    ((m.burning > 0) << 4) | ((m.attack_anim > 0) << 5) | (m.sitting << 6) | (m.asleep << 7)
                 mobs[nid(m)] = [m.kind, q(m.x), q(m.y), q(m.z), int(m.yaw) % 360, max(0, math.ceil(m.health)),
-                                int(flags), int(m.flash * 5), int(m.swell * 10), int(m.phase)]
+                                int(flags), int(m.flash * 5), int(m.swell * 10), int(m.phase), int(m.skin) & 0xFF]
         for d in self.drops:
             if abs(d.x - bx) < 40 and abs(d.z - bz) < 40:
                 drops[nid(d)] = [q(d.x), q(d.y), q(d.z), d.item[0], d.item[1], d.item[2]]
@@ -933,7 +954,9 @@ class OnlineMixin:
             sw = self.swing if self._actor is None else self._actor.own["swing"]
             players["0"] = [q(p.x), q(p.y), q(p.z), int(p.yaw) % 360, int(p.pitch), inv.held[0] if inv.held else 0,
                             int(p.sneaking) | ((sw > 0.5) << 1) | ((hp <= 0) << 2) | (self.blocking << 3) |
-                            (p.swimming << 4) | ((self.draw > 0) << 5), armor_code(inv),
+                            (p.swimming << 4) | ((self.draw > 0) << 5) | ((self._actor is None and self.eat_time > 0) << 7) |
+                            ((self.riding if self._actor is None else self._actor.own["riding"]) is not None) << 6,
+                            armor_code(inv),
                             inv.slots[OFF][0] if inv.slots[OFF] else 0]
         for o in self.ghosts.values():
             if o is not g and o.dim == g.dim and not o.away:
@@ -941,7 +964,8 @@ class OnlineMixin:
                 players[str(o.pid)] = [q(b.x), q(b.y), q(b.z), int(b.yaw) % 360, int(b.pitch),
                                        o.inv.held[0] if o.inv.held else 0,
                                        int(b.sneaking) | ((now < o.swing_until) << 1) | ((o.own["health"] <= 0) << 2) |
-                                       (o.pose << 3), armor_code(o.inv), o.inv.slots[OFF][0] if o.inv.slots[OFF] else 0]
+                                       _pose_bits(o.pose) | ((o.own["riding"] is not None) << 6), armor_code(o.inv),
+                                       o.inv.slots[OFF][0] if o.inv.slots[OFF] else 0]
         return {"m": mobs, "d": drops, "f": falls, "s": shots, "w": waves, "h": hazards, "p": players}
 
     # --- hosting: a player comes, a player goes -----------------------------------------------------------------
@@ -975,9 +999,13 @@ class OnlineMixin:
         self.net_note(f"{name} joined the game")
 
     def _host_leave(self, pid: int) -> None:
-        g = self.ghosts.pop(pid, None)
+        g = self.ghosts.get(pid)
         if g is None:
             return
+        if g.own["riding"] is not None and g.dim is not None and self._actor is None:
+            with self._realm_of(g), self.acting(g):
+                self.dismount()
+        self.ghosts.pop(pid, None)
         players = self.record.get("players")
         if not isinstance(players, dict):
             players = self.record["players"] = {}
@@ -1128,10 +1156,17 @@ class OnlineMixin:
         elif t == "died":
             g.own["health"] = 0.0
             self.net_note(f"{g.name} {DEATHS.get(m.get('c'), 'died')}")
+        elif t == "rin":  # in a saddle or a seat: the keys they hold
+            v = m["i"]
+            if type(v) is not list or len(v) != 4:
+                raise ValueError
+            g.ride_in = (_f(v[0], -1, 1), _f(v[1], -1, 1), bool(v[2]), bool(v[3]))
         elif t == "vset":
             self._msg_vset(g, m)
         elif t == "vend":
             g.view = None
+        elif t in STAGE2_HOST:  # a drink, an enchant, a trade ... (stage2.py)
+            self.stage2_host_msg(g, t, m)
         elif t == "sync":  # their picture of what moves was spoilt: a whole one again (not more than once a second)
             now = time.monotonic()
             if now - g.t_fix > 1.0:
@@ -1149,6 +1184,10 @@ class OnlineMixin:
         if g.dim is None:
             return
         b, now = g.body, time.monotonic()
+        if g.own["riding"] is not None:  # in a saddle or a seat: where they are is the host's to say
+            b.yaw, b.pitch, g.t_pos = yaw % 360, pitch, now
+            g.inv.selected, g.own["health"] = sel, hp
+            return
         dt = max(now - g.t_pos, 0.02)
         step = math.dist((x, y, z), (b.x, b.y, b.z))
         sp = g.own["spawn"]
@@ -1162,12 +1201,14 @@ class OnlineMixin:
         b.x, b.y, b.z, b.yaw, b.pitch = x, y, z, yaw % 360, pitch
         b.sneaking, b.on_ground, b.flying, b.in_water = bool(flags & 1), bool(flags & 2), bool(flags & 4), \
             bool(flags & 8)
-        g.pose = (flags >> 4) & 7
+        g.pose = (flags >> 4) & 15
         b.swimming = bool(g.pose & 2)
+        b.eye_s = b.FLAT_EYE if b.swimming else b.EYE  # (lying flat: their box and eyes are low, as on their side)
         g.inv.selected = sel
         g.own["health"] = hp
         g.remote.put(x, y, z, yaw % 360, pitch, g.inv.held[0] if g.inv.held else 0,
-                     (flags & 1) | ((now < g.swing_until) << 1) | ((hp <= 0) << 2))
+                     (flags & 1) | ((now < g.swing_until) << 1) | ((hp <= 0) << 2) | _pose_bits(g.pose))
+        g.remote.armor, g.remote.off = armor_code(g.inv), g.inv.slots[OFF][0] if g.inv.slots[OFF] else 0
 
     def _msg_sub(self, g: Ghost, m: dict) -> None:
         add, drop = m.get("a", []), m.get("d", [])
@@ -1268,7 +1309,7 @@ class OnlineMixin:
             raise ValueError
         kind, pos = g.view
         with self._realm_of(g):
-            slots = self.chests.get(pos) if kind == "che" else getattr(self.furnaces.get(pos), "slots", None)
+            slots = self._box_of(kind, pos)
             if slots is None:
                 return
             for row in rows:
@@ -1279,9 +1320,17 @@ class OnlineMixin:
                 if k < len(g.view_sent):
                     g.view_sent[k] = row[1]
 
+    def _box_of(self, kind: str, pos: tuple) -> list | None:
+        """The slots of the chest, furnace or alembic at ``pos`` (None: none there)."""
+        if kind == "che":
+            return self.chests.get(pos)
+        return getattr((self.furnaces if kind == "fur" else self.alembics).get(pos), "slots", None)
+
     def _view_open(self, g: Ghost, kind: str, pos: tuple) -> None:
         if kind == "che":
             slots = self.chest_slots(pos)
+        elif kind == "alc":
+            slots = self.alembics.setdefault(pos, Alembic()).slots
         else:
             slots = self.furnaces.setdefault(pos, I.Furnace()).slots
         if slots is None:
@@ -1290,6 +1339,9 @@ class OnlineMixin:
         self._to(g, {"t": "view", "k": kind, "p": list(pos), "s": g.view_sent, "f": self._fire_of(kind, pos)})
 
     def _fire_of(self, kind: str, pos: tuple) -> list:
+        if kind == "alc":  # (the alembic: how far the brew is, the brews its fuel has left)
+            a = self.alembics.get(pos)
+            return [round(a.time, 1), a.fuel, 0] if a is not None else []
         f = self.furnaces.get(pos) if kind == "fur" else None
         return [round(f.burn, 1), round(f.burn_total, 1), round(f.progress, 1)] if f is not None else []
 
@@ -1297,15 +1349,17 @@ class OnlineMixin:
         """Last write wins, slot by slot: what changed in the chest or furnace a joined player has open."""
         kind, pos = g.view
         b = self.world.get(*pos)
-        slots = self.chests.get(pos) if kind == "che" else getattr(self.furnaces.get(pos), "slots", None)
-        if slots is None or not (is_chest(b) if kind == "che" else B.FURNACE <= b < B.FURNACE + 8):
+        slots = self._box_of(kind, pos)
+        if slots is None or not (is_chest(b) if kind == "che" else b == B.ALEMBIC if kind == "alc" else
+                                 B.FURNACE <= b < B.FURNACE + 8):
             g.view = None
             self._to(g, {"t": "vend"})
             return
         now = _dense(slots)
         rows = [[k, now[k]] for k in range(len(now)) if k >= len(g.view_sent) or now[k] != g.view_sent[k]]
         fire = self._fire_of(kind, pos)
-        if rows or (fire and (fire[0] > 0 or fire[2] > 0)):
+        if rows or (fire and (fire[0] > 0 or fire[2] > 0 or kind == "alc" and fire != g.view_fire)):
+            g.view_fire = fire
             g.view_sent = now
             self._to(g, {"t": "vupd", "c": rows, "f": fire})
 
@@ -1485,13 +1539,65 @@ class OnlineMixin:
             self._view_open(g, "che", self.chest_pos)
         elif name == "furnace" and self.furnace_pos is not None:
             self._view_open(g, "fur", self.furnace_pos)
+        elif name == "brew" and self.alembic_pos is not None:
+            self._view_open(g, "alc", self.alembic_pos)
         return True
 
     def mount(self, horse: Mob, quiet: bool = False) -> None:
-        if self._actor is not None or self.joined:
-            self.say("Only the host can ride for now")
-            return
+        if self.joined:
+            return  # (the host seats a joined player and says so: "ride")
+        g = self._actor
+        if any(o.own["riding"] is horse for o in self.ghosts.values()):
+            return  # (somebody else's seat; while we act as one of them, their slot holds the host's)
         super().mount(horse, quiet)
+        if g is not None and self.riding is horse:
+            g.ride_in = (0.0, 0.0, False, False)
+            self._to(g, {"t": "ride", "m": int(self._nid(horse))})
+
+    def dismount(self) -> None:
+        g, m = self._actor, self.riding
+        if self.joined and m is not None:  # ask to get down; until the host says so, down here already
+            self._say_host({"t": "rin", "i": [0, 0, 0, 1]})
+            self._ride_nid = 0
+        super().dismount()
+        if g is not None and m is not None and self.riding is None:
+            b = g.body
+            g.jump_ok = True
+            self._to(g, {"t": "ride", "m": 0, "p": [round(b.x, 2), round(b.y, 2), round(b.z, 2)]})
+
+    def ride_tick(self, forward: float, strafe: float, jump: bool, sneak: bool) -> None:
+        if not self.joined:
+            super().ride_tick(forward, strafe, jump, sneak)
+            return
+        m, p = self.riding, self.player  # joined: the host moves the mount; here the view sits on it and steers
+        p.remember()
+        p.prev_walked, p.prev_bob = p.walked, p.bob
+        p.sprinting = p.sneaking = p.jumped = p.on_ground = False
+        last = getattr(self, "_ride_yaw", None)
+        if last is not None and last[0] is m and m.kind != "horse":
+            p.yaw += (m.yaw - last[1] + 180) % 360 - 180  # the view goes round with the boat or the cart
+        self._ride_yaw = (m, m.yaw)
+        self._seat()
+        p.in_water = False
+        now = [round(float(forward), 2), round(float(strafe), 2), int(bool(jump)), int(bool(sneak))]
+        if now != self._ride_sent or self.tick_count % 10 == 0:
+            self._ride_sent = now
+            self._say_host({"t": "rin", "i": now})
+
+    def _ghost_rides(self) -> None:
+        """The joined players in a saddle or a seat, in the realm in hand: their mount goes as they steer it."""
+        if self._actor is not None:
+            return
+        for g in list(self.ghosts.values()):
+            if g.own["riding"] is None or g.dim != self.dim or g.away:
+                continue
+            lean, zoom = self._lean, self.ride_zoom  # (the host's own view is not theirs)
+            with self.acting(g):
+                self.ride_tick(*g.ride_in)
+            self._lean, self.ride_zoom = lean, zoom
+            b = g.body
+            g.remote.put(b.x, b.y, b.z, b.yaw % 360, b.pitch, g.inv.held[0] if g.inv.held else 0,
+                         ((time.monotonic() < g.swing_until) << 1) | _pose_bits(g.pose) | 64)
 
     def _die(self) -> None:
         super()._die()
@@ -1694,15 +1800,30 @@ class OnlineMixin:
             self.say(f"Travelling to {REALM_NAMES.get(m.get('dim'), 'another realm')}...", 8.0)
         elif t == "stay":
             self._waiting = False
+        elif t == "ride":
+            nid = _i(m["m"], 0, 1 << 40)
+            self._ride_nid = nid
+            if nid == 0:
+                self.riding, self._ride_sent = None, []
+                self.ride_zoom, self._lean = 1.0, 0.0
+                if _is_place(m.get("p")):
+                    p.x, p.y, p.z = float(m["p"][0]), _f(m["p"][1], -64, 400), float(m["p"][2])
+                    p.vx = p.vy = p.vz = 0.0
+                    p.fall = 0.0
+                    p.remember()
+            else:
+                self._ride_find()
         elif t == "view":
             self._join_view(m)
         elif t == "vupd":
             self._join_vupd(m)
         elif t == "vend":
-            if self._view is not None and self.overlay in ("chest", "furnace"):
+            if self._view is not None and self.overlay in ("chest", "furnace", "brew"):
                 self._view = None
                 self.close_container()
             self._view = None
+        elif t in STAGE2_JOIN:
+            self.stage2_join_msg(t, m)
         else:
             raise ValueError
 
@@ -1817,7 +1938,7 @@ class OnlineMixin:
             if now - t["pos"] >= 0.055:
                 t["pos"] = now
                 flags = int(p.sneaking) | (p.on_ground << 1) | (p.flying << 2) | (p.in_water << 3) | \
-                    (self.blocking << 4) | (p.swimming << 5) | ((self.draw > 0) << 6)
+                    (self.blocking << 4) | (p.swimming << 5) | ((self.draw > 0) << 6) | ((self.eat_time > 0) << 7)
                 c.send({"t": "p", "v": [round(p.x, 2), round(p.y, 2), round(p.z, 2), round(p.yaw % 360, 1),
                                         round(p.pitch, 1), flags, self.inv.selected, round(max(self.health, 0.0), 1)]})
             if now - t["inv"] >= 0.1:
@@ -1828,6 +1949,8 @@ class OnlineMixin:
                     self._me_sent = me
                     c.send({"t": "me", "food": me[0], "sat": me[1], "xp": me[2]})
                 self._join_box()
+            if self._ride_nid and self.riding is None:
+                self._ride_find()
             if now - t["sub"] >= 0.25:
                 t["sub"] = now
                 self._join_subs()
@@ -1841,6 +1964,9 @@ class OnlineMixin:
                             e.death += dt
                         e.hurt = max(0.0, e.hurt - dt)
                     e.attack_anim = max(0.0, e.attack_anim - dt * 4)
+            if self.riding is not None:  # the seat goes with the mount as it glides, frame by frame, not a tick behind
+                self._seat()
+                p.remember()
             self._trail_acc = getattr(self, "_trail_acc", 0.0) + dt
             if self._trail_acc >= TICK:  # a wyrm's body follows where its head has been
                 self._trail_acc = 0.0
@@ -1858,6 +1984,14 @@ class OnlineMixin:
                 s.y += s.vy * dt * 20
                 s.z += s.vz * dt * 20
         c.flush()
+
+    def _ride_find(self) -> None:
+        """The mount the host has us on, as mirrored here (it may come a moment after the word)."""
+        e = self._by_id["m"].get(str(self._ride_nid)) if self._ride_nid else None
+        if e is not None and self.riding is not e:
+            self.riding, self._ride_yaw = e, None
+            e.ridden = True
+            self.player.flying = False
 
     def _join_inv(self) -> None:
         now = [self.inv.to_json(), self.inv.armor_json(), self.inv.selected, self._inv_seq]
@@ -1932,6 +2066,8 @@ class OnlineMixin:
             if flags & 32:
                 m.attack_anim = 1.0
             m.flash, m.swell, m.phase = _i(row[7], 0, 50) / 5, _i(row[8], 1, 100) / 10, _i(row[9], 0, 9)
+            m.asleep = bool(flags & 128)
+            m.skin = _i(row[10], 0, 255) if len(row) > 10 else 0
 
         def drop_new(row: list) -> ItemEntity:
             d = ItemEntity(_f(row[0]), _f(row[1], -64, 400), _f(row[2]), [0, 1, 0], 0.0, 0.0, 0.0, 0.0)
@@ -1966,8 +2102,8 @@ class OnlineMixin:
         def player_set(r: Remote, row: list) -> None:
             r.pid = r.nid
             r.put(_f(row[0]), _f(row[1], -64, 400), _f(row[2]), _f(row[3], 0, 360), _f(row[4], -90, 90),
-                  _i(row[5], 0, 1 << 20), _i(row[6], 0, 63))
-            r.armor, r.off = _i(row[7], 0, 255), _i(row[8], 0, 1 << 20)
+                  _i(row[5], 0, 1 << 20), _i(row[6], 0, 255))
+            r.armor, r.off = _i(row[7], 0, 1023), _i(row[8], 0, 1 << 20)
 
         self.mobs = sync("m", mob_new, mob_set)
         self.drops = sync("d", drop_new, drop_set)
@@ -1981,7 +2117,7 @@ class OnlineMixin:
         try:
             self.waves = [[_f(w[0]), _f(w[1]), _f(w[2]), _f(w[3], 0, 200), 99.0, 0.0] for w in (waves or [])[:32]]
             self.hazards = [[h[0], _f(h[1]), _f(h[2]), _f(h[3]), 1.0 if h[4] else 0.0, 0.3, 0.0, _f(h[5]), _f(h[6])]
-                            for h in (hazards or [])[:64] if h[0] in ("roots", "vent", "bolt")]
+                            for h in (hazards or [])[:64] if h[0] in ("roots", "vent", "bolt", "cloud")]
         except _BAD:
             self.waves, self.hazards = [], []
         if self.target_mob is not None and self.target_mob not in self.mobs:
@@ -2040,10 +2176,21 @@ class OnlineMixin:
             self._fire(f, m.get("f"))
             self.furnace_pos = pos
             self._view_sent = _dense(f.slots)
+        elif kind == "alc":
+            a = self.alembics[pos] = Alembic()
+            a.slots = _slots(m["s"], 5)
+            self._brew_state(a, m.get("f"))
+            self.alembic_pos = pos
+            self._view_sent = _dense(a.slots)
         else:
             raise ValueError
         self._view = (kind, pos)
-        self.open_overlay("chest" if kind == "che" else "furnace")
+        self.open_overlay({"che": "chest", "fur": "furnace", "alc": "brew"}[kind])
+
+    @staticmethod
+    def _brew_state(a, row) -> None:  # noqa: ANN001
+        if type(row) is list and len(row) == 3:
+            a.time, a.fuel = _f(row[0], 0, 100), _i(row[1], 0, 100)
 
     @staticmethod
     def _fire(f, row) -> None:  # noqa: ANN001
@@ -2054,7 +2201,7 @@ class OnlineMixin:
         if self._view is None:
             return None
         kind, pos = self._view
-        return self.chests.get(pos) if kind == "che" else getattr(self.furnaces.get(pos), "slots", None)
+        return self._box_of(kind, pos)
 
     def _join_vupd(self, m: dict) -> None:
         slots = self._box_slots()
@@ -2066,16 +2213,18 @@ class OnlineMixin:
             self._view_sent[k] = row[1]
         if self._view[0] == "fur":
             self._fire(self.furnaces[self._view[1]], m.get("f"))
+        elif self._view[0] == "alc":
+            self._brew_state(self.alembics[self._view[1]], m.get("f"))
 
     def _join_box(self) -> None:
         """The chest or furnace open here: tell the host the slots this player changed; say when it is shut."""
         slots = self._box_slots()
         if slots is None:
             return
-        if self.overlay not in ("chest", "furnace"):
+        if self.overlay not in ("chest", "furnace", "brew"):
             kind, pos = self._view
             self._view = None
-            (self.chests if kind == "che" else self.furnaces).pop(pos, None)
+            {"che": self.chests, "fur": self.furnaces, "alc": self.alembics}[kind].pop(pos, None)
             self._say_host({"t": "vend"})
             return
         now = _dense(slots)
@@ -2089,6 +2238,8 @@ class OnlineMixin:
     def world_tick(self) -> None:
         if not self.joined:
             super().world_tick()
+            if self.ghosts:
+                self._ghost_rides()
             return
         p, t = self.player, self.tick_count
         self._portal_tick()
@@ -2183,15 +2334,18 @@ class OnlineMixin:
             if not sneak and b == B.CRAFTING_TABLE:  # (what needs no world is done here)
                 self.open_overlay("crafting")
                 return
-            if not sneak and b == B.RUNE_BENCH:
+            if not sneak and b in (B.RUNE_BENCH, B.SMITH_BLOCK, B.WHETWHEEL):  # (worked here, on what they carry)
                 if fresh:
-                    self.open_overlay("runes")
+                    self.bench_pos = pos
+                    self.open_overlay({B.RUNE_BENCH: "runes", B.SMITH_BLOCK: "smith", B.WHETWHEEL: "whet"}[b])
+                    if b == B.RUNE_BENCH and not self._ench_seed:
+                        self._say_host({"t": "ench", "n": 0})  # (what does the bench offer me?)
                 return
             plain = sneak or not (b in B.SIGNAL_BLOCKS or b in B.MACHINE_BLOCKS or b in B.USE2 or is_chest(b) or
                                   B.FURNACE <= b < B.FURNACE + 8 or b in (B.BED, B.TNT, B.HEARTSEED, B.EMBER_ALTAR,
                                                                          B.STORM_ALTAR, B.DEEP_GATE, B.SKY_GATE))
             if plain and held is not None and B.is_block(held[0]) and held[0] in B.PLACEABLE and \
-                    held[0] not in (B.REDSTONE, B.DOOR) and B.hoe_material(held[0]) is None:
+                    held[0] not in (B.REDSTONE, B.DOOR, B.IRON_DOOR, B.COMPARATOR) and B.hoe_material(held[0]) is None:
                 pred = self._foresee(pos, normal, held[0])
         if m is None and pos is None and (held is None or held[0] not in (B.BUCKET, B.WATER_BUCKET, *B.AIR_USE)):
             return

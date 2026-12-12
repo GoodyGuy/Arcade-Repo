@@ -21,7 +21,7 @@ from app.arcade.games.blockcraft.entities import TICK, BlockEntity
 from app.arcade.games.blockcraft.life import REALM_NAMES, realm_key
 from app.arcade.games.blockcraft.signals import PLATE_STEPS
 
-FACED = frozenset({B.PISTON, B.STICKY_PISTON, B.OBSERVER, B.REPEATER})  # placed the way the player looks
+FACED = frozenset({B.PISTON, B.STICKY_PISTON, B.OBSERVER, B.REPEATER, B.DROPPER, B.DISPENSER})  # set the way looked
 _PISTON = [(b - B.PISTON) % 6 if b in B.PISTONS or b in B.STICKY_PISTONS else -1 for b in range(B.NB)]
 _SIGNALLY = [b in B.SIGNAL_BLOCKS or b in B.MACHINE_BLOCKS for b in range(B.NB)]
 _PLATE = [b in B.PLATES for b in range(B.NB)]

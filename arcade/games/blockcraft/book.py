@@ -15,11 +15,13 @@ from PySide6.QtGui import QColor, QPainter
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import gui as G
 from app.arcade.games.blockcraft import items as I
+from app.arcade.games.blockcraft.items2 import FOUND
 
 COLS, ROWS = 6, 7  # results on a page of the recipe book
 PANEL = (252, 170)
 ADV_ROWS = 7
-STATIONS = {"hand": "Made in the inventory (2 x 2)", "table": "Made at a Crafting Table", "furnace": "Smelted in a Furnace"}
+STATIONS = {"hand": "Made in the inventory (2 x 2)", "table": "Made at a Crafting Table", "furnace": "Smelted in a Furnace",
+            "found": "Found, not made", "alembic": "Brewed at an Alembic"}
 
 
 def _recipes() -> list[dict]:
@@ -46,7 +48,15 @@ def _recipes() -> list[dict]:
         cells = [()] * 9
         cells[4] = tuple(sorted(sources))
         out.append({"result": (dst, 1), "cells": cells, "station": "furnace"})
-    out.sort(key=lambda e: (e["station"] == "furnace", e["result"][0] >= 256, e["result"][0]))
+    for item, note in FOUND.items():  # the things of the second page that are found rather than made: where
+        out.append({"result": (item, 1), "cells": [()] * 9, "station": "found", "note": note})
+    order = {"table": 0, "hand": 0, "furnace": 1, "found": 2}
+    out.sort(key=lambda e: (order[e["station"]], e["result"][0] >= 256, e["result"][0]))
+    from app.arcade.games.blockcraft.brewing import recipes as brews  # (late: brewing needs the book's blocks first)
+    for bottle, ing, result in brews():  # the brewing tree, in its order: water, the Plain Brew, potions, then changed
+        cells = [()] * 9
+        cells[1], cells[7] = (ing,), (bottle[0],)  # (laid out as on the alembic: the ingredient over the bottle)
+        out.append({"result": (result[0], 1), "cells": cells, "station": "alembic", "dmg": result[2], "from": bottle[2]})
     return out
 
 
@@ -106,6 +116,38 @@ ADVANCEMENTS = [
     ("tar", "Black Flats", "Cross the tar flats of the Deep", B.AMBER, ()),
     ("grove", "Dawn Light", "Walk a dawn grove of the Sky Isles", B.DAWN_LEAVES, ()),
     ("barrens", "Star Walker", "Cross a star barren of the Sky Isles", B.STARDUST, ()),
+    # the second page
+    ("bow", "Fletcher", "Loose an arrow from a bow", B.BOW, ()),
+    ("bullseye", "Bullseye", "Hit a target block with an arrow", B.TARGET, ()),
+    ("shield", "Hold the Line", "Craft a shield of planks and iron", B.SHIELD, (B.SHIELD,)),
+    ("firestarter", "Kindling", "Set something alight with flint and steel", B.FLINT_STEEL, ()),
+    ("campcook", "Camp Cook", "Cook food on a campfire", B.CAMPFIRE, ()),
+    ("fish", "Gone Fishing", "Catch something with a fishing rod", B.FISHING_ROD, ()),
+    ("sailor", "Set Sail", "Climb into a boat", B.BOAT0, ()),
+    ("railrider", "All Aboard", "Ride a cart on the rails", B.CART, ()),
+    ("hopper", "Sorting Office", "Craft a hopper to move things on", B.HOPPER, (B.HOPPER,)),
+    ("chime", "Make Some Noise", "Craft a chime block", B.NOTE_BLOCK, (B.NOTE_BLOCK,)),
+    ("compost", "Waste Not", "Fill a compost bin to the top", B.COMPOSTER, ()),
+    ("shear", "Close Shave", "Shear a sheep for its wool", B.SHEARS, ()),
+    ("milk", "Fresh Milk", "Milk a cow, a goat or a bison", B.MILK_BUCKET, ()),
+    ("hatch", "Chick Chick", "Throw an egg and hatch a chick", B.EGG, ()),
+    ("honey", "Sweet Tooth", "Take honey or comb from a full hive", B.HONEY_BOTTLE, ()),
+    ("lead", "Walkies", "Put an animal on a lead", B.LEAD, ()),
+    ("crystal", "Geode Hunter", "Find crystal shards in a geode", B.CRYSTAL_SHARD, (B.CRYSTAL_SHARD,)),
+    ("seeker", "Seeker", "Craft a Verge Seeker", B.SEEKER, (B.SEEKER,)),
+    # brewing, runes and the smith's work
+    ("wart", "Deep Gardener", "Plant deepwart on cinder soil", B.DEEPWART, ()),
+    ("brew", "Alembic Hand", "Brew something at an alembic", B.ALEMBIC, ()),
+    ("drink", "Bottoms Up", "Drink a potion", B.POTION, ()),
+    ("strong_brew", "Twice the Brew", "Brew a potion stronger with glow dust", B.GLOW_DUST, ()),
+    ("splash", "Splash Down", "Throw a splash potion", B.SPLASH_POTION, ()),
+    ("milk_drink", "Clean Slate", "Drink milk to wash an effect away", B.MILK_BUCKET, ()),
+    ("smith", "Smith's Work", "Mend, join or name a thing at a Smith's Block", B.SMITH_BLOCK, ()),
+    ("grind", "Clean Edge", "Grind the runes off at a whetwheel", B.WHETWHEEL, ()),
+    ("book", "Lucky Catch", "Fish up a rune book", B.RUNE_BOOK, ()),
+    ("dispense", "Fire at Will", "Watch a dispenser shoot or throw", B.DISPENSER + 2, (B.DISPENSER,)),
+    ("compare", "Weigh It Up", "Set a comparator down", B.COMPARATOR, ()),
+    ("trapdoor", "Down the Hatch", "Open a trapdoor", B.TRAPDOOR, ()),
 ]
 # the advancement for setting foot in a biome
 BIOME_ADV = {"sunflower_meadow": "meadow", "savanna": "savanna", "savanna_plateau": "savanna",
@@ -180,6 +222,8 @@ class BookMixin:
 
     def can_make(self, entry: dict) -> bool:
         """Does the inventory hold everything a recipe needs?"""
+        if entry["station"] == "found":
+            return False
         need: dict[tuple, int] = {}
         for options in entry["cells"]:
             if options:
@@ -247,27 +291,49 @@ class BookMixin:
             if i == self.book_pick:
                 p.fillRect(QRect(x + 1, y + 1, 16, 16), QColor(255, 255, 255, 110))
             item, count = entry["result"]
-            G.draw_item(p, x + 1, y + 1, item, count, 0, gs)
+            G.draw_item(p, x + 1, y + 1, item, count, entry.get("dmg", 0), gs)
             if x <= mx < x + 18 and y <= my < y + 18:
-                hover = B.NAMES.get(item, "?")
+                hover = B.item_name(item, entry.get("dmg", 0))
         entry = RECIPES[min(self.book_pick, len(RECIPES) - 1)]
         item, count = entry["result"]
+        dmg = entry.get("dmg", 0)
         rx = ox + 124
-        G.draw_text(p, rx + 60, oy + 20, B.NAMES.get(item, "?")[:22], dark, False, align="center")
+        name = B.item_name(item, dmg)
+        if len(name) > 22 and " of " in name:  # (a potion's long name on two lines)
+            head, tail = name.split(" of ", 1)
+            G.draw_text(p, rx + 60, oy + 11, head + " of", dark, False, align="center")
+            G.draw_text(p, rx + 60, oy + 22, tail[:22], dark, False, align="center")
+        else:
+            G.draw_text(p, rx + 60, oy + 20, name[:22], dark, False, align="center")
         gx0, gy0 = rx + 4, oy + 38
+        if entry["station"] == "found":  # no grid: the item, and where it is found
+            G.draw_slot(p, rx + 47, gy0 + 14, 26)
+            G.draw_item(p, rx + 52, gy0 + 19, item, 1, 0, gs)
+            for k, line in enumerate(entry["note"]):
+                G.draw_text(p, rx + 60, oy + 88 + k * 12, line, dark, False, align="center")
+            G.draw_text(p, rx + 60, oy + 136, "Green: can be made now", dark, False, align="center")
+            G.draw_text(p, rx + 60, oy + 148, "Wheel: turn the page", dark, False, align="center")
+            if hover:
+                self._paint_tooltip(p, mx + 12, my - 12, hover, gw)
+            return
         turn = int(self.time * 0.8)
         for k, options in enumerate(entry["cells"]):
             x, y = gx0 + (k % 3) * 18, gy0 + (k // 3) * 18
             G.draw_slot(p, x, y)
             if options:
                 shown = options[turn % len(options)]
-                G.draw_item(p, x + 1, y + 1, shown, 1, 0, gs)
+                d = entry.get("from", 0) if k == 7 and entry["station"] == "alembic" else 0
+                G.draw_item(p, x + 1, y + 1, shown, 1, d, gs)
                 if x <= mx < x + 18 and y <= my < y + 18:
-                    hover = B.NAMES.get(shown, "?") + (" (or alike)" if len(options) > 1 else "")
+                    hover = B.item_name(shown, d) + (" (or alike)" if len(options) > 1 else "")
         self._paint_arrow(p, gx0 + 58, gy0 + 19, 1.0, faint=True)
         G.draw_slot(p, gx0 + 86, gy0 + 14, 26)
-        G.draw_item(p, gx0 + 91, gy0 + 19, item, count, 0, gs)
+        G.draw_item(p, gx0 + 91, gy0 + 19, item, count, dmg, gs)
+        if gx0 + 86 <= mx < gx0 + 112 and gy0 + 14 <= my < gy0 + 40:
+            hover = name
         G.draw_text(p, rx + 60, oy + 100, STATIONS[entry["station"]], dark, False, align="center")
+        if entry["station"] == "alembic":
+            G.draw_text(p, rx + 60, oy + 124, "Fuel: ember dust", dark, False, align="center")
         ready = self.can_make(entry)
         G.draw_text(p, rx + 60, oy + 112, "You have what it takes" if ready else "You lack something",
                     (30, 120, 40) if ready else (150, 60, 50), False, align="center")

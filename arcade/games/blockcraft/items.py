@@ -122,7 +122,7 @@ class Inventory:
 
 # --- crafting ----------------------------------------------------------------------------------------------------
 PLANKS = frozenset({B.OAK_PLANKS, B.BIRCH_PLANKS, B.SPRUCE_PLANKS, B.ACACIA_PLANKS, B.KAPOK_PLANKS,
-                    B.BLACKWOOD_PLANKS, B.MANGROVE_PLANKS})
+                    B.BLACKWOOD_PLANKS, B.MANGROVE_PLANKS, B.REDWOOD_PLANKS})
 NEW_WOODS = ((B.ACACIA_LOG, B.ACACIA_PLANKS), (B.KAPOK_LOG, B.KAPOK_PLANKS), (B.BLACKWOOD_LOG, B.BLACKWOOD_PLANKS),
              (B.MANGROVE_LOG, B.MANGROVE_PLANKS))
 LOGS = frozenset({B.OAK_LOG, B.BIRCH_LOG, B.SPRUCE_LOG, B.PALE_LOG, B.GLOWSTEM, *(log for log, _ in NEW_WOODS)})
@@ -328,3 +328,7 @@ class Furnace:
             self.burn, self.burn_total, self.progress = (float(v) for v in data[9:12])
         except (TypeError, ValueError, IndexError):
             pass
+
+
+# the recipes of the second page (items2.py adds them to the lists above)
+from app.arcade.games.blockcraft import items2 as _page2  # noqa: E402, F401 - when everything above is in place

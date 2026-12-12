@@ -9,6 +9,7 @@ from PySide6.QtGui import QPainter
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import gui as G
 from app.arcade.games.blockcraft.bestiary import BOSSES
+from app.arcade.games.blockcraft.entities import THINGS
 from app.arcade.games.blockcraft.flatgen import (FLAT_BIOMES, GEN_NOW, LAYER_BLOCKS, MAX_LAYERS, MAX_THICK,
                                                  PRESET_NAMES, clean_rules, flat_ground, preset)
 from app.arcade.games.blockcraft.screens import Widget
@@ -48,7 +49,8 @@ class RulesMixin:
     def _mob_tick(self) -> None:
         rule = self.rules.get("mobs")
         if rule and self.mobs:  # (a great foe that was called up stays: it is not a creature of the land)
-            self.mobs = [m for m in self.mobs if m.kind in BOSSES or m.tame or not (m.hostile or rule == "none")]
+            self.mobs = [m for m in self.mobs if m.kind in BOSSES or m.tame or m.kind in THINGS or
+                         not (m.hostile or rule == "none")]
         super()._mob_tick()
 
     def _weather_tick(self) -> None:

@@ -34,6 +34,7 @@ from app.arcade.games.blockcraft.phase2 import Phase2Mixin
 from app.arcade.games.blockcraft.play import PlayMixin
 from app.arcade.games.blockcraft.render import Env, Renderer, layers
 from app.arcade.games.blockcraft.screens import MAX_CHUNKS, MIN_CHUNKS, PANO_CHUNKS, SPLASHES, ScreensMixin
+from app.arcade.games.blockcraft.stage2 import Stage2Mixin
 from app.arcade.games.blockcraft.worldtype import RulesMixin
 from app.arcade.games.blockcraft.world import World
 
@@ -43,12 +44,12 @@ DEFAULT_OPTS = {"fov": 70, "chunks": 10, "fancy": True, "smooth": True, "res": "
                 "bob": True, "music": True, "gui": 0, "gamma": 0.5, "particles": True}
 RES_MODES = ("auto", "full", "half")
 SAVE_FORMAT = 2  # 1: the first BlockCraft's walled worlds (their terrain is made anew)
-CONTAINERS = ("inventory", "crafting", "furnace", "chest", "runes")  # overlays with slots to click
+CONTAINERS = ("inventory", "crafting", "furnace", "chest", "runes", "brew", "smith", "whet", "trade")  # with slots
 _thumb_cache: dict = {}
 log = logging.getLogger(__name__)
 
 
-class BlockCraftGame(RulesMixin, OnlineMixin, LobbyMixin, Phase2Mixin, ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, MoreMixin, FoesMixin, PlayMixin, ArcadeGame):
+class BlockCraftGame(RulesMixin, OnlineMixin, Stage2Mixin, LobbyMixin, Phase2Mixin, ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, MoreMixin, FoesMixin, PlayMixin, ArcadeGame):
     """The game widget: menus, a world being played, and its saved worlds."""
 
     game_id = "blockcraft"
@@ -305,13 +306,16 @@ class BlockCraftGame(RulesMixin, OnlineMixin, LobbyMixin, Phase2Mixin, ScreensMi
         self.sfx.play("door" if name != "inventory" else "click", 0.4)
 
     def close_container(self) -> None:
-        for s in self.grid + [self.cursor] + self.rune_slots:
+        for s in self.grid + [self.cursor] + self.rune_slots + self.sta_slots:
             if s is not None:
                 left = self.inv.add(*s)
                 if left and self.player is not None:
                     self._spawn_drop(self.player.x, self.player.y + 1.2, self.player.z, [s[0], left, s[2]])
         self.grid = [None] * 9
         self.rune_slots = [None, None]
+        self._reset_enchants()  # (the smith's block and the whetwheel: emptied above)
+        if self.overlay == "trade":
+            self.trade_closed()  # (settlers.py)
         self.cursor = None
         self.overlay = None
         self.capture_if_playing()
@@ -320,6 +324,8 @@ class BlockCraftGame(RulesMixin, OnlineMixin, LobbyMixin, Phase2Mixin, ScreensMi
 
     def key_pressed(self, key: int, event) -> None:  # noqa: ANN001
         if self.net_key(key, event):
+            return
+        if self.screen == "game" and self.station_key(key, event):  # (a name typed at the smith's block)
             return
         if self.screen == "create" and self.focus_field:
             self._type(key, event)
@@ -639,7 +645,7 @@ class BlockCraftGame(RulesMixin, OnlineMixin, LobbyMixin, Phase2Mixin, ScreensMi
         if kind == "pal":
             item = B.CREATIVE_ITEMS[ref[1]]
             return I.stack(item, 1)
-        return None
+        return self.station_get(ref)
 
     def set_slot(self, ref: tuple, s: list | None) -> None:
         if s is not None and s[1] <= 0:
@@ -661,6 +667,8 @@ class BlockCraftGame(RulesMixin, OnlineMixin, LobbyMixin, Phase2Mixin, ScreensMi
                 slots[ref[1]] = s
         elif kind == "run":
             self.rune_slots[ref[1]] = s
+        else:
+            self.station_set(ref, s)
 
     def container_click(self, bit: int, pos: QPointF) -> None:
         gx, gy = self.mouse_gui
@@ -671,6 +679,8 @@ class BlockCraftGame(RulesMixin, OnlineMixin, LobbyMixin, Phase2Mixin, ScreensMi
             if row is not None:
                 self.apply_rune(row)
                 return
+        if ref is None and bit == 1 and self.station_panel_click(gx, gy):  # (a trade, the name field ...)
+            return
         if ref is None:
             ox, oy = self.panel_origin()
             pw, ph = self.panel_size()
@@ -701,7 +711,11 @@ class BlockCraftGame(RulesMixin, OnlineMixin, LobbyMixin, Phase2Mixin, ScreensMi
         if kind == "pal":
             item = B.CREATIVE_ITEMS[ref[1]]
             full = I.stack(item, B.max_stack(item))
-            if shift:
+            info = B.armor_info(item)
+            if shift and info is not None and self.overlay == "inventory":  # put straight on
+                self.inv.armor[info[1]] = I.stack(item, 1)
+                self.sfx.play("place_metal", 0.6)
+            elif shift:
                 self.inv.add(item, B.max_stack(item))
             elif self.cursor is not None:
                 self.cursor = None
@@ -710,6 +724,8 @@ class BlockCraftGame(RulesMixin, OnlineMixin, LobbyMixin, Phase2Mixin, ScreensMi
             return
         if kind == "out":
             self._take_output(shift)
+            return
+        if kind in ("sto", "trs", "alc") and self.station_click(ref, bit, shift):
             return
         s = self.get_slot(ref)
         if shift and s is not None:
@@ -801,15 +817,16 @@ class BlockCraftGame(RulesMixin, OnlineMixin, LobbyMixin, Phase2Mixin, ScreensMi
         self.sfx.play("click", 0.5)
 
     def _shift_move(self, ref: tuple, s: list) -> None:
+        if self.station_shift(ref, s):
+            return
         if ref[0] in ("grid", "fur", "arm", "che", "run"):
             left = self.inv.add(*s)
             self.set_slot(ref, None if left <= 0 else [s[0], left, s[2]])
             return
         i = ref[1]
         info = B.armor_info(s[0])
-        if info is not None and self.overlay == "inventory" and not self.creative and self.inv.armor[info[1]] is None:
-            self.inv.armor[info[1]] = s  # armour goes on
-            self.inv.slots[i] = None
+        if info is not None and self.overlay == "inventory":
+            self.inv.slots[i], self.inv.armor[info[1]] = self.inv.armor[info[1]], s  # armour goes on (swapped)
             self.sfx.play("click", 0.5)
             return
         if self.overlay == "furnace":

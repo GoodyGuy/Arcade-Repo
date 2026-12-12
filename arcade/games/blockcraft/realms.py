@@ -203,8 +203,9 @@ class DeepGenerator(_Realm):
     sea = DEEP_SEA
     names = ("ash_wastes", "ember_forest", "crystal_hollows", "basalt_spires", "rime_hollows", "tar_flats")
 
-    def __init__(self, seed: int) -> None:
+    def __init__(self, seed: int, wart: bool = True) -> None:
         super().__init__(seed, 0x5F3759DF)
+        self.wart = wart  # cinder soil and deepwart (False: a world made before them keeps its Deep as it was)
 
     def columns(self, X: np.ndarray, Z: np.ndarray) -> dict:
         n = self.noise
@@ -241,11 +242,19 @@ class DeepGenerator(_Realm):
         f3, r3 = floor[:, :, None], roof[:, :, None]
         solid = (Y <= f3) | (Y >= r3) | (dens > 0.37)
         blk = np.where(solid, B.DEEPSTONE, np.where(Y <= DEEP_SEA, B.LAVA, B.AIR)).astype(np.uint16)
-        top = _DEEP_TOP[biome]
+        top = _DEEP_TOP[biome].astype(np.uint16)
         dry = f3 > DEEP_SEA
+        # cinder soil: patches in the ash wastes, two deep; deepwart grows wild on a few of them
+        soil = (n.fbm2(X / 23 + 700, Z / 23 + 700, 2)[inner] > 0.2) & (biome == ASH_WASTES) & self.wart
+        top = np.where(soil, np.uint16(B.CINDER_SOIL), top)
         blk = np.where((Y == f3) & dry, top[:, :, None], blk)
-        below = _DEEP_UNDER[biome][:, :, None]
+        below = np.where(soil, np.uint16(B.CINDER_SOIL), _DEEP_UNDER[biome])[:, :, None]
         blk = np.where((Y < f3) & (Y >= f3 - 2) & dry & (below != 0), below, blk).astype(np.uint16)
+        wild = soil & (floor > DEEP_SEA) & (hash01(X[inner], Z[inner], self.salt + 77) < 0.09)
+        wx, wz = np.nonzero(wild)
+        wy = floor[wx, wz] + 1
+        ok = blk[wx, wz, wy] == B.AIR
+        blk[wx[ok], wz[ok], wy[ok]] = B.DEEPWART_AGES[3]
         self._bedrock(blk, x0, z0)
         rng = np.random.default_rng([self.seed & 0xFFFFFFFF, rx & 0xFFFFFFFF, rz & 0xFFFFFFFF, 11])
         for ore, per_chunk, size, lo, hi in ((B.GOLD_ORE, 7, 8, 4, 122), (B.DIAMOND_ORE, 2.5, 6, 4, 60),
@@ -307,6 +316,11 @@ class DeepGenerator(_Realm):
         cells[x, y + 2, z] = B.GOLD_BLOCK
         cells[x, y + 1, z] = B.DIAMOND_BLOCK
         cells[x + 3, y + 1, z + 3] = B.OLD_CHEST  # what the smiths left
+        for gx in (x - 4, x + 2) if self.wart else ():  # the smiths' wart beds: cinder soil in the floor, wart on it
+            for gz in range(z - 4, z - 1):
+                for k in range(2):
+                    cells[gx + k, y, gz] = B.CINDER_SOIL
+                    cells[gx + k, y + 1, gz] = B.DEEPWART_AGES[3]
         _cells(blk, x0, z0, cells)
 
 
@@ -430,5 +444,5 @@ class IslesGenerator(_Realm):
         _box(cells, x + 3, y + 1, z, x + 3, y + 2, z, B.AIR)  # the door
 
 
-def realm_generator(seed: int, dim: str):  # noqa: ANN201
-    return DeepGenerator(seed) if dim == "deep" else IslesGenerator(seed)
+def realm_generator(seed: int, dim: str, gen: int = 1):  # noqa: ANN201
+    return DeepGenerator(seed, gen >= 3) if dim == "deep" else IslesGenerator(seed)

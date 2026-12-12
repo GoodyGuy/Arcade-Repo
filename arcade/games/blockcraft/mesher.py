@@ -156,8 +156,8 @@ _PLANT_GROUP[B.TORCH] = 1
 _PLANT_GROUP[list(B.FLAT)] = 2
 _PLANT_GROUP[list(B.DUST_LEVELS)] = 3
 _PLANT_GROUP[[B.BUTTON, B.BUTTON_ON]] = 4
-for _i, _b in enumerate(B.DOORS):  # (axis * 4 + open * 2 + top) -> the leaf's place: axis * 2 + open
-    _PLANT_GROUP[_b] = 5 + (_i >> 1)
+for _i, _b in enumerate((*B.DOORS, *B.IRON_DOORS)):  # (axis * 4 + open * 2 + top) -> the leaf: axis * 2 + open
+    _PLANT_GROUP[_b] = 5 + ((_i & 7) >> 1)
 _GROUP_SHAPES = (_PLANT_SHAPES, _TORCH_SHAPES, _FLAT_SHAPES, np.array([52], np.uint8),
                  np.arange(53, 58, dtype=np.uint8),
                  *(np.arange(DOOR_SHAPE0 + 5 * _k, DOOR_SHAPE0 + 5 * _k + 5, dtype=np.uint8) for _k in range(4)))
@@ -191,12 +191,12 @@ for _name, _faces in B.SHAPES2.items():
             SHAPES.append(_f)
         _ids.append(_seen[_f])
     _named[_name] = len(_GROUP_SHAPES)
-    _GROUP_SHAPES += (np.array(_ids, np.uint8),)
+    _GROUP_SHAPES += (np.array(_ids, np.uint16),)  # (past 255: the ninth bit rides in the top bit of y)
     _GROUP_SLOTS.append(np.array(B.SLOTS2.get(_name, [4] * len(_ids)), np.intp))
 for _b, _name in B.THIN2.items():
     _PLANT_GROUP[_b] = _named[_name]
 _PLANT_FLAGS[list(B.ANIMATED2)] = F_ANIM | F_GLOW
-assert len(SHAPES) < 256 and len(_GROUP_SHAPES) < 256
+assert len(SHAPES) < 512 and len(_GROUP_SHAPES) < 256  # (a shape's number: a byte, and the top bit of y's byte)
 
 
 # --- light -----------------------------------------------------------------------------------------------------------
@@ -213,19 +213,23 @@ def sky_columns(blk: np.ndarray) -> np.ndarray:
 def _flood(light: np.ndarray, trans: np.ndarray, cost: np.ndarray) -> None:
     """Spread light through a padded volume in place: a voxel gets its brightest neighbour's light minus its own
     cost. Level by level from the brightest, so every voxel is written once with its final value."""
-    L16 = light.astype(np.int16)
-    want = np.where(trans, L16 + cost, 127)  # a neighbour brighter than this has light to give
-    need = np.zeros(light.shape, bool)
-    for axis in range(3):
-        lo = [slice(None)] * 3
-        hi = [slice(None)] * 3
-        lo[axis], hi[axis] = slice(1, None), slice(None, -1)
-        lo, hi = tuple(lo), tuple(hi)
-        need[lo] |= L16[lo] > want[hi]
-        need[hi] |= L16[hi] > want[lo]
-    front = np.flatnonzero(need)
+    front = np.flatnonzero(light.reshape(-1) > 1)
     if not front.size:
         return
+    if front.size * 8 > light.size:  # much of it is lit (the sky): only what has light to give is a source
+        L16 = light.astype(np.int16)
+        want = np.where(trans, L16 + cost, 127)  # a neighbour brighter than this has light to give
+        need = np.zeros(light.shape, bool)
+        for axis in range(3):
+            lo = [slice(None)] * 3
+            hi = [slice(None)] * 3
+            lo[axis], hi[axis] = slice(1, None), slice(None, -1)
+            lo, hi = tuple(lo), tuple(hi)
+            need[lo] |= L16[lo] > want[hi]
+            need[hi] |= L16[hi] > want[lo]
+        front = np.flatnonzero(need)
+        if not front.size:
+            return
     sx, sz = light.shape[1] * light.shape[2], light.shape[2]
     offs = (sx, -sx, sz, -sz, 1, -1)
     flat, tflat, cflat = light.reshape(-1), trans.reshape(-1), cost.reshape(-1)
@@ -263,11 +267,12 @@ def _flood(light: np.ndarray, trans: np.ndarray, cost: np.ndarray) -> None:
 
 
 def light_volume(blk: np.ndarray, sky0: np.ndarray | None = None, bl0: np.ndarray | None = None,
-                 ) -> tuple[np.ndarray, np.ndarray]:
+                 sky_too: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """(sky light, block light) of a box of blocks indexed [x, z, y] (the top of the box is open sky).
 
     With ``sky0`` / ``bl0`` (the light the box had), the outer ring of columns keeps that light and feeds it in:
-    for relighting the middle of a box after a block changed there."""
+    for relighting the middle of a box after a block changed there. Without ``sky_too`` the sky light is ``sky0``
+    as it was (only glows changed)."""
     X, Z, Y = blk.shape
     shape = (X + 2, Z + 2, Y + 2)
     inner = (slice(1, X + 1), slice(1, Z + 1), slice(1, Y + 1))
@@ -276,7 +281,10 @@ def light_volume(blk: np.ndarray, sky0: np.ndarray | None = None, bl0: np.ndarra
     cost = np.ones(shape, np.int16)
     cost[inner] = _COST[blk]
     sky = np.zeros(shape, np.uint8)
-    sky[inner] = sky_columns(blk)
+    if sky_too or sky0 is None:
+        sky[inner] = sky_columns(blk)
+    else:
+        sky[inner] = sky0
     emit = B.EMIT[blk]
     has_block_light = bool(emit.any()) or (bl0 is not None and bool(bl0.any()))
     bl = np.zeros(shape, np.uint8)
@@ -290,7 +298,8 @@ def light_volume(blk: np.ndarray, sky0: np.ndarray | None = None, bl0: np.ndarra
         if has_block_light and bl0 is not None:
             bl[inner][ring] = bl0[ring]
         trans[inner][ring] = False  # the ring gives light and takes none
-    _flood(sky, trans, cost)
+    if sky_too or sky0 is None:
+        _flood(sky, trans, cost)
     if has_block_light:
         _flood(bl, trans, cost)
     return sky[inner], bl[inner]
@@ -391,15 +400,17 @@ def build_mesh(blk: np.ndarray, sky: np.ndarray, bl: np.ndarray, x0: int, z0: in
         parts = [solid]
         group = _PLANT_GROUP[pb]
         simple = not group.any()  # (nearly always: nothing but plants)
-        for g, shapes in enumerate(_GROUP_SHAPES[:1] if simple else _GROUP_SHAPES):
+        for g in ((0,) if simple else np.flatnonzero(np.bincount(group)).tolist()):  # (the groups it has)
+            shapes = _GROUP_SHAPES[g]
             sel = group == g
             k = int(sel.sum())
             if not k:
                 continue
             m = len(shapes)
             rec = np.zeros((k, m, FACE_BYTES), np.uint8)
-            rec[:, :, 0], rec[:, :, 1], rec[:, :, 2] = px[sel][:, None], py[sel][:, None], pz[sel][:, None]
-            rec[:, :, 3] = shapes[None, :]
+            rec[:, :, 0], rec[:, :, 2] = px[sel][:, None], pz[sel][:, None]
+            rec[:, :, 1] = py[sel][:, None] | ((shapes >> 8) << 7).astype(np.uint8)[None, :]  # (y < 128)
+            rec[:, :, 3] = (shapes & 255).astype(np.uint8)[None, :]
             tex = B.FACE_TEX[pb[sel]][:, _GROUP_SLOTS[g]]
             rec[:, :, 4], rec[:, :, 7] = tex & 255, tex >> 8
             rec[:, :, 5] = _PLANT_FLAGS[pb[sel]][:, None]

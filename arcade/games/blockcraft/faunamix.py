@@ -179,7 +179,7 @@ class FaunaMixin:
                 if m.hit_wall and m.on_ground is False or (m.hit_wall and rnd() < 0.5):
                     a = math.radians(m.yaw)
                     b = w.get(math.floor(m.x - math.sin(a) * 0.7), math.floor(m.y + 0.5), math.floor(m.z + math.cos(a) * 0.7))
-                    if B.LEAVES[b] or b in I.LOGS or b in (B.PALM_LOG, B.REDWOOD_LOG, B.VINE):
+                    if b in B.LEAVES or b in I.LOGS or b in (B.PALM_LOG, B.REDWOOD_LOG, B.VINE):  # (LEAVES: a tuple of ids)
                         m.vy = 0.24  # up the tree
                         m.fall = 0.0
             elif kind == "shark" and t % 20 == 3 and (m.foe is None or m.foe.dead):

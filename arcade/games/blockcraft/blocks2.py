@@ -24,6 +24,7 @@ BLOCKS = dict(
     DETECTOR_RAIL=597, HOPPER=601, DROPPER=602, NOTE_BLOCK=608, DAY_SENSOR=609, TARGET=610, COMPOSTER=611,
     ALEMBIC=615, SMITH_BLOCK=616, WHETWHEEL=617, FENCE=618, LANTERN=634, BELL=635, BARREL=636, MASON_BENCH=637,
     READING_DESK=638, TROUGH=639, MAP_TABLE=640, BUFFER=641, TARGET_ON=642,
+    DAY_SENSOR_ON=645, POWER_SLOPE=646,
 )
 ITEMS = dict(
     BOW=331, ARROW=332, SHIELD=333, FISHING_ROD=334, SHEARS=335, LEAD=336, MILK_BUCKET=337, EGG=338, HONEYCOMB=339,
@@ -32,7 +33,7 @@ ITEMS = dict(
     FURNACE_CART=360, HOPPER_CART=361, COMPASS=362, MAP=363, COIN=364, MUTTON=365, COOKED_MUTTON=366, VENISON=367,
     COOKED_VENISON=368, BERRIES=369, SEEKER=370, DEEP_SHARD=371, SKY_SHARD=372, GLIDER=373, RUNE_BOOK=374,
     RUNE_DUST=375, SCUTE=376, HORN=377, PELT=378, ANTLER=379, PEARL=380, REEF_FISH=381, SPORE=382, EMBER_DUST=383,
-    COCONUT=384, CROWN=385,
+    COCONUT=384, CROWN=385, COMPOST=386,
 )
 BOAT_WOODS = ("Oak", "Birch", "Spruce", "Acacia", "Kapok", "Blackwood", "Mangrove")
 NAMES = {
@@ -54,7 +55,8 @@ NAMES = {
     "FIRE": "Fire", "CAMPFIRE": "Campfire", "CAMPFIRE_OUT": "Campfire", "LADDER": "Ladder", "RAIL": "Rail",
     "RAIL_CURVE": "Rail", "RAIL_SLOPE": "Rail", "POWER_RAIL": "Powered Rail", "DETECTOR_RAIL": "Detector Rail",
     "HOPPER": "Hopper", "DROPPER": "Dropper", "NOTE_BLOCK": "Chime Block", "DAY_SENSOR": "Daylight Sensor",
-    "TARGET": "Target", "TARGET_ON": "Target", "COMPOSTER": "Compost Bin", "ALEMBIC": "Alembic",
+    "TARGET": "Target", "TARGET_ON": "Target",
+    "DAY_SENSOR_ON": "Daylight Sensor", "POWER_SLOPE": "Powered Rail", "COMPOSTER": "Compost Bin", "ALEMBIC": "Alembic",
     "SMITH_BLOCK": "Smith's Block", "WHETWHEEL": "Whetwheel", "FENCE": "Fence", "LANTERN": "Lantern",
     "BELL": "Meeting Bell", "BARREL": "Barrel", "MASON_BENCH": "Mason's Bench", "READING_DESK": "Reading Desk",
     "TROUGH": "Trough", "MAP_TABLE": "Map Table", "BUFFER": "Rail Buffer",
@@ -69,7 +71,7 @@ NAMES = {
     "BERRIES": "Berries", "SEEKER": "Verge Seeker", "DEEP_SHARD": "Deep Shard", "SKY_SHARD": "Sky Shard",
     "GLIDER": "Glider Wing", "RUNE_BOOK": "Rune Book", "RUNE_DUST": "Rune Dust", "SCUTE": "Turtle Scute",
     "HORN": "Goat Horn", "PELT": "Pelt", "ANTLER": "Antler", "PEARL": "Pearl", "REEF_FISH": "Reef Fish",
-    "SPORE": "Glade Spore", "EMBER_DUST": "Ember Dust", "COCONUT": "Coconut", "CROWN": "Crown of the Verge",
+    "SPORE": "Glade Spore", "EMBER_DUST": "Ember Dust", "COCONUT": "Coconut", "CROWN": "Crown of the Verge", "COMPOST": "Compost",
 }
 # whole blocks: name -> (hardness, tool, tier, sound material)
 _WHOLE = {
@@ -89,6 +91,7 @@ _WHOLE = {
     "LANTERN": (0.5, -1, 0, "glass"), "BELL": (2.0, 0, 1, "metal"), "BARREL": (2.0, 1, 0, "wood"),
     "MASON_BENCH": (2.5, 0, 1, "stone"), "READING_DESK": (2.0, 1, 0, "wood"), "TROUGH": (2.0, 1, 0, "wood"),
     "MAP_TABLE": (2.0, 1, 0, "wood"), "BUFFER": (3.0, 0, 1, "metal"),
+    "DAY_SENSOR_ON": (0.4, 1, 0, "wood"),
 }
 _LEAFY = ("BLOSSOM_LEAVES", "PALM_LEAVES", "REDWOOD_LEAVES", "VERGE_LEAVES")
 # thin things: name -> (sound material, stiff, glows)
@@ -112,7 +115,7 @@ UNSTACKED = ("BOW", "SHIELD", "FISHING_ROD", "SHEARS", "MILK_BUCKET", "POTION", 
              "WATER_BOTTLE", "BASE_BREW", "HONEY_BOTTLE")
 WEAR = {"BOW": 384, "SHIELD": 336, "FISHING_ROD": 64, "SHEARS": 238, "GLIDER": 432}
 # flat pictures on the ground, and against a wall: the face lists are made in ``register`` (mesher.py reads them)
-RAIL_NAMES = ("RAIL", "RAIL_CURVE", "RAIL_SLOPE", "POWER_RAIL", "DETECTOR_RAIL")
+RAIL_NAMES = ("RAIL", "RAIL_CURVE", "RAIL_SLOPE", "POWER_RAIL", "DETECTOR_RAIL", "POWER_SLOPE")
 
 
 def _hexc(c: str) -> np.ndarray:
@@ -574,6 +577,7 @@ def _item_pictures(B) -> dict:  # noqa: ANN001
     P["POTION"], P["SPLASH_POTION"] = bottle("ffffff"), bottle("ffffff", "5a5a60", True)  # (white: tinted by effect)
     for name, lt, dk in (("INK", "2a2a38", "101018"), ("GLOW_INK", "5af0d0", "1a8a7a"), ("BLAST_POWDER", "6a6a6a", "3a3a3a"),
                          ("RUNE_DUST", "5a8af0", "2a4ab0"), ("SPORE", "b0a0d0", "6a5a8a"), ("EMBER_DUST", "ff9a3a", "b8401a"),
+                         ("COMPOST", "6a4a2a", "3a2a14"),
                          ("PELT", "a8845a", "6a4a2a"), ("SCUTE", "5aa86a", "2a6a3a"), ("COIN", "e8c040", "a8801c"),
                          ("PEARL", "f4f0ff", "b8b0d0"), ("COCONUT", "7a5a3a", "4a3420"), ("BERRIES", "c8283a", "7a1420"),
                          ("MUTTON", "e08a8a", "a85a5a"), ("COOKED_MUTTON", "b07a4a", "6a4424"),
@@ -680,12 +684,12 @@ def register(B) -> None:  # noqa: ANN001, C901, PLR0915
         B.NAMES[ITEMS["BOAT0"] + k] = f"{wood} Boat"
     # the blocks that are several numbers: a state in each
     multi = {"VERGE_PORTAL": 2, "LADDER": 4, "RAIL": 2, "RAIL_CURVE": 4, "RAIL_SLOPE": 4, "POWER_RAIL": 4,
-             "DETECTOR_RAIL": 4, "DROPPER": 6, "COMPOSTER": 4, "FENCE": 16}
+             "DETECTOR_RAIL": 4, "DROPPER": 6, "COMPOSTER": 4, "FENCE": 16, "POWER_SLOPE": 8}
     for name, count in multi.items():
         setattr(B, name + "S", tuple(range(BLOCKS[name], BLOCKS[name] + count)))
         for k in range(1, count):
             B.NAMES[BLOCKS[name] + k] = B.NAMES[BLOCKS[name]]
-    B.RAILS = B.RAILS + B.RAIL_CURVES + B.RAIL_SLOPES + B.POWER_RAILS + B.DETECTOR_RAILS
+    B.RAILS = B.RAILS + B.RAIL_CURVES + B.RAIL_SLOPES + B.POWER_RAILS + B.DETECTOR_RAILS + B.POWER_SLOPES
     B.CORALS = (B.CORAL_PINK, B.CORAL_BLUE, B.CORAL_GOLD)
     B.SEA_FANS = (B.FAN_PINK, B.FAN_BLUE, B.FAN_GOLD)
     K, H, TL, TR, M = B.KIND, B.HARDNESS, B.TOOL, B.TIER, B.MATERIAL
@@ -714,7 +718,7 @@ def register(B) -> None:  # noqa: ANN001, C901, PLR0915
     for name, v in EMIT.items():
         B.EMIT[BLOCKS[name]] = v
     B.EMIT[B.VERGE_PORTAL + 1] = EMIT["VERGE_PORTAL"]
-    B.EMIT[list(B.POWER_RAILS[2:])] = 3
+    B.EMIT[list(B.POWER_RAILS[2:] + B.POWER_SLOPES[4:])] = 3
     for name in WATER_PLANTS:
         B.WATERY[BLOCKS[name]] = True
     B.WATERY_SET = frozenset(int(v) for v in np.flatnonzero(B.WATERY))
@@ -731,7 +735,7 @@ def register(B) -> None:  # noqa: ANN001, C901, PLR0915
     stiff = [BLOCKS[n] for n, (_m, st, _g) in _THIN.items() if st]
     B.STIFF = B.STIFF + (*stiff, *B.LADDERS, *B.FENCES, *B.RAILS, *B.VERGE_PORTALS)
     B.GLOW_PLANTS = B.GLOW_PLANTS + tuple(BLOCKS[n] for n, (_m, _s, g) in _THIN.items() if g) + B.VERGE_PORTALS + \
-        B.POWER_RAILS[2:] + B.DETECTOR_RAILS[2:]
+        B.POWER_RAILS[2:] + B.DETECTOR_RAILS[2:] + B.POWER_SLOPES[4:]
     B.GLOWING = B.GLOWING + (B.VERGE_LAMP, B.PRISM, B.LANTERN, B.GATE_FRAME_LIT, B.ANCHOR, B.MAGMA)
     B.CLIMBABLE = frozenset({*B.LADDERS, B.VINE, B.LANTERN_VINE, B.BAMBOO})
     # blocks the use button does something with (a joined game shows no block placed against them before the host
@@ -747,21 +751,24 @@ def register(B) -> None:  # noqa: ANN001, C901, PLR0915
     B.UNSTACKED2 = frozenset(ITEMS[n] for n in UNSTACKED) | frozenset(range(B.BOAT0, B.BOAT0 + 7))
     B.WEAR2 = {ITEMS[n]: v for n, v in WEAR.items()}
     B.BOATS = tuple(range(B.BOAT0, B.BOAT0 + 7)) + (B.CHEST_BOAT,)
+    B.CONTAINERS2 = frozenset({B.BARREL, B.HOPPER, *B.DROPPERS})  # hold things as a chest does (machines2.py)
     B.CARTS = (B.CART, B.CHEST_CART, B.FURNACE_CART, B.HOPPER_CART)
     # what a block is as an item (its first state), and what breaking it gives
     for name, count in multi.items():
         for k in range(1, count):
             B._BASE[BLOCKS[name] + k] = BLOCKS[name]
     B._BASE.update({b: B.RAIL for b in (*B.RAIL_CURVES, *B.RAIL_SLOPES)})
+    B._BASE.update({b: B.POWER_RAIL for b in B.POWER_SLOPES})
+    B._BASE[B.DAY_SENSOR_ON] = B.DAY_SENSOR
     B._BASE.update({B.HIVE_FULL: B.HIVE, B.BERRY_BUSH_RIPE: B.BERRY_BUSH, B.CAMPFIRE_OUT: B.CAMPFIRE,
                     B.TARGET_ON: B.TARGET, B.GATE_FRAME_LIT: B.GATE_FRAME})
     B.DROPS2 = {B.FIRE: [], B.PETALS: [], B.VERGE_GRASS: [], B.TUBE_WORM: [], B.MYCELIUM: [(B.DIRT, 1)],
-                B.MAGMA: [(B.MAGMA, 1)], B.RED_CAP: [(B.RED_MUSHROOM, 1)], B.BROWN_CAP: [(B.BROWN_MUSHROOM, 1)],
+                B.MAGMA: [(B.MAGMA, 1)], B.RED_CAP: [(B.RED_MUSHROOM, 1)], B.BROWN_CAP: [(B.BROWN_MUSHROOM, 1), (B.SPORE, 1)],
                 B.BERRY_BUSH_RIPE: [(B.BERRY_BUSH, 1), (B.BERRIES, 2)], B.GEODE: [(B.CRYSTAL_SHARD, 2)],
                 B.CAMPFIRE: [(B.COAL, 1)], B.CAMPFIRE_OUT: [(B.COAL, 1)], B.VERGE_LEAVES: [],
                 B.ANCHOR_OUT: [(B.RUNE_DUST, 2)], B.HIVE_FULL: [(B.HIVE, 1), (B.HONEYCOMB, 2)]}
     not_placed = {B.HIVE_FULL, B.BERRY_BUSH_RIPE, B.CAMPFIRE_OUT, B.TARGET_ON, B.GATE_FRAME_LIT, B.ANCHOR_OUT,
-                  B.FIRE, *B.VERGE_PORTALS, *B.RAIL_CURVES, *B.RAIL_SLOPES}
+                  B.FIRE, *B.VERGE_PORTALS, *B.RAIL_CURVES, *B.RAIL_SLOPES, *B.POWER_SLOPES, B.DAY_SENSOR_ON}
     for name, count in multi.items():
         not_placed |= set(range(BLOCKS[name] + 1, BLOCKS[name] + count))
     B.PLACEABLE |= {b for b in BLOCKS.values()} - not_placed
@@ -790,6 +797,7 @@ def register(B) -> None:  # noqa: ANN001, C901, PLR0915
             ("CAMPFIRE", "campfire", "campfire_top", "campfire_out"),
             ("CAMPFIRE_OUT", "campfire_out", "campfire_top", "campfire_out"),
             ("HOPPER", "hopper_side", "hopper_top", "hopper_side"), ("DAY_SENSOR", "oak_planks", "day_sensor_top", None),
+            ("DAY_SENSOR_ON", "oak_planks", "day_sensor_top", None),
             ("ALEMBIC", "alembic", "alembic_top", None), ("WHETWHEEL", "whetwheel", "oak_planks", None),
             ("BARREL", "barrel", "barrel_top", None), ("MASON_BENCH", "stone_bricks", "mason_bench", "stone_bricks"),
             ("READING_DESK", "bookshelf", "reading_desk", "oak_planks"), ("TROUGH", "oak_planks", "trough", None),
@@ -808,6 +816,8 @@ def register(B) -> None:  # noqa: ANN001, C901, PLR0915
         F(b, "power_rail_on" if k >= 2 else "power_rail")
     for k, b in enumerate(B.DETECTOR_RAILS):
         F(b, "detector_rail_on" if k >= 2 else "detector_rail")
+    for k, b in enumerate(B.POWER_SLOPES):  # (rising toward +x, -x, +z, -z; the last four lit)
+        F(b, "power_rail_on" if k >= 4 else "power_rail")
     for k, b in enumerate(B.DROPPERS):  # (its mouth is on the side it faces: blocks.FACING)
         F(b, "cobblestone")
         B.FACE_TEX[b, (0, 1, 2, 3, 4, 5)[k]] = B.TEX_INDEX["dropper_front"]
@@ -828,6 +838,7 @@ def register(B) -> None:  # noqa: ANN001, C901, PLR0915
     thin.update({b: f"slope{k}" for k, b in enumerate(B.RAIL_SLOPES)})
     thin.update({b: f"flat{k & 1}" for k, b in enumerate(B.POWER_RAILS)})
     thin.update({b: f"flat{k & 1}" for k, b in enumerate(B.DETECTOR_RAILS)})
+    thin.update({b: f"slope{k & 3}" for k, b in enumerate(B.POWER_SLOPES)})
     thin.update({b: f"wall{k}" for k, b in enumerate(B.LADDERS)})
     thin.update({b: f"fence{k}" for k, b in enumerate(B.FENCES)})
     B.THIN2 = thin

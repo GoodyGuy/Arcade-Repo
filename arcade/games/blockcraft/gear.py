@@ -28,7 +28,18 @@ def armor_code(inv) -> int:  # noqa: ANN001 - an Inventory: its armour as one nu
         info = B.armor_info(s[0]) if s else None
         if info is not None:
             code |= (info[0] + 1) << (2 * k)
+            if (s[2] >> 16) & 0xFFFFFFFF:
+                code |= 256  # (enchanted armour shimmers)
+    h = inv.held
+    if h is not None and (h[2] >> 16) & 0xFFFFFFFF and B.max_damage(h[0]):
+        code |= 512  # (and so does an enchanted thing in the hand)
     return code
+
+
+def _shimmer(rows: np.ndarray, t: float) -> None:
+    """Enchanted: a violet light comes and goes over it."""
+    g = 0.5 + 0.5 * math.sin(t * 4.0)
+    rows[:, 16:19] = rows[:, 16:19] * np.array((1.0 + 0.25 * g, 1.0 - 0.1 * g, 1.0 + 0.6 * g), np.float32)
 
 
 class _Held:
@@ -99,7 +110,7 @@ class GearMixin:
         if item == B.BOW and rmb and (self.creative or inv.count(B.ARROW)):
             if self.draw <= 0:
                 self.sfx.play("bow_draw", 0.6)
-            self.draw = min(1.0, self.draw + dt / 0.9)
+            self.draw = min(1.0, self.draw + dt / self.draw_seconds())
         elif self.draw > 0:
             if item == B.BOW and self.draw > 0.12:
                 self.loose(self.draw)
@@ -137,7 +148,7 @@ class GearMixin:
             self.sfx.play("bow", 0.8)
             self.swing = 1.0
             return
-        if not self.creative and not self._take(B.ARROW):
+        if not self.creative and not self.arrow_spared() and not self._take(B.ARROW):
             return
         eye, d = self.eye(), self.look_dir()
         s = Shot("arrow", eye[0] + d[0] * 0.5, eye[1] - 0.12 + d[1] * 0.5, eye[2] + d[2] * 0.5,
@@ -145,6 +156,7 @@ class GearMixin:
         k = Shot.KINDS["arrow"][2] * (0.3 + 0.7 * charge)  # straight where the player looks (no lob: they aim)
         s.vx, s.vy, s.vz = d[0] * k, d[1] * k, d[2] * k
         s.damage = self.bow_damage(2.0 + 7.0 * charge)
+        s.fire = self.arrow_fire()
         s.owner = self._lead_id()
         self.shots.append(s)
         del self.shots[:-120]
@@ -154,8 +166,20 @@ class GearMixin:
         self.swing = 1.0
         self.award("bow")
 
-    def bow_damage(self, dmg: float) -> float:  # (runes add to it: enchant.py)
+    def bow_damage(self, dmg: float) -> float:  # (enchants add to it: enchants.py)
         return dmg
+
+    def draw_seconds(self) -> float:  # how long the bow takes to draw full (Quickdraw: less)
+        return 0.9
+
+    def arrow_spared(self) -> bool:  # Endless: the arrow is not used up
+        return False
+
+    def arrow_fire(self) -> bool:  # Flamebolt: the arrow flies alight
+        return False
+
+    def shield_wear(self, amount: float) -> tuple[int, float]:  # (wear on the shield, the blow that knocks it aside)
+        return 1 + int(amount) // 3, 8.0
 
     def use_special(self, fresh: bool) -> bool:
         held = self.inv.held
@@ -186,6 +210,8 @@ class GearMixin:
                     keep.append(s)
                 continue
             s.tick(w)
+            if s.stuck:
+                self.shot_lands(s)  # (a target takes the hit, fire catches: machines2.py, fire.py)
             h = s.half[2] + 0.1
             if s.owner is not None:  # a player's: it strikes creatures
                 if not s.dead and not s.stuck:
@@ -194,7 +220,12 @@ class GearMixin:
                             continue
                         b = m.box()
                         if b[0] - h < s.x < b[3] + h and b[1] - h < s.y < b[4] + h and b[2] - h < s.z < b[5] + h:
+                            if s.kind == "potion":  # (a thrown potion breaks on them: brewing.py)
+                                s.dead = True
+                                break
                             m.damage(s.damage, s.x - s.vx, s.z - s.vz)
+                            if s.fire:  # (an arrow alight: Flamebolt, or through a fire)
+                                m.burning = max(m.burning, 5.0)
                             if s.owner != 0 and hasattr(self, "ghosts"):
                                 m.by = self.ghosts.get(s.owner)
                             self.sfx.play(f"{m.kind}_hurt", 0.8)
@@ -226,6 +257,9 @@ class GearMixin:
             keep.append(s)
         self.shots = keep
 
+    def shot_lands(self, s: Shot) -> None:
+        """An arrow has just stuck in a block."""
+
     def shot_ends(self, s: Shot) -> None:
         self.particles.puff(s.x, s.y, s.z, _PUFF.get(s.kind, (220, 220, 220)), 6, 0.08)
 
@@ -251,12 +285,13 @@ class GearMixin:
             slot = self._shield_slot()
             if slot is not None:
                 s = self.inv.slots[slot]
-                s[2] += 1 + int(amount) // 3
+                wear, heavy = self.shield_wear(amount)  # (Steadfast: enchants.py)
+                s[2] += wear
                 if B.wear_of(s[2]) >= B.max_wear(s[0], s[2]):
                     self.inv.slots[slot] = None
                     self.sfx.play("break_tool")
                 self.sfx.play("shield", 0.8)
-                if amount >= 8:  # a heavy blow knocks it aside for a while
+                if amount >= heavy:  # a heavy blow knocks it aside for a while
                     self.shield_cool = 3.0
                     self.blocking = False
                     self.say("Your shield is knocked aside!", 2.0)
@@ -321,6 +356,8 @@ class GearMixin:
         o.head_pitch = math.radians(max(-60.0, min(60.0, pl.pitch)))
         o.held = self.inv.held[0] if self.inv.held else 0
         o.sneak, o.swim, o.block, o.drawing = pl.sneaking, pl.swimming, self.blocking, self.draw > 0
+        o.seat = self.riding is not None
+        o.eating = self.eat_time > 0
         o.armor, o.off = armor_code(self.inv), (self.inv.slots[OFF][0] if self.inv.slots[OFF] else 0)
         o.attack_anim = self.swing
         o.swing, o.swing_amount = pl.walked * 6.0, min(1.0, pl.bob * 1.2)
@@ -349,14 +386,23 @@ class GearMixin:
         if o.sneak and not swim:
             inst[:, 1] -= 0.14
             inst[(0, 2, 3), 7] += 0.32  # bent forward
-        if swim:  # flat in the water: the arms pull one after the other, the legs kick
-            inst[2, 7] = -math.pi / 2 + math.sin(t * 5.0) * 1.3
-            inst[3, 7] = -math.pi / 2 - math.sin(t * 5.0) * 1.3
-            inst[4, 7], inst[5, 7] = math.sin(t * 9.0) * 0.4, -math.sin(t * 9.0) * 0.4
-            lean = 1.35
+        eating = getattr(o, "eating", False) and not swim and not drawing
+        if eating:  # a bite or a drink: the hand at the mouth, bobbing, the head tipped back a little
+            inst[3, 7] = -2.05 + math.sin(t * 14.0) * 0.12
+            inst[1, 7] += 0.3
+        if getattr(o, "seat", False) and not swim:  # in a saddle, a boat or a cart: sat down, legs forward
+            inst[:, 1] -= 0.42
+            inst[4, 7], inst[5, 7] = -1.4, -1.32
+        if swim:  # flat, head first and as they look: a front crawl (each arm right round, half a turn apart), a kick
+            ph = (t * 5.5) % (2 * math.pi)
+            inst[2, 7], inst[3, 7] = math.pi - ph, -ph  # (over the head, under the chest to the hip, back over)
+            kick = math.sin(t * 13.0) * 0.3
+            inst[4, 7], inst[5, 7] = kick, -kick
+            inst[1, 7] = 0.9  # the face up from the water ahead, to see where it goes
+            lean = math.pi / 2 + max(-0.8, min(0.8, getattr(o, "head_pitch", 0.0)))
             c, s = math.cos(lean), math.sin(lean)
-            py, pz = inst[:, 5] - 0.75, inst[:, 6].copy()  # (about the hips)
-            inst[:, 5], inst[:, 6] = 0.75 + py * c - pz * s - 0.45, py * s + pz * c
+            py, pz = inst[:, 5] - 0.75, inst[:, 6].copy()  # (about the hips, which go to the middle of the low box)
+            inst[:, 5], inst[:, 6] = 0.3 + py * c - pz * s - 0.45 * c, py * s + pz * c - 0.45 * s
             inst[:, 7] -= lean
         rows = [inst]
         code = int(getattr(o, "armor", 0))
@@ -370,6 +416,8 @@ class GearMixin:
                 plate[:, 9] += plate[:, 13] * shift  # (along the part: up the head, down the leg)
                 plate[:, 12:15] *= np.array(scale, np.float32)
                 plate[:, 20:26] = B.FACE_TEX[_PLATE[mat - 1]]
+                if code & 256:
+                    _shimmer(plate, t)
                 rows.append(plate)
         if o.death <= 0:
             yaw = math.radians(o.yaw)
@@ -383,6 +431,8 @@ class GearMixin:
                     side, reach, up = side * 0.3, 0.55, low + 0.25
                 if swim:
                     up, reach = 0.2, 0.9
+                elif eating and item == o.held:
+                    side, reach, up = -0.1, 0.36, 1.4 + math.sin(t * 14.0) * 0.04
                 held = _Held(o.x + rx * side + fx * reach, o.y + up, o.z + rz * side + fz * reach, item,
                              o.yaw + (90.0 if item == B.SHIELD else 35.0))
                 box = item_boxes(held, 0.0, light, origin, 0.0)
@@ -391,6 +441,8 @@ class GearMixin:
                     spin = math.radians(held.spin)
                     far = (eye[0] - held.at[0]) * math.sin(spin) + (eye[2] - held.at[2]) * math.cos(spin) > 0
                     box[:, 25 if far else 24] = layers().blank
+                if item == o.held and code & 512:
+                    _shimmer(box, t)
                 rows.append(box)
         return rows
 

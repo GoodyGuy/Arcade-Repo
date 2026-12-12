@@ -3,13 +3,18 @@ a little weaker each block (and up or down a step); a signal lamp beside it ligh
 
 Machines are built of a few more parts:
 
-* a **signal torch** stands on a block and is lit until that block gets a signal (an inverter), a step late;
+* a **signal torch** stands on a block (or hangs on its side) and is lit until that block gets a signal (an
+  inverter), a step late;
 * a **repeater** passes a signal one way at full strength, one to four steps late (``delays``);
 * a **power block** always gives a signal; an **observer** gives a short pulse out of its back when the block before
   its face changes;
 * an ordinary solid block *carries* a signal: dust that runs into it or lies on it, a repeater that faces it, a torch
   under it or a lever on it power the block, and the block powers the lamps, pistons, doors and torches beside it
   (and, unless it only got its signal from dust, the dust beside it);
+* a **comparator** sets what is behind it (a signal, or how full the box there is: a chest, a hopper, a furnace, an
+  alembic, a compost bin ...) against the strongest signal at its sides: it passes the one behind if that is not
+  weaker (or, set to subtract, the one behind less the one beside), at that strength, a step late;
+* an **iron door** and an **iron trapdoor** open only while they have a signal; a wooden trapdoor as a wooden door;
 * a **piston** pushes the row of blocks before it (twelve at most) when it gets a signal and draws back when it loses
   it; a sticky one pulls the block back with it; a moving **slime block** takes every block it touches along.
 
@@ -36,34 +41,64 @@ CLOCK_FLIPS, CLOCK_STEPS = 6, 100  # a torch or repeater that turns this often i
 _LEVEL = [-1] * B.NB  # the signal in a block of dust (-1: not dust)
 for _i, _b in enumerate(B.DUST_LEVELS):
     _LEVEL[_b] = _i
-_ONTOP = [b in (B.LEVER_ON, B.BUTTON_ON, B.PLATE_ON, B.WOOD_PLATE_ON) for b in range(B.NB)]  # power what they stand on
+_ONTOP = [b in (B.LEVER_ON, B.BUTTON_ON, B.PLATE_ON, B.WOOD_PLATE_ON, *B.WALL_LEVER_ONS, *B.WALL_BUTTON_ONS)
+          for b in range(B.NB)]  # power the block they stand or hang on
 _SOURCE = [_ONTOP[b] or b == B.POWER_BLOCK for b in range(B.NB)]  # give a signal to everything beside them
-_TORCH = [b in (B.SIGNAL_TORCH, B.SIGNAL_TORCH_OFF) for b in range(B.NB)]
-_TORCH_ON = [b == B.SIGNAL_TORCH for b in range(B.NB)]
+_TORCH = [b in B.TORCH_FLIP for b in range(B.NB)]
+_TORCH_ON = [b in (B.SIGNAL_TORCH, *B.WALL_SIGNAL_TORCHS) for b in range(B.NB)]
+_FLIPT = [B.TORCH_FLIP.get(b, b) for b in range(B.NB)]  # a signal torch lit / put out
+_SUP = [B.ATTACH.get(b) for b in range(B.NB)]  # which way the block it stands or hangs on is (None: neither)
+_RELEASE = [B.RELEASED.get(b, 0) for b in range(B.NB)]  # a button or a plate, let go
+_BUTTON_ON = [b in (B.BUTTON_ON, *B.WALL_BUTTON_ONS) for b in range(B.NB)]
 _REP = [b - B.REPEATER if b in B.REPEATERS else -1 for b in range(B.NB)]  # direction, + 4 when on
 _OBS = [b - B.OBSERVER if b in B.OBSERVERS else -1 for b in range(B.NB)]  # facing, + 6 while it pulses
 _PIS = [(b - B.PISTON) % 6 if b in B.PISTONS or b in B.STICKY_PISTONS else -1 for b in range(B.NB)]  # facing
 _HEAD = [b - B.PISTON_HEAD if b in B.PISTON_HEADS else -1 for b in range(B.NB)]
 _SIGNAL = [b in B.SIGNAL_BLOCKS or b in B.MACHINE_BLOCKS for b in range(B.NB)]  # what the queue looks at
 _SOLID = [bool(v) for v in B.SOLID]
-_STANDS = [b in (B.LEVER, B.LEVER_ON, B.BUTTON, B.BUTTON_ON, *B.PLATES) for b in range(B.NB)]
+_STANDS = [b in (B.LEVER, B.LEVER_ON, B.BUTTON, B.BUTTON_ON, *B.PLATES) or b in B.FLIP or b in B.PRESSED
+           for b in range(B.NB)]
+_OPAQUE = [bool(v) for v in B.OPAQUE]
 _LAMP = [b in (B.LAMP, B.LAMP_ON) for b in range(B.NB)]
-_DOOR = [b in B.DOORS for b in range(B.NB)]
+_DOORBASE = [B.DOOR if b in B.DOORS else (B.IRON_DOOR if b in B.IRON_DOORS else -1) for b in range(B.NB)]
+_DOOR = [v >= 0 for v in _DOORBASE]
+_HATCH = [b - B.TRAPDOOR if b in B.TRAPDOORS else (b - B.IRON_TRAPDOOR if b in B.IRON_TRAPDOORS else -1)
+          for b in range(B.NB)]  # hinge (0..3) + 4 when open + 8 at the top of its block
+_CMP = [b - B.COMPARATOR if b in B.COMPARATORS else -1 for b in range(B.NB)]  # direction + 4 subtracting + 8 lit
+CMP_POLL = 4  # steps between looks at what the boxes behind comparators hold
 _MACHINES = {*B.PISTONS, *B.STICKY_PISTONS, *B.OBSERVERS, B.POWER_BLOCK, B.SLIME_BLOCK, B.LAMP, B.LAMP_ON, B.TNT,
              B.BORDER}
 _PLAIN = [bool(B.OPAQUE[b]) and b not in _MACHINES for b in range(B.NB)]  # a solid block that carries a signal
 # what powers a block when it changes: the cells beside *that* block have to look again too
-_EMITS = [_ONTOP[b] or b in (B.LEVER, B.BUTTON, B.PLATE, B.WOOD_PLATE) or _LEVEL[b] >= 0 or _TORCH[b] or _REP[b] >= 0
-          or _OBS[b] >= 0 for b in range(B.NB)]
+_EMITS = [_ONTOP[b] or b in (B.LEVER, B.BUTTON, B.PLATE, B.WOOD_PLATE, *B.WALL_LEVERS, *B.WALL_BUTTONS) or
+          _LEVEL[b] >= 0 or _TORCH[b] or _REP[b] >= 0
+          or _OBS[b] >= 0 or _CMP[b] >= 0 for b in range(B.NB)]
 _JOINS = [_EMITS[b] or b == B.POWER_BLOCK for b in range(B.NB)]  # what a line of dust turns towards
 # pistons: what gives way (and what of that is lost as an item), what never moves, what has things in it
 _OPEN = [b == B.AIR or b == B.LAVA or bool(B.FLUID[b]) for b in range(B.NB)]
-_FRAGILE = [B.KIND[b] == B.K_CROSS and b not in B.PISTON_HEADS and b not in B.DOORS and b not in B.PORTALS
-            for b in range(B.NB)]
+_FRAGILE = [B.KIND[b] == B.K_CROSS and b not in B.PISTON_HEADS and not _DOOR[b] and b not in B.PORTALS and
+            b not in B.VERGE_PORTALS for b in range(B.NB)]
 _FIXED = [b in (B.BEDROCK, B.OBSIDIAN, B.BORDER, B.RUNE_BENCH, B.DEEP_GATE, B.SKY_GATE, B.STORM_ALTAR, B.EMBER_ALTAR,
-                B.BED, *B.PISTON_HEADS, *B.DOORS, *B.PORTALS) for b in range(B.NB)]
+                B.BED, *B.PISTON_HEADS, *B.DOORS, *B.IRON_DOORS, *B.PORTALS, *B.VERGE_PORTALS, B.GATE_FRAME,
+                B.GATE_FRAME_LIT,
+                B.ANCHOR, B.ANCHOR_OUT) for b in range(B.NB)]
 _CONTAINER = [B.CHEST <= b <= B.OLD_CHEST or B.FURNACE <= b < B.FURNACE + 8 for b in range(B.NB)]
 _AROUND = ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
+_REACT = [False] * B.NB  # the newer machines: all they are told is whether a signal reaches them (machines2.py)
+
+
+def extend(react: tuple = (), sources: tuple = (), containers: tuple = ()) -> None:
+    """More blocks that take a signal (``step`` reports ("power", pos, on) whenever one is looked at), more
+    that give one to everything beside them, as a power block does, and more that hold things (a piston does not
+    move a full one)."""
+    for b in containers:
+        _CONTAINER[b] = True
+    for b in react:
+        _REACT[b] = _SIGNAL[b] = True
+    for b in sources:
+        _SOURCE[b] = _EMITS[b] = _JOINS[b] = True
+        _PLAIN[b] = False
+
 _SIDES = ((1, 0), (-1, 0), (0, 1), (0, -1))
 _FACING = B.FACING
 _REP_DIR = B.REPEATER_DIRS
@@ -79,15 +114,30 @@ def _into(get, x: int, y: int, z: int, dx: int, dy: int, dz: int) -> bool:  # no
     r = _REP[b]
     if r >= 4:
         return _REP_DIR[r & 3] == (-dx, -dy, -dz)
+    c = _CMP[b]
+    if c >= 8:
+        return _REP_DIR[c & 3] == (-dx, -dy, -dz)
     o = _OBS[b]
     return o >= 6 and _FACING[o - 6] == (dx, dy, dz)
 
 
 def _strong(get, x: int, y: int, z: int) -> bool:  # noqa: ANN001
     """Is the solid block here powered by more than dust (so that it lights the dust beside it)?"""
-    if _TORCH_ON[get(x, y - 1, z)] or _ONTOP[get(x, y + 1, z)]:
+    if _TORCH_ON[get(x, y - 1, z)]:
         return True
+    for dx, dy, dz in _AROUND:  # a lever or a button on it, or a plate (on top or on a side)
+        n = get(x + dx, y + dy, z + dz)
+        if _ONTOP[n] and _SUP[n] == (-dx, -dy, -dz):
+            return True
     return any(_into(get, x, y, z, dx, dy, dz) for dx, dy, dz in _AROUND)
+
+
+def _support(get, x: int, y: int, z: int, b: int) -> tuple:  # noqa: ANN001
+    """(the cell of the block that ``b`` at (x, y, z) stands or hangs on, and does it still hold it up?)"""
+    d = _SUP[b] or (0, -1, 0)
+    s = (x + d[0], y + d[1], z + d[2])
+    n = get(*s)
+    return s, bool(_SOLID[n] if d[1] else _OPAQUE[n])
 
 
 def _points(get, x: int, y: int, z: int, dx: int, dz: int) -> bool:  # noqa: ANN001, PLR0913
@@ -113,9 +163,9 @@ def powered(get, x: int, y: int, z: int, skip: tuple | None = None) -> bool:  # 
             continue
         dx, dy, dz = d
         b = get(x + dx, y + dy, z + dz)
-        if _SOURCE[b] or _LEVEL[b] > 0 or (_TORCH_ON[b] and dy != 1):  # (a torch does not power what it stands on)
+        if _SOURCE[b] or _LEVEL[b] > 0 or (_TORCH_ON[b] and _SUP[b] != (-dx, -dy, -dz)):  # (nor what it is on)
             return True
-        if (_REP[b] >= 4 or _OBS[b] >= 6) and _into(get, x, y, z, dx, dy, dz):
+        if (_REP[b] >= 4 or _OBS[b] >= 6 or _CMP[b] >= 8) and _into(get, x, y, z, dx, dy, dz):
             return True
         if _PLAIN[b] and _weak(get, x + dx, y + dy, z + dz):
             return True
@@ -132,6 +182,9 @@ class Signals:
         self.timers: dict[tuple[int, int, int], list] = {}
         self.delays: dict[tuple[int, int, int], int] = {}  # repeaters set to more than one step
         self.full = None  # game: does the chest or furnace at a position hold anything? (None: all of them do)
+        self.fill = None  # game: how full the box at a position is, 0..15 (None: it is no box)
+        self.levels: dict[tuple[int, int, int], int] = {}  # every comparator's strength out (saved)
+        self._polls = 0
         self.height = 256
         self.work = 0  # cells looked at in the last step
         self.steps = 0
@@ -143,7 +196,8 @@ class Signals:
     def to_json(self) -> dict:
         return {"q": [list(p) for p in sorted(self.queue)], "e": [list(p) for p in sorted(self.edges)],
                 "t": [[*p, int(v[0]), int(v[1])] for p, v in sorted(self.timers.items())],
-                "d": [[*p, int(n)] for p, n in sorted(self.delays.items())]}
+                "d": [[*p, int(n)] for p, n in sorted(self.delays.items())],
+                "c": [[*p, int(n)] for p, n in sorted(self.levels.items())]}
 
     def load(self, data) -> None:  # noqa: ANN001 - whatever the save holds
         if not isinstance(data, dict):
@@ -165,6 +219,7 @@ class Signals:
         self.edges = {tuple(v) for v in cells("e", 3)} & self.queue
         self.timers = {tuple(v[:3]): [max(1, min(v[3], 100)), v[4] & 255] for v in cells("t", 5)}
         self.delays = {tuple(v[:3]): min(max(v[3], 1), 4) for v in cells("d", 4)}
+        self.levels = {tuple(v[:3]): min(max(v[3], 0), REACH) for v in cells("c", 4)}
 
     # --- what the game tells --------------------------------------------------------------------------------------
 
@@ -229,6 +284,16 @@ class Signals:
         stands in those cells is shoved that way, ("moved", from, to): a block went from one cell to another,
         ("clock", pos), ("slime", pos), ("fly", pos))."""
         self.work = 0
+        self._polls += 1
+        if self.levels and self._polls % CMP_POLL == 0:  # what the boxes behind comparators hold may have changed
+            for pos in list(self.levels):
+                c = _CMP[world.get(*pos)]
+                if c < 0:
+                    del self.levels[pos]
+                    continue
+                d = _REP_DIR[c & 3]
+                if self.fill is not None and self.fill((pos[0] - d[0], pos[1], pos[2] - d[2])) is not None:
+                    self.queue.add(pos)
         if not (self.queue or self.timers):
             return [], []
         self.steps += 1
@@ -280,15 +345,16 @@ class Signals:
         """A timer ran out at ``pos``."""
         x, y, z = pos
         b = get(x, y, z)
-        if b == B.BUTTON_ON or b in (B.PLATE_ON, B.WOOD_PLATE_ON):
-            put(pos, b - 1)
+        if _RELEASE[b]:  # a button springs back, a plate comes up
+            put(pos, _RELEASE[b])
             self.edge(get, x, y, z)
             events.append(("click", pos))
-        elif _TORCH[b]:  # lit unless the block it stands on has a signal
-            below = get(x, y - 1, z)
-            lit = not (below == B.POWER_BLOCK or (_PLAIN[below] and _weak(get, x, y - 1, z)))
+        elif _TORCH[b]:  # lit unless the block it stands or hangs on has a signal
+            s = _support(get, x, y, z, b)[0]
+            below = get(*s)
+            lit = not (below == B.POWER_BLOCK or (_PLAIN[below] and _weak(get, *s)))
             if lit != _TORCH_ON[b]:
-                put(pos, B.SIGNAL_TORCH if lit else B.SIGNAL_TORCH_OFF)
+                put(pos, _FLIPT[b])
                 self.edge(get, x, y, z)
                 self._turned(pos, events)
         elif _REP[b] >= 0:
@@ -298,6 +364,17 @@ class Signals:
                 self.edge(get, x, y, z)
                 self._turned(pos, events)
             self.queue.add(pos)  # (its input may have turned again meanwhile)
+        elif _CMP[b] >= 0:  # a comparator: its new strength (put out, if none)
+            c = _CMP[b]
+            old = self.levels.get(pos)
+            self.levels[pos] = target
+            if (target > 0) != (c >= 8):
+                put(pos, B.COMPARATOR + (c & 7) + (8 if target else 0), True)
+                self.edge(get, x, y, z)
+                self._turned(pos, events)
+            elif old != target:
+                self.poke(get, x, y, z, True)
+            self.queue.add(pos)
         elif _OBS[b] >= 0:
             o = _OBS[b]
             if target and o < 6:
@@ -323,6 +400,9 @@ class Signals:
             want = 0
             for dx, dy, dz in _AROUND:
                 n = get(x + dx, y + dy, z + dz)
+                if _CMP[n] >= 8 and _into(get, x, y, z, dx, dy, dz):  # a comparator: as strong as it gives
+                    want = max(want, self.levels.get((x + dx, y + dy, z + dz), REACH))
+                    continue
                 if _SOURCE[n] or _TORCH_ON[n] or ((_REP[n] >= 4 or _OBS[n] >= 6) and _into(get, x, y, z, dx, dy, dz)) \
                         or (_PLAIN[n] and _strong(get, x + dx, y + dy, z + dz)):
                     want = REACH
@@ -337,13 +417,13 @@ class Signals:
                 put(pos, B.DUST_LEVELS[want], flipped)
                 if flipped:
                     self.edge(get, x, y, z)
-        elif _STANDS[b]:  # a lever, a button or a plate: gone with the block it stood on
-            if not _SOLID[get(x, y - 1, z)]:
+        elif _STANDS[b]:  # a lever, a button or a plate: gone with the block it stood or hung on
+            if not _support(get, x, y, z, b)[1]:
                 put(pos, B.AIR)
                 events.append(("drop", pos, B.base_block(b)))
                 self.timers.pop(pos, None)
                 self.edge(get, x, y, z)
-            elif b == B.BUTTON_ON and pos not in self.timers:
+            elif _BUTTON_ON[b] and pos not in self.timers:
                 self.timers[pos] = [BUTTON_STEPS, 0]
             elif b in (B.PLATE_ON, B.WOOD_PLATE_ON) and pos not in self.timers:
                 self.timers[pos] = [PLATE_STEPS, 0]
@@ -353,35 +433,57 @@ class Signals:
                 put(pos, B.LAMP_ON if lit else B.LAMP)
                 events.append(("lamp", pos, lit))
         elif _DOOR[b]:  # both halves as one: open while either has a signal beside it
-            k = b - B.DOOR
+            base = _DOORBASE[b]  # (a wooden door or an iron one)
+            k = b - base
             oy = y - 1 if k & 1 else y + 1
             other = get(x, oy, z)
-            if not _DOOR[other] or (other - B.DOOR) & 1 == k & 1:
+            if _DOORBASE[other] != base or (other - base) & 1 == k & 1:
                 put(pos, B.AIR)  # half a door is no door
                 if not k & 1:
-                    events.append(("drop", pos, B.DOOR))
+                    events.append(("drop", pos, base))
                 return
             if not k & 1 and not _SOLID[get(x, y - 1, z)]:
                 put(pos, B.AIR)
                 put((x, oy, z), B.AIR)
-                events.append(("drop", pos, B.DOOR))
+                events.append(("drop", pos, base))
                 return
             live = powered(get, x, y, z) or powered(get, x, oy, z)
             is_open = bool(k & 2)
-            if (is_edge and live != is_open) or (live and not is_open):
+            # (a wooden one shuts as the signal goes, and stays as a hand left it; an iron one follows the signal)
+            if live != is_open and (is_edge or live or base == B.IRON_DOOR):
                 nk = (k & ~2) | (2 if live else 0)
-                put(pos, B.DOOR + nk)
-                put((x, oy, z), B.DOOR + (nk ^ 1))
+                put(pos, base + nk)
+                put((x, oy, z), base + (nk ^ 1))
                 events.append(("door", pos, live))
+        elif _HATCH[b] >= 0:  # a trapdoor: as a door, in one block
+            h = _HATCH[b]
+            base = b - h
+            live = powered(get, x, y, z)
+            if live != bool(h & 4) and (is_edge or live or base == B.IRON_TRAPDOOR):
+                put(pos, base + (h & 11) + (4 if live else 0))
+                events.append(("door", pos, live))
+        elif _CMP[b] >= 0:  # a comparator: on a solid block; what it gives, a step late
+            c = _CMP[b]
+            if not _SOLID[get(x, y - 1, z)]:
+                put(pos, B.AIR)
+                events.append(("drop", pos, B.COMPARATOR))
+                self.levels.pop(pos, None)
+                self.timers.pop(pos, None)
+                self.edge(get, x, y, z)
+                return
+            out = self._compare(get, x, y, z, c)
+            if pos not in self.timers and (out != self.levels.get(pos, -1) or (out > 0) != (c >= 8)):
+                self.timers[pos] = [1, out]
         elif _TORCH[b]:
-            below = get(x, y - 1, z)
-            if not _SOLID[below]:
+            s, held = _support(get, x, y, z, b)
+            if not held:
                 put(pos, B.AIR)
                 events.append(("drop", pos, B.SIGNAL_TORCH))
                 self.timers.pop(pos, None)
                 self.edge(get, x, y, z)
             elif pos not in self.timers:
-                lit = not (below == B.POWER_BLOCK or (_PLAIN[below] and _weak(get, x, y - 1, z)))
+                below = get(*s)
+                lit = not (below == B.POWER_BLOCK or (_PLAIN[below] and _weak(get, *s)))
                 if lit != _TORCH_ON[b]:
                     self.timers[pos] = [1, 0]  # it turns a step late
         elif _REP[b] >= 0:
@@ -396,7 +498,7 @@ class Signals:
             elif pos not in self.timers:
                 n = get(x - dx, y, z - dz)  # what is behind it
                 live = _SOURCE[n] or _LEVEL[n] > 0 or _TORCH_ON[n] or \
-                    ((_REP[n] >= 4 or _OBS[n] >= 6) and _into(get, x, y, z, -dx, 0, -dz)) or \
+                    ((_REP[n] >= 4 or _OBS[n] >= 6 or _CMP[n] >= 8) and _into(get, x, y, z, -dx, 0, -dz)) or \
                     (_PLAIN[n] and _weak(get, x - dx, y, z - dz))
                 if live != (r >= 4):
                     self.timers[pos] = [self.delays.get(pos, 1), int(live)]
@@ -414,6 +516,39 @@ class Signals:
             if powered(get, x, y, z):
                 put(pos, B.AIR)
                 events.append(("tnt", pos))
+        elif _REACT[b]:
+            events.append(("power", pos, powered(get, x, y, z)))
+
+    # --- comparators -----------------------------------------------------------------------------------------------
+
+    def _given(self, get, x: int, y: int, z: int, ox: int, oz: int) -> int:  # noqa: ANN001, PLR0913
+        """The strength the cell at (x + ox, y, z + oz) gives into (x, y, z): dust its own, a power block, a lit
+        torch, a repeater or an observer pointing in full, a comparator pointing in its own."""
+        p = (x + ox, y, z + oz)
+        n = get(*p)
+        if _LEVEL[n] >= 0:
+            return _LEVEL[n]
+        if _SOURCE[n] or _TORCH_ON[n]:
+            return REACH
+        if (_REP[n] >= 4 or _OBS[n] >= 6) and _into(get, x, y, z, ox, 0, oz):
+            return REACH
+        if _CMP[n] >= 8 and _into(get, x, y, z, ox, 0, oz):
+            return self.levels.get(p, REACH)
+        return 0
+
+    def _compare(self, get, x: int, y: int, z: int, c: int) -> int:  # noqa: ANN001, PLR0913
+        """What a comparator gives: the box or the signal behind it, set against its sides."""
+        dx, _dy, dz = _REP_DIR[c & 3]
+        back = None if self.fill is None else self.fill((x - dx, y, z - dz))
+        if back is None:
+            back = self._given(get, x, y, z, -dx, -dz)
+            if not back and _PLAIN[get(x - dx, y, z - dz)] and _weak(get, x - dx, y, z - dz):
+                back = REACH
+        side = max(self._given(get, x, y, z, dz, dx), self._given(get, x, y, z, -dz, -dx))
+        back = min(max(int(back), 0), REACH)
+        if c & 4:
+            return max(back - side, 0)
+        return back if back >= side else 0
 
     # --- pistons --------------------------------------------------------------------------------------------------
 
@@ -482,13 +617,23 @@ class Signals:
     def _crush(self, get, cell: tuple, events: list) -> None:  # noqa: ANN001
         b = get(*cell)
         if _FRAGILE[b]:
-            events.append(("drop", cell, B.base_block(b)))
+            events.append(("pop", cell, b))  # (the game works out what it drops)
             self.timers.pop(cell, None)
             self.delays.pop(cell, None)
 
     def _shift(self, get, put, group: list, d: tuple, events: list) -> None:  # noqa: ANN001, PLR0913
-        """Move every block of ``group`` one cell along ``d`` (the furthest first)."""
+        """Move every block of ``group`` one cell along ``d`` (the furthest first). What stands or hangs on one of
+        them (a torch, a lever, a ladder, a plant ...) comes off and drops: a piston never carries it along."""
         blocks = {c: get(*c) for c in group}
+        for c in group:
+            for dx, dy, dz in _AROUND:
+                n = (c[0] + dx, c[1] + dy, c[2] + dz)
+                b = get(*n)
+                if _SUP[b] == (-dx, -dy, -dz) and n not in blocks:
+                    put(n, B.AIR, True)
+                    events.append(("pop", n, b))
+                    self.timers.pop(n, None)
+                    self.delays.pop(n, None)
         dests = []
         for c in sorted(group, key=lambda c: -(c[0] * d[0] + c[1] * d[1] + c[2] * d[2])):
             t = (c[0] + d[0], c[1] + d[1], c[2] + d[2])

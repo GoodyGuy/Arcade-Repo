@@ -35,7 +35,15 @@ AUTO_PIXELS = 2_600_000  # "Auto" draws the 3D view at the window's own pixels u
 MIN_CHUNKS, MAX_CHUNKS = 3, 20  # the render distance
 PANO_CHUNKS = 7  # the land around the title screen's camera
 # a box's faces: outward normal and corners (top-left, top-right, bottom-right, bottom-left seen from outside)
-_BOX_FACES = {
+# the armour on the inventory figure: (lit, shaded) colour per material, and (rect, shade) per piece
+_ARMOUR_LOOK = (((214, 214, 220), (158, 158, 168)), ((250, 214, 70), (196, 156, 36)), ((112, 236, 226), (58, 176, 178)))
+_ARMOUR_RECTS = (
+    (((-5, -2, 10, 3), 0), ((-5, 1, 1, 5), 1), ((4, 1, 1, 5), 1), ((-4, 1, 8, 1), 1)),  # helmet
+    (((-4, 8, 8, 10), 0), ((-4, 14, 8, 1), 1), ((-8, 8, 4, 6), 1), ((4, 8, 4, 6), 1)),  # chestplate
+    (((-4, 18, 8, 3), 1), ((-4, 21, 4, 8), 0), ((0, 21, 4, 8), 1)),  # leggings
+    (((-4, 29, 4, 3), 0), ((0, 29, 4, 3), 1)),  # boots
+)
+_BOX_FACES = {  # (the hand's painter takes them all at once: _FACE_N, _FACE_K below)
     "+x": ((1, 0, 0), ((1, 1, 1), (1, 1, -1), (1, -1, -1), (1, -1, 1))),
     "-x": ((-1, 0, 0), ((-1, 1, -1), (-1, 1, 1), (-1, -1, 1), (-1, -1, -1))),
     "+z": ((0, 0, 1), ((-1, 1, 1), (1, 1, 1), (1, -1, 1), (-1, -1, 1))),
@@ -43,6 +51,9 @@ _BOX_FACES = {
     "+y": ((0, 1, 0), ((-1, 1, -1), (1, 1, -1), (1, 1, 1), (-1, 1, 1))),
     "-y": ((0, -1, 0), ((-1, -1, 1), (1, -1, 1), (1, -1, -1), (-1, -1, -1))),
 }
+_FACE_NAMES = tuple(_BOX_FACES)
+_FACE_N = np.array([n for n, _ in _BOX_FACES.values()], float)
+_FACE_K = np.array([k for _, k in _BOX_FACES.values()], float)
 
 
 def _rotation(yaw: float, pitch: float, roll: float) -> np.ndarray:
@@ -195,7 +206,7 @@ class ScreensMixin:
         if self.screen == "game" and self.player is not None:
             if not self.hide_hud and self.overlay not in ("dead",):
                 self._paint_hud(p, gw, gh)
-            if self.overlay in ("inventory", "crafting", "furnace", "chest", "runes"):
+            if self.overlay in ("inventory", "crafting", "furnace", "chest", "runes", "brew", "smith", "whet", "trade"):
                 self._paint_container(p, gw, gh)
             elif self.overlay in ("recipes", "advancements"):
                 self.paint_book(p, gw, gh)
@@ -464,6 +475,7 @@ class ScreensMixin:
         now = time.perf_counter()
         r = self.renderer
         zoom = 1.1 if self.player.sprinting and not self.player.sneaking else 1.0  # the view widens into a sprint
+        zoom *= getattr(self, "ride_zoom", 1.0)  # (and on a fast cart: vehicles.py)
         r.fov_scale += (zoom - r.fov_scale) * min(1.0, max(now - self._last_paint, 0.0) * 9.0)
         fov = float(self.opts.get("fov", 70)) * r.fov_scale
         env = self.env
@@ -556,6 +568,10 @@ class ScreensMixin:
         b = self.world.get(bx, by, bz)
         if b in B.DOORS or b in B.DUST_LEVELS:  # a door: its whole block; dust: flat on the ground
             hi = np.array([bx + 1 + e, by + (1 + e if b in B.DOORS else 0.07), bz + 1 + e])
+        elif b in B.OUTLINE:  # what hangs on a wall: its own box
+            (lx, ly, lz), (hx, hy, hz) = B.OUTLINE[b]
+            lo = np.array([bx + lx - e, by + ly - e, bz + lz - e])
+            hi = np.array([bx + hx + e, by + hy + e, bz + hz + e])
         elif B.KIND[b] == B.K_CROSS:  # plants: a smaller box
             lo = np.array([bx + 0.2, by, bz + 0.2])
             hi = np.array([bx + 0.8, by + (0.6 if b == B.TORCH else (0.14 if b in (B.BUTTON, B.BUTTON_ON) else 0.8)),
@@ -607,7 +623,7 @@ class ScreensMixin:
     def _paint_hand(self, p: QPainter, w: int, h: int) -> None:
         """The held item - a little textured block, a tool / item sprite, or the bare arm - in 3D at the bottom right
         (camera space, the real game's fixed 70 degree hand view), bobbing with the walk and swinging when used."""
-        if self.overlay is not None and self.overlay not in ("inventory", "crafting", "furnace", "chest", "runes"):
+        if self.overlay is not None and self.overlay not in ("inventory", "crafting", "furnace", "chest", "runes", "brew", "smith", "whet", "trade"):
             return
         pl = self.player
         held = self.inv.held
@@ -655,20 +671,21 @@ class ScreensMixin:
             c = np.array(centre) + (R @ np.array(offset[0], float) if offset else 0.0)
             hx, hy, hz = half
             faces = []
-            for face, (normal, corners) in _BOX_FACES.items():
+            corners = c + (_FACE_K * (hx, hy, hz)) @ R.T  # (6 faces, 4 corners, 3)
+            mid = corners.mean(axis=1)
+            away = ((_FACE_N @ R.T) * mid).sum(axis=1).tolist()
+            far = np.sqrt((mid * mid).sum(axis=1)).tolist()
+            for i, face in enumerate(_FACE_NAMES):
                 if kind == "sprite" and face not in ("+z",):
                     continue
-                nrm = R @ np.array(normal, float)
-                pts = [c + R @ (np.array(k, float) * (hx, hy, hz)) for k in corners]
-                centre_f = sum(pts) / 4
-                if kind != "sprite" and float(nrm @ centre_f) >= 0:
+                if kind != "sprite" and away[i] >= 0:
                     continue  # facing away
-                faces.append((float(np.linalg.norm(centre_f)), face, pts))
+                faces.append((far[i], face, corners[i]))
             for _, face, pts in sorted(faces, key=lambda f: -f[0]):
                 slices: tuple = (0,)
-                nz = R @ np.array((0.0, 0.0, 0.0085))
-                if kind == "sprite":  # a flat thing has thickness: slices of it, the far ones first (and darker)
-                    slices = tuple(range(3, -4, -1) if float(nz @ pts[0]) > 0 else range(-3, 4))
+                nz = R @ np.array((0.0, 0.0, 0.025))
+                if kind == "sprite":  # a flat thing has thickness: three slices of it, three quarters of a texel
+                    slices = (1, 0, -1) if float(nz @ pts[0]) > 0 else (-1, 0, 1)  # apart, the far one first
                 for k in slices:
                     img = self._hand_texture(kind, held[0] if held else 0,
                                              face if k == slices[-1] else "side", lvl)
@@ -679,6 +696,11 @@ class ScreensMixin:
                     if QTransform.quadToQuad(src, quad, t):
                         p.setTransform(t)
                         p.drawImage(0, 0, img)
+                        over = G.item_glint(held[0], held[2], True) if kind == "sprite" and k == slices[-1] else None
+                        if over is not None:  # a potion's colour, an enchant's shimmer
+                            p.setOpacity(over[1])
+                            p.drawImage(QRectF(0, 0, img.width(), img.height()), over[0])
+                            p.setOpacity(1.0)
                         p.resetTransform()
         p.restore()
 
@@ -876,7 +898,7 @@ class ScreensMixin:
     # --- inventories --------------------------------------------------------------------------------------------
 
     def panel_size(self) -> tuple[int, int]:
-        return (195, 136) if self.overlay == "inventory" and self.creative else (176, 166)
+        return (252, 136) if self.overlay == "inventory" and self.creative else (176, 166)
 
     def panel_origin(self) -> tuple[int, int]:
         gw, gh = self.gui_size()
@@ -894,6 +916,9 @@ class ScreensMixin:
                     out.append((("pal", first + k), ox + 9 + (k % 9) * 18, oy + 18 + (k // 9) * 18))
             for i in range(9):
                 out.append((("inv", i), ox + 9 + i * 18, oy + 112))
+            for k in range(4):  # the armour beside the figure, the off hand under them
+                out.append((("arm", k), ox + 229, oy + 18 + k * 18))
+            out.append((("inv", 36), ox + 229, oy + 112))
             return out
         for i in range(9, 36):
             out.append((("inv", i), ox + 8 + (i - 9) % 9 * 18, oy + 84 + (i - 9) // 9 * 18))
@@ -904,6 +929,7 @@ class ScreensMixin:
                 out.append((("arm", k), ox + 8, oy + 8 + k * 18))
                 out.append((("grid", k), ox + 98 + (k % 2) * 18, oy + 18 + (k // 2) * 18))
             out.append((("out",), ox + 154, oy + 28))
+            out.append((("inv", 36), ox + 77, oy + 62))  # the off hand
         elif self.overlay == "crafting":
             for k in range(9):
                 out.append((("grid", k), ox + 30 + (k % 3) * 18, oy + 17 + (k // 3) * 18))
@@ -915,50 +941,9 @@ class ScreensMixin:
                 out.append((("che", k), ox + 8 + (k % 9) * 18, oy + 17 + (k // 9) * 18))
         elif self.overlay == "runes":
             out += [(("run", 0), ox + 14, oy + 20), (("run", 1), ox + 14, oy + 48)]
+        else:
+            out += self.station_layout(ox, oy)  # (the alembic, the smith's block, the whetwheel, a trade: stage2.py)
         return out
-
-    def rune_row_rect(self, k: int) -> QRect:
-        ox, oy = self.panel_origin()
-        return QRect(ox + 40, oy + 18 + k * 13, 128, 12)
-
-    def rune_row_at(self, gx: float, gy: float) -> int | None:
-        for k in range(len(self.rune_rows())):
-            if self.rune_row_rect(k).contains(int(gx), int(gy)):
-                return k
-        return None
-
-    def _paint_runes(self, p: QPainter, ox: int, oy: int) -> str | None:
-        """The right side of the rune bench: the runes the item on it may bear. Gives the hint for the row under the
-        mouse."""
-        dark = (64, 64, 64)
-        G.draw_text(p, ox + 8, oy + 6, "Rune Bench", dark, False)
-        G.draw_text(p, ox + 168, oy + 6, f"Level {self.level()[0]}", (40, 110, 40), False, align="right")
-        G.draw_text(p, ox + 22, oy + 39, "+", dark, False, align="center")
-        rows = self.rune_rows()
-        s, gem = self.rune_slots
-        if not rows:
-            for i, line in enumerate(("Lay a tool, a weapon or a", "piece of armour on the bench,", "and trade gems under it.")):
-                G.draw_text(p, ox + 104, oy + 24 + i * 11, line, (96, 96, 96), False, align="center")
-            return None
-        mx, my = self.mouse_gui
-        hint = None
-        have = B.rune_of(s[2])
-        for k, (rune, levels, ok) in enumerate(rows):
-            r = self.rune_row_rect(k)
-            hover = r.contains(int(mx), int(my))
-            mine = rune == have
-            p.fillRect(r, QColor(44, 60, 96) if mine else (QColor(92, 104, 150) if hover and ok else QColor(120, 120, 128)))
-            p.fillRect(r.adjusted(1, 1, -1, -1), QColor(30, 40, 70) if mine else (QColor(70, 84, 132) if ok else QColor(92, 92, 98)))
-            col = (150, 240, 226) if mine else ((255, 255, 255) if ok else (150, 150, 150))
-            G.draw_text(p, r.x() + 4, r.y() + 2, B.RUNES[rune], col, False)
-            cost = "borne" if mine else (f"{levels} levels" if not self.creative else "free")
-            G.draw_text(p, r.x() + r.width() - 4, r.y() + 2, cost, col if ok or mine else (176, 96, 88), False,
-                        align="right")
-            if hover:
-                hint = f"{B.RUNES[rune]}: {B.RUNE_TEXT[rune]}"
-                if not ok and not mine:
-                    hint += " (needs a gem)" if gem is None else " (not enough levels)"
-        return hint
 
     def slot_at(self, gx: float, gy: float) -> tuple | None:
         for ref, x, y in self.slot_layout():
@@ -981,12 +966,15 @@ class ScreensMixin:
             rows = max(1, math.ceil(len(B.CREATIVE_ITEMS) / 9) - 5)
             ky = sb.y() + int((sb.height() - 15) * min(self.creative_scroll / rows, 1.0))
             p.drawImage(QRectF(sb.x(), ky, 12, 15), G.button_image(12, 15, "normal"))
+            box = QRect(ox + 196, oy + 17, 30, 72)
+            p.fillRect(box, QColor(0, 0, 0))
+            self._paint_player_figure(p, box, 1.7)
+            G.draw_text(p, ox + 225, oy + 116, "Off hand", dark, False, align="right")
         elif self.overlay == "inventory":
             G.draw_text(p, ox + 86, oy + 6, "Crafting", dark, False)
             box = QRect(ox + 26, oy + 8, 49, 70)
             p.fillRect(box, QColor(0, 0, 0))
             self._paint_player_figure(p, box)
-            G.draw_slot(p, ox + 76, oy + 61)
             self._paint_arrow(p, ox + 134, oy + 28, 1.0, faint=True)
         elif self.overlay == "crafting":
             G.draw_text(p, ox + 28, oy + 6, "Crafting", dark, False)
@@ -1000,7 +988,7 @@ class ScreensMixin:
             self._paint_arrow(p, ox + 79, oy + 34, prog)
         elif self.overlay == "chest":
             G.draw_text(p, ox + 8, oy + 6, "Chest", dark, False)
-        rune_hint = self._paint_runes(p, ox, oy) if self.overlay == "runes" else None
+        rune_hint = self.paint_station_panel(p, ox, oy)  # (the rune bench and the other stations: stage2.py)
         if not creative and self.overlay != "inventory":
             G.draw_text(p, ox + 8, oy + (73 if self.overlay == "chest" else 72), "Inventory", dark, False)
         for ref, x, y in self.slot_layout():
@@ -1023,18 +1011,22 @@ class ScreensMixin:
         elif hover is not None:
             s = self.get_slot(hover)
             if s is not None:
-                self._paint_tooltip(p, mx + 12, my - 12, B.item_name(s[0], s[2]), gw)
+                self._paint_tooltip(p, mx + 12, my - 12, self.tooltip_of(s), gw)
         elif rune_hint:
             self._paint_tooltip(p, mx + 12, my - 12, rune_hint, gw)
 
-    def _paint_tooltip(self, p: QPainter, x: float, y: float, text: str, gw: int) -> None:
-        w = G.text_width(text)
+    def _paint_tooltip(self, p: QPainter, x: float, y: float, text, gw: int) -> None:  # noqa: ANN001 - a line or lines
+        lines = [ln for ln in ([text] if isinstance(text, str) else list(text)) if ln]
+        if not lines:
+            return
+        w = max(G.text_width(ln) for ln in lines)
         x = min(x, gw - w - 6)
-        r = QRectF(x - 3, y - 3, w + 6, 14)
+        r = QRectF(x - 3, y - 3, w + 6, 14 + 10 * (len(lines) - 1))
         p.fillRect(r, QColor(16, 0, 16, 240))
         p.setPen(QPen(QColor(80, 0, 255, 160), 1))
         p.drawRect(r.adjusted(1, 1, -1, -1))
-        G.draw_text(p, x, y + 1, text)
+        for i, ln in enumerate(lines):  # (the name in white, what it bears under it)
+            G.draw_text(p, x, y + 1 + i * 10, ln, (255, 255, 255) if i == 0 else (170, 160, 230))
 
     def _paint_arrow(self, p: QPainter, x: int, y: int, frac: float, faint: bool = False) -> None:
         shape = [(0, 6), (15, 6), (15, 1), (22, 8), (15, 15), (15, 10), (0, 10)]
@@ -1061,8 +1053,8 @@ class ScreensMixin:
             p.fillRect(QRect(x + 5, y + 7, 4, 7), QColor(255, 230, 90))
             p.restore()
 
-    def _paint_player_figure(self, p: QPainter, box: QRect) -> None:
-        """A little character (hard hat, hi-vis vest) facing the mouse."""
+    def _paint_player_figure(self, p: QPainter, box: QRect, k: float = 1.8) -> None:
+        """A little character (hard hat, hi-vis vest) facing the mouse, in the armour it wears."""
         cx, top = box.center().x() + 1, box.y() + 6
         mx, _my = self.mouse_gui
         look = max(-2, min(2, int((mx - cx) / 20)))
@@ -1074,7 +1066,11 @@ class ScreensMixin:
                  ((-8, 17, 4, 3), (196, 150, 110)), ((4, 17, 4, 3), (196, 150, 110)),  # hands
                  ((-4, 20, 4, 12), (50, 60, 110)), ((0, 20, 4, 12), (45, 55, 100)),  # legs
                  ((-4, 30, 4, 2), (60, 50, 40)), ((0, 30, 4, 2), (60, 50, 40))]  # boots
-        k = 1.8
+        for piece, s in enumerate(self.inv.armor):  # over them, what it wears
+            info = B.armor_info(s[0]) if s else None
+            if info is not None:
+                lit, dim = _ARMOUR_LOOK[info[0]]
+                parts += [(r, (lit, dim)[shade]) for r, shade in _ARMOUR_RECTS[piece]]
         for (x, y, w, h), col in parts:
             p.fillRect(QRectF(cx + x * k, top + y * k, w * k, h * k), QColor(*col))
         # eyes follow the mouse

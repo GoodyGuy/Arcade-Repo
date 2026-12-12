@@ -4,6 +4,9 @@ panels and slots, the hotbar, hearts / hunger / bubbles, and isometric item icon
 
 from __future__ import annotations
 
+import math
+import time
+
 import numpy as np
 from PySide6.QtCore import QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
@@ -384,19 +387,60 @@ def item_icon(item: int, n: int = 32) -> QImage:
     return img
 
 
+_glints: dict = {}
+
+
+def item_glint(item: int, damage: int, flip: bool = False) -> tuple[QImage, float] | None:
+    """What lies over the picture of an item, and how strongly: the colour of a potion in its bottle, or the
+    shimmer of an enchanted thing (bands that run across it); None for nothing. ``flip``: for the hand view."""
+    if item in (B.POTION, B.SPLASH_POTION):
+        if not damage:
+            return None
+        from app.arcade.games.blockcraft.brewing import colour_of
+
+        key: tuple = ("tint", item, colour_of(damage), flip)
+        img = _glints.get(key)
+        if img is None:
+            s = B.item_sprite(item).astype(np.float32)
+            fill = (s[..., 0] > 232) & (s[..., 1] > 232) & (s[..., 2] > 232) & (s[..., 3] > 127)
+            out = np.zeros_like(s)
+            out[fill, :3] = np.array(key[2], np.float32) * (s[fill, :3] / 255.0)
+            out[fill, 3] = 255
+            img = _glints[key] = to_qimage(np.ascontiguousarray(out[:, ::-1] if flip else out).astype(np.uint8))
+        return img, 1.0
+    if not (int(damage) >> 16) & 0xFFFFFFFF or not (B.max_damage(item) or item == B.RUNE_BOOK):
+        return None
+    t = time.monotonic()
+    key = ("glint", item, int(t * 10) % 16, flip)
+    img = _glints.get(key)
+    if img is None:
+        s = B.item_sprite(item) if B.flat_item(item) else np.full((16, 16, 4), 255, np.uint8)
+        yy, xx = np.mgrid[0:16, 0:16]
+        band = ((xx + yy + key[2] * 2) % 32) < 6  # (a light band runs over it, corner to corner)
+        out = np.zeros((16, 16, 4), np.uint8)
+        on = s[..., 3] > 127
+        out[on] = (150, 70, 255, 255)
+        out[on & band] = (235, 200, 255, 255)
+        img = _glints[key] = to_qimage(np.ascontiguousarray(out[:, ::-1] if flip else out))
+    return img, 0.32 + 0.14 * math.sin(t * 3.0)
+
+
 def draw_item(p: QPainter, x: float, y: float, item: int, count: int = 1, damage: int = 0, gs: int = 2,
               size: int = 16) -> None:
     """An item in a slot at (x, y) GUI px: its icon, the stack count (bottom right) and the durability bar."""
     if not item:
         return
     p.drawImage(QRectF(x, y, size, size), item_icon(item, size * max(gs, 1)))
+    over = item_glint(item, damage) if damage else None
+    if over is not None:  # a potion's colour in its bottle, the shimmer of an enchanted thing
+        p.save()
+        p.setOpacity(over[1])
+        p.drawImage(QRectF(x, y, size, size), over[0])
+        p.restore()
     if count > 1:
         draw_text(p, x + size + 1, y + size - 7, str(count), WHITE, align="right")
     md = B.max_wear(item, damage)
-    rune, damage = B.rune_of(damage), B.wear_of(damage)
-    if rune:  # a rune's mark in the corner
-        p.fillRect(QRectF(x, y, 3, 3), QColor(20, 30, 60))
-        p.fillRect(QRectF(x + 1, y + 1, 1, 1), QColor(140, 240, 226))
+    damage = B.wear_of(damage)
     if md and damage > 0:
         frac = max(0.0, 1 - damage / md)
         p.fillRect(QRectF(x + 2, y + 13, 13, 2), QColor(0, 0, 0))

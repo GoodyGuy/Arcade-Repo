@@ -346,7 +346,8 @@ class PlayMixin:
     def game_tick(self) -> None:
         p, w = self.player, self.world
         self.tick_count += 1
-        playing = self.overlay is None or self.overlay in ("inventory", "crafting", "furnace", "chest", "runes", "dead")
+        playing = self.overlay is None or self.overlay in ("inventory", "crafting", "furnace", "chest", "runes", "brew", "smith", "whet", "trade",
+                                                         "dead")
         keys = self.keys if self.overlay is None and self.health > 0 and self.sleep is None else set()
         forward = (Qt.Key.Key_W in keys) - (Qt.Key.Key_S in keys)
         strafe = (Qt.Key.Key_A in keys) - (Qt.Key.Key_D in keys)
@@ -393,9 +394,7 @@ class PlayMixin:
             if under == B.SLIME_BLOCK and p.landed_fall > 0.7 and not p.sneaking:  # slime throws back what lands on it
                 p.vy = min(1.5, 0.34 * math.sqrt(p.landed_fall))
                 self.sfx.play("slime", 0.6)
-            boots = self.inv.armor[3]
-            if boots is not None and B.rune_of(boots[2]) == B.R_LIGHTFOOT:
-                fall = 3 + (fall - 6) * 0.5 if fall > 6 else 0.0  # the Lightfoot rune: three blocks more, then half
+            fall = self.fall_after(fall)  # (Lightfoot boots: enchants.py)
             if fall > 3 and not self.creative:
                 self.damage(math.ceil(fall - 3), "fall")
             elif p.landed_fall > 1.2:
@@ -489,7 +488,7 @@ class PlayMixin:
         if cause in ("mob", "explosion"):  # armour takes 4 % off a blow for each of its points, and wears
             points = self.inv.armor_points()
             if points:
-                amount *= max(0.15, 1 - 0.04 * points - 0.07 * self.worn_runes(B.R_WARD))  # (each Ward rune: 7 % more)
+                amount *= max(0.15, 1 - 0.04 * points - 0.04 * self.worn_ench("ward"))  # (each level of Ward: 4 % more)
                 self.inv.wear_armor()
         if self.sleep is not None:
             self.sleep = None
@@ -565,6 +564,7 @@ class PlayMixin:
                             self.sfx.play("attack", max(0.2, 1 - d / 24))
                     elif ev == "attack" and self.health > 0 and not self.creative:
                         self.damage(MOB_DAMAGE.get(m.kind, 2), "mob")
+                        self.thorns(m)  # (a Thornhide chest strikes back: enchants.py)
                         if m.kind in ("cinder", "cinder_king") and not self.fireproof():
                             self.fire = max(self.fire, 3.0)
                         if self.health > 0:
@@ -802,9 +802,7 @@ class PlayMixin:
                 held = self.inv.held[0] if self.inv.held else 0
                 p = self.player
                 t = B.dig_time(b, held, p.on_ground or p.flying, self._eye_in_water())
-                if t > 0 and math.isfinite(t) and self.held_rune() == B.R_SWIFT:
-                    t = max(0.05, math.ceil(t * 0.6 * 20 - 1e-6) / 20)  # the Swift rune: much faster
-                t = self.dig_scale(t, b)
+                t = self.dig_scale(t, b)  # (Swift, haste ...)
                 if self.mine_cool <= 0:
                     self.mine_progress += dt / t if t > 0 else 1.0
                     if self.swing < 0.2:
@@ -821,18 +819,22 @@ class PlayMixin:
             self.mine_progress = 0.0
         # using / placing / eating
         held = self.inv.held
-        food = held is not None and held[0] in B.FOOD and not self.feeds_mob(held[0])
-        if rmb and food and (self.food < 20) and not self.creative:
+        drink = self.drinkable(held)  # (a potion, a bottle, milk: brewing.py)
+        food = held is not None and (held[0] in B.FOOD or drink) and not self.feeds_mob(held[0])
+        if rmb and food and (self.food < 20 or drink) and (not self.creative or drink):
             self.eat_time += dt
             if int((self.eat_time - dt) * 4) != int(self.eat_time * 4):
-                self.sfx.play("eat", 0.7)
+                self.sfx.play("gulp" if drink else "eat", 0.7)
                 p = self.player
                 eye = self.eye()
                 d = self.look_dir()
                 self.particles.puff(eye[0] + d[0] * 0.5, eye[1] - 0.3, eye[2] + d[2] * 0.5,
                                     tuple(int(v) for v in B.item_sprite(held[0])[8, 8, :3]), 2, 0.06)
                 del p
-            if self.eat_time >= 1.6:
+            if self.eat_time >= 1.6 and drink:
+                self.eat_time = 0.0
+                self.drink(held)
+            elif self.eat_time >= 1.6:
                 self.eat_time = 0.0
                 value, sat = B.FOOD[held[0]]
                 self.food = min(20, self.food + value)
@@ -861,8 +863,6 @@ class PlayMixin:
         if info is not None:
             mat, kind = info
             dmg = {3: B.SWORD_DAMAGE[mat], 1: B.SWORD_DAMAGE[mat] - 1, 0: 2 + mat * 0.5, 2: 1.5 + mat * 0.5}[kind]
-            if self.held_rune() == B.R_KEEN:
-                dmg += 3.0  # the Keen rune
             if not self.creative:
                 self.inv.damage_held(1 if kind == 3 else 2)
         if self.player.vy < -0.1 and not self.player.on_ground:
@@ -949,12 +949,15 @@ class PlayMixin:
             self.spill_chest((x, y, z), b)
         if self.creative:
             return
-        bounty = self.held_rune() == B.R_BOUNTY
-        for item, n in B.drops(b, held, self.rng):
-            if bounty and not B.is_block(item) and self.rng.random() < 0.4:
-                n *= 2  # the Bounty rune: now and then twice the coal, the gems, the seeds... (never blocks)
+        # Whole: the block itself, where the tool would get something out of it; Bounty: now and then twice (at III
+        # three times) the coal, the gems, the seeds ... (never blocks)
+        whole = bool(self.held_ench("whole")) and b in B.PLACEABLE and bool(B.drops(b, held, np.random.default_rng(0)))
+        bounty = 0 if whole else self.held_ench("bounty")
+        for item, n in [(b, 1)] if whole else B.drops(b, held, self.rng):
+            if bounty and not B.is_block(item) and self.rng.random() < 0.2 + 0.15 * bounty:
+                n *= 2 if bounty < 3 else 3
             self._spawn_drop(x + 0.5, y + 0.3, z + 0.5, I.stack(item, n), 0.1)
-        if b in ORE_XP and B.drops(b, held, np.random.default_rng(0)):
+        if b in ORE_XP and not whole and B.drops(b, held, np.random.default_rng(0)):
             lo, hi = ORE_XP[b]
             self.gain_xp(int(self.rng.integers(lo, hi + 1)))
         if B.HARDNESS[b] > 0 and self.inv.damage_held(2 if B.tool_info(held) and B.tool_info(held)[1] == 3 else 1):

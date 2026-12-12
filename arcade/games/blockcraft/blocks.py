@@ -135,9 +135,56 @@ RUNE_LEVELS = (0, 3, 2, 4, 3, 3, 2)  # the experience levels each costs (and one
 
 
 def rune_of(damage: int) -> int:
-    """The rune (0: none) kept in a stack's damage number."""
-    r = (int(damage) >> RUNE_SHIFT) & 0xFF
+    """The rune (0: none) kept in a stack's damage number (the first enchant: enchants.py has them all)."""
+    r = (int(damage) >> RUNE_SHIFT) & 0x1F
     return r if r < len(RUNES) else 0
+
+
+# Enchants: four of them fit above the wear, a byte each (the enchant's number in the low five bits, its level less
+# one in the top three); an old rune is the same byte with level I. A name given at a smith's block sits above them:
+# its length in five bits, then six bits a letter. Python keeps the number whole, in saves and on the wire.
+ENCH_SLOTS, NAME_SHIFT, NAME_MAX = 4, 48, 16
+NAME_CHARS = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'"
+NAME_HOOKS: list = []  # fn(item, damage) -> a name or None (a potion's kind: brewing.py)
+
+
+def enchants_of(damage: int) -> list[tuple[int, int]]:
+    """The enchants an item bears: [(number, level)]."""
+    out = []
+    d = int(damage) >> RUNE_SHIFT
+    for _k in range(ENCH_SLOTS):
+        b = d & 0xFF
+        if b & 0x1F:
+            out.append((b & 0x1F, (b >> 5) + 1))
+        d >>= 8
+    return out
+
+
+def ench_level(damage: int, eid: int) -> int:
+    return max((lv for e, lv in enchants_of(damage) if e == eid), default=0)
+
+
+def with_enchants(damage: int, ench) -> int:  # noqa: ANN001 - [(number, level)], four at most
+    d = int(damage)
+    packed = 0
+    for k, (e, lv) in enumerate(list(ench)[:ENCH_SLOTS]):
+        packed |= ((int(e) & 0x1F) | ((max(1, min(int(lv), 8)) - 1) << 5)) << (8 * k)
+    return (d & 0xFFFF) | (packed << RUNE_SHIFT) | ((d >> NAME_SHIFT) << NAME_SHIFT)
+
+
+def name_of(damage: int) -> str:
+    """The name an item was given ("": none)."""
+    d = int(damage) >> NAME_SHIFT
+    n = d & 0x1F
+    return "".join(NAME_CHARS[(d >> (5 + 6 * k)) & 0x3F] for k in range(min(n, NAME_MAX))).strip()
+
+
+def with_name(damage: int, text: str) -> int:
+    text = "".join(ch for ch in str(text) if ch in NAME_CHARS)[:NAME_MAX].strip()
+    v = len(text)
+    for k, ch in enumerate(text):
+        v |= NAME_CHARS.index(ch) << (5 + 6 * k)
+    return (int(damage) & ((1 << NAME_SHIFT) - 1)) | (v << NAME_SHIFT if text else 0)
 
 
 def wear_of(damage: int) -> int:
@@ -146,7 +193,7 @@ def wear_of(damage: int) -> int:
 
 
 def with_rune(damage: int, rune: int) -> int:
-    return wear_of(damage) | (int(rune) << RUNE_SHIFT)
+    return with_enchants(damage, [(rune, 1)] if rune else [])
 
 
 def runes_for(item: int) -> tuple:
@@ -164,10 +211,15 @@ def runes_for(item: int) -> tuple:
 
 
 def item_name(item: int, damage: int = 0) -> str:
-    """An item's name, with its rune when it bears one."""
-    name = NAMES.get(item, "?")
-    rune = rune_of(damage)
-    return f"{name} ({RUNES[rune]} rune)" if rune else name
+    """An item's name: the one it was given, else its kind's (a potion says which: brewing.py)."""
+    given = name_of(damage) if damage else ""
+    if given:
+        return given
+    for hook in NAME_HOOKS:
+        name = hook(item, damage)
+        if name:
+            return name
+    return NAMES.get(item, "?")
 
 
 WOOL_COLOURS = ((233, 236, 236), (240, 118, 19), (189, 68, 179), (58, 175, 217), (248, 198, 39), (112, 185, 25),
@@ -461,7 +513,7 @@ def base_block(b: int) -> int:
 def max_wear(item: int, damage: int = 0) -> int:
     """How much wear an item takes before it breaks (twice as much with the Lasting rune); 0: it does not wear."""
     md = max_damage(item)
-    return md * 2 if md and rune_of(damage) == R_LASTING else md
+    return md * (1 + ench_level(damage, R_LASTING)) if md and damage else md  # (Lasting: once more a level)
 
 
 def drops(b: int, tool: int, rng: np.random.Generator) -> list[tuple[int, int]]:
@@ -2122,4 +2174,7 @@ import sys  # noqa: E402
 from app.arcade.games.blockcraft import blocks2 as _page2  # noqa: E402 - when everything above is in place
 
 _page2.register(sys.modules[__name__])
+from app.arcade.games.blockcraft import blocks3 as _page3  # noqa: E402 - the villages' blocks (stage 2)
+
+_page3.register(sys.modules[__name__])
 WATER_PLANTS = WATERY & ~FLUID

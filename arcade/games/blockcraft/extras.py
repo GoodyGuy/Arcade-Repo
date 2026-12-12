@@ -32,15 +32,17 @@ LOOT = {
              (B.GEM, 1, 2, 0.3), (B.SADDLE, 1, 1, 0.3), (B.TORCH, 2, 8, 0.5), (B.REDSTONE, 2, 6, 0.3)),
     "deep": ((B.GOLD_INGOT, 2, 6, 0.8), (B.IRON_INGOT, 2, 8, 0.7), (B.COAL, 4, 12, 0.6), (B.DIAMOND, 1, 3, 0.4),
              (B.REDSTONE, 4, 12, 0.7), (B.GEM, 1, 4, 0.5), (B.SADDLE, 1, 1, 0.25), (B.COOKED_PORK, 1, 4, 0.5),
-             (B.OBSIDIAN, 1, 4, 0.3), (B.tool_id(3, 0), 1, 1, 0.3), (B.ARMOR0 + 4, 1, 1, 0.2)),
+             (B.OBSIDIAN, 1, 4, 0.3), (B.tool_id(3, 0), 1, 1, 0.3), (B.ARMOR0 + 4, 1, 1, 0.2),
+             (B.DEEP_SHARD, 1, 2, 0.35), (B.EMBER_DUST, 1, 4, 0.4),  # (the second page: last, so the rest stay)
+             (B.DEEPWART, 2, 6, 0.6), (B.CINDER_SOIL, 1, 4, 0.4)),  # (so an older world's keeps give wart too)
     "isles": ((B.DIAMOND, 1, 4, 0.6), (B.GEM, 2, 6, 0.7), (B.GOLD_INGOT, 2, 8, 0.7), (B.FEATHER, 2, 8, 0.6),
               (B.DEEP_CRYSTAL, 1, 4, 0.4), (B.GLOWSTONE, 1, 4, 0.4), (B.BREAD, 2, 6, 0.6), (B.SADDLE, 1, 1, 0.2),
-              (B.tool_id(4, 3), 1, 1, 0.15), (B.ARMOR0 + 11, 1, 1, 0.15)),
+              (B.tool_id(4, 3), 1, 1, 0.15), (B.ARMOR0 + 11, 1, 1, 0.15), (B.SKY_SHARD, 1, 2, 0.35)),
 }
 
 
 def is_chest(b: int) -> bool:
-    return B.CHEST <= b <= B.OLD_CHEST
+    return B.CHEST <= b <= B.OLD_CHEST or b in B.CONTAINERS2  # (a barrel, a hopper, a dropper: machines2.py)
 
 
 def chest_loot(seed: int, x: int, y: int, z: int, dim: str) -> list:
@@ -142,7 +144,7 @@ class ExtrasMixin:
         r["weather"] = [self.weather, round(self.weather_left)]
         r["riding"] = self.riding is not None and self.dim == "over"
         r[realm_key("chests", self.dim)] = [[*pos, slots_json(slots)] for pos, slots in self.chests.items()
-                                            if is_chest(w.get(*pos)) or w.get(*pos) == B.BORDER]
+                                            if is_chest(w.get(*pos)) or w.get(*pos) == B.BORDER or pos[1] < 0]
         self._store_more(r)
 
     def _load_extras(self, r: dict) -> None:
@@ -193,7 +195,7 @@ class ExtrasMixin:
         self._weather_tick()
         if t % 2 == 0:
             self.plates_tick()  # who stands on a pressure plate (more.py)
-            if self.signals.queue or self.signals.timers:
+            if self.signals.queue or self.signals.timers or self.signals.levels:  # (levels: comparators look at boxes)
                 self._signal_tick()
         if t % 10 == 6:
             self._breed_tick()
@@ -213,13 +215,17 @@ class ExtrasMixin:
                 self.machine_set(changes)
             self.edit_time = self.world_time
         for ev in events:
-            if ev[0] not in ("drop", "door", "lamp", "click"):
+            if ev[0] not in ("drop", "pop", "door", "lamp", "click"):
                 self.machine_event(ev, changes)  # pistons, lit TNT, clocks ... (more.py)
                 continue
             x, y, z = ev[1]
             if ev[0] == "drop":
                 if not self.creative:
                     self._spawn_drop(x + 0.5, y + 0.3, z + 0.5, I.stack(ev[2], 1))
+            elif ev[0] == "pop":  # it came off the block it was on: what breaking it gives
+                if not self.creative:
+                    for item, n in B.drops(ev[2], 0, self.rng):
+                        self._spawn_drop(x + 0.5, y + 0.3, z + 0.5, I.stack(item, n))
             elif ev[0] == "door":
                 self.water.poke(x, y, z)
                 self.sfx.play("door", 0.7)
@@ -232,16 +238,16 @@ class ExtrasMixin:
     def use_signal(self, pos: tuple, b: int, fresh: bool) -> bool:
         """The use button on a lever, a button or a door: True when that was it."""
         get = self.world.get
-        if b in (B.LEVER, B.LEVER_ON):
+        if b in B.FLIP:  # a lever (on the floor or a wall)
             if fresh:
-                self._set_blocks([(*pos, B.LEVER_ON if b == B.LEVER else B.LEVER)])
+                self._set_blocks([(*pos, B.FLIP[b])])
                 self.signals.edge(get, *pos)
                 self.sfx.play("click", 0.7)
                 self.swing = 1.0
             return True
-        if b in (B.BUTTON, B.BUTTON_ON):
+        if b in B.PRESSED:
             if fresh:
-                self._set_blocks([(*pos, B.BUTTON_ON)])
+                self._set_blocks([(*pos, B.PRESSED[b])])
                 self.signals.press(pos)
                 self.signals.edge(get, *pos)
                 self.sfx.play("click", 0.7)

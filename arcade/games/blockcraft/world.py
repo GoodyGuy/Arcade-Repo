@@ -17,7 +17,7 @@ import zlib
 import numpy as np
 
 from app.arcade.games.blockcraft import blocks as B
-from app.arcade.games.blockcraft.mesher import build_mesh, light_volume, sky_columns
+from app.arcade.games.blockcraft.mesher import LIGHT_OPAQUE, build_mesh, light_volume, sky_columns
 from app.arcade.games.blockcraft.worldgen import CHUNK, HEIGHT, REGION, make_generator
 
 log = logging.getLogger(__name__)
@@ -28,6 +28,10 @@ _AIR, _BORDER = B.AIR, B.BORDER
 _TARGET_SKIP = frozenset({B.AIR, B.LAVA, B.BORDER} | {int(v) for v in np.flatnonzero(B.FLUID)})  # looked through
 _TARGET_AIR = frozenset({B.AIR, B.BORDER} | set(range(B.FLOW + 1, B.FLOW + 8)))  # ... when a bucket is held
 
+
+# what decides the light a block lets through and gives (blocks with the same number light alike)
+_LIGHT_SIG = (LIGHT_OPAQUE.astype(np.int32) | (B.LIGHT_ATT.astype(np.int32) << 1) | (B.EMIT.astype(np.int32) << 8)).tolist()
+_GLOW = [int(e) + 1 for e in B.EMIT.tolist()]  # (a glow of e lights e - 1 blocks out: one more for the edge)
 
 class Chunk:
     """One 16 x 16 column of the world: blocks [x, z, y], and its light once a helper has lit it."""
@@ -145,7 +149,8 @@ class World:
             return
         if self._late:  # light in one frame, meshes in the next ones
             key = next(iter(self._late))
-            self._relight(self._late.pop(key), mesh=False)
+            done, reach, sky = self._late.pop(key)
+            self._relight(done, mesh=False, reach=reach, sky=sky)
             return
         for _ in range(2):
             if not self._late_mesh:
@@ -333,6 +338,8 @@ class World:
     def set_many(self, changes: list[tuple[int, int, int, int]], late: bool = False) -> bool:
         """Change blocks. The light and the meshes follow at once, or (``late``) over the next frames."""
         done = []
+        reach, sky = 0, False  # how far the light may change around the changes; does the sky light change
+        sig, glow = _LIGHT_SIG, _GLOW
         for x, y, z, b in changes:
             if not 0 <= y < HEIGHT:
                 continue
@@ -341,8 +348,14 @@ class World:
             if c is None:
                 continue
             i = ((x & 15) << 11) | ((z & 15) << 7) | y
-            if c.raw[i] == b:
+            old = c.raw[i]
+            if old == b:
                 continue
+            if sig[old] != sig[b]:
+                if sig[old] & 255 == sig[b] & 255:  # only a glow changed: as far as the brighter one reaches
+                    reach = max(reach, glow[old], glow[b])
+                else:
+                    reach, sky = LIGHT_RANGE, True
             c.raw[i] = b
             self.edits.setdefault(key, {})[i] = int(b)
             if b != _AIR and y >= c.top:
@@ -352,12 +365,17 @@ class World:
                 self.changed.append((x, y, z, int(b)))
         if not done:
             return False
-        if late:
+        if not reach:  # the same light: only the meshes are made anew
+            self._remesh(done, mesh=not late)
+            self._hold = self._hold or late
+        elif late:
             for x, y, z in done:
-                self._late.setdefault((x >> 5, z >> 5), []).append((x, y, z))
+                e = self._late.setdefault((x >> 5, z >> 5), [[], 0, False])
+                e[0].append((x, y, z))
+                e[1], e[2] = max(e[1], reach), e[2] or sky
             self._hold = True
         else:
-            self._relight(done)
+            self._relight(done, reach=reach, sky=sky)
         self.version += 1
         self._idle = False
         return True
@@ -374,11 +392,13 @@ class World:
             c.raw[i] = b
             self.edits.setdefault(key, {})[i] = int(b)
 
-    def _relight(self, done: list[tuple[int, int, int]], mesh: bool = True) -> None:
-        """New light around changed blocks, and new meshes for the chunks they are in (and touch)."""
+    def _relight(self, done: list[tuple[int, int, int]], mesh: bool = True, reach: int = LIGHT_RANGE,
+                 sky: bool = True) -> None:
+        """New light around changed blocks, and new meshes for the chunks they are in (and touch). ``reach``: how
+        far from them the light may change; ``sky``: False when only glows changed (the sky light stays)."""
         xs, _ys, zs = zip(*done, strict=True)
-        bx0, bx1 = min(xs) - LIGHT_RANGE, max(xs) + LIGHT_RANGE
-        bz0, bz1 = min(zs) - LIGHT_RANGE, max(zs) + LIGHT_RANGE
+        bx0, bx1 = min(xs) - reach, max(xs) + reach
+        bz0, bz1 = min(zs) - reach, max(zs) + reach
         keys = [(cx, cz) for cx in range(bx0 >> 4, (bx1 >> 4) + 1) for cz in range(bz0 >> 4, (bz1 >> 4) + 1)]
         near = [(k, self.chunks.get(k)) for k in keys]
         top = min(HEIGHT, max((c.top for _, c in near if c is not None), default=1) + 2)
@@ -402,7 +422,7 @@ class World:
                 spans.append((c, box, own))
             else:
                 sky0[box] = sky_columns(c.blk[own])
-        sky, bl = light_volume(blk, sky0, bl0)
+        sky, bl = light_volume(blk, sky0, bl0, sky_too=sky)
         dirty = set()
         for c, box, own in spans:
             new = sky[box]
@@ -426,7 +446,23 @@ class World:
         for key, c in near:
             if c is not None and (key in now or id(c) in dirty):
                 c.ver += 1
+        self._mesh_keys(now, mesh)
+
+    def _remesh(self, done: list[tuple[int, int, int]], mesh: bool) -> None:
+        """New meshes (no new light) for the chunks the changed blocks are in and touch."""
+        now = set()
+        for x, _y, z in done:
+            for dx in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    now.add(((x + dx) >> 4, (z + dz) >> 4))
         for key in now:
+            c = self.chunks.get(key)
+            if c is not None:
+                c.ver += 1
+        self._mesh_keys(now, mesh)
+
+    def _mesh_keys(self, keys: set, mesh: bool) -> None:
+        for key in keys:
             if mesh:
                 self.mesh_now(key)
             else:

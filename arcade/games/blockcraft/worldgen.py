@@ -308,11 +308,15 @@ def make_generator(seed: int, dim: str = "over", rules: str = ""):  # noqa: ANN2
             from app.arcade.games.blockcraft.worldgen2 import IslesGenerator2
 
             return IslesGenerator2(seed)
-        return realm_generator(seed, dim)
+        return realm_generator(seed, dim, r.get("gen", 1) if type(r.get("gen", 1)) is int else 1)
     if r.get("type") == "flat":
         from app.arcade.games.blockcraft.flatgen import FlatGenerator
 
         return FlatGenerator(seed, r)
+    if r.get("gen", 1) >= 3:  # villages (stage 2)
+        from app.arcade.games.blockcraft.villages import Generator3
+
+        return Generator3(seed)
     if r.get("gen", 1) >= 2:  # (a world made before generators had versions keeps the first one for good)
         from app.arcade.games.blockcraft.worldgen2 import Generator2
 
@@ -326,6 +330,7 @@ class Generator:
     dim = "over"
     sea = SEA
     names = BIOME_NAMES
+    reach = HAMLET_REACH  # (how far a settlement's blocks reach from its centre: villages.py's are bigger)
 
     def __init__(self, seed: int) -> None:
         self.seed = int(seed)
@@ -567,7 +572,7 @@ class Generator:
         self._cave_kinds(blk, x0, z0, X[inner], Z[inner], h)
         self._trees(blk, x0, z0, col)
         self._plants(blk, xi, zi, col)
-        for site in self.hamlets(x0 - HAMLET_REACH, z0 - HAMLET_REACH, x0 + S + HAMLET_REACH, z0 + S + HAMLET_REACH):
+        for site in self.hamlets(x0 - self.reach, z0 - self.reach, x0 + S + self.reach, z0 + S + self.reach):
             self._build_hamlet(blk, x0, z0, site)
         return blk, col["biome"][inner].copy()
 

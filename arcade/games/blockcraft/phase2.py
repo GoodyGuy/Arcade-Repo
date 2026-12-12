@@ -7,7 +7,11 @@ from __future__ import annotations
 
 from app.arcade.games.blockcraft.effects import EffectsMixin
 from app.arcade.games.blockcraft.faunamix import FaunaMixin
+from app.arcade.games.blockcraft.fire import FireMixin
 from app.arcade.games.blockcraft.gear import GearMixin
+from app.arcade.games.blockcraft.machines2 import MachinesMixin
+from app.arcade.games.blockcraft.vehicles import VehicleMixin
+from app.arcade.games.blockcraft.water2 import WaterMixin
 
 
 class _Last:
@@ -17,7 +21,7 @@ class _Last:
         return False
 
 
-class Phase2Mixin(FaunaMixin, EffectsMixin, GearMixin, _Last):
+class Phase2Mixin(VehicleMixin, FireMixin, MachinesMixin, WaterMixin, FaunaMixin, EffectsMixin, GearMixin, _Last):
     """Mixed into the game between its screens and its older parts."""
 
 
