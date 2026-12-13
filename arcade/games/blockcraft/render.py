@@ -23,6 +23,8 @@ from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import entities as E
 from app.arcade.games.blockcraft.entities import BABY_SCALE
 from app.arcade.games.blockcraft.equines import SEAT
+from app.arcade.games.blockcraft.held import VERT as ITEM_VERT
+from app.arcade.games.blockcraft.held import item_mesh
 from app.arcade.games.blockcraft.mesher import FACE_BYTES, SHAPES
 from app.arcade.games.blockcraft.worldgen import HEIGHT
 
@@ -716,6 +718,70 @@ void main() {
 }
 """
 
+# a held thing (held.py): its own triangles, a picture's layer on each (or, at -1, the colour alone), moved by
+# u_model; in the world (another player's hand, one's own seen from behind) or in the hand's own view
+_ITEM_VS = "#version 330 core\n" + """
+layout(location = 0) in vec3 a_pos; layout(location = 1) in vec3 a_tex; layout(location = 2) in vec4 a_col;
+uniform mat4 u_vp; uniform mat4 u_model; uniform vec3 u_cam; uniform vec3 u_lightc;
+out vec2 v_uv; flat out float v_layer; out vec3 v_col; out vec3 v_rel; out vec3 v_obj;
+void main() {
+    vec4 p = u_model * vec4(a_pos, 1.0);
+    gl_Position = u_vp * p;
+    v_rel = p.xyz - u_cam;
+    v_uv = a_tex.xy; v_layer = a_tex.z; v_obj = a_pos;
+    v_col = a_col.yzw * a_col.x * u_lightc;
+}
+"""
+
+_ITEM_FS = "#version 330 core\n" + _SKY_GLSL + """
+in vec2 v_uv; flat in float v_layer; in vec3 v_col; in vec3 v_rel; in vec3 v_obj;
+uniform sampler2DArray u_tex; uniform float u_fogon; uniform float u_glint; uniform float u_time;
+out vec4 o;
+void main() {
+    vec4 c = v_layer < -0.5 ? vec4(1.0) : texture(u_tex, vec3(v_uv, v_layer));
+    if (c.a < 0.35) discard;
+    vec3 rgb = c.rgb * v_col;
+    if (u_glint > 0.0) {  // an enchanted thing: a violet sheen, a lighter band running over it
+        float band = step(fract((v_obj.x + v_obj.y) * 1.2 - u_time * 0.45), 0.2);
+        rgb = mix(rgb, mix(vec3(0.59, 0.27, 1.0), vec3(0.92, 0.78, 1.0), band), u_glint);
+    }
+    o = vec4(u_fogon > 0.5 ? fogged(rgb, v_rel) : rgb, 1.0);
+}
+"""
+
+# the outline of the block looked at: each edge a thin strip facing the screen, drawn with the depth test (what
+# stands in front of a part of the block hides that part of its outline), pulled a hair toward the eye
+_LINE_VS = "#version 330 core\n" + """
+layout(location = 0) in vec4 a_a; layout(location = 1) in vec4 a_b;
+uniform mat4 u_vp; uniform vec3 u_cam; uniform vec2 u_px; uniform float u_width; uniform float u_slope;
+const float END[6] = float[6](0.0, 1.0, 0.0, 0.0, 1.0, 1.0);
+const float SIDE[6] = float[6](-1.0, -1.0, 1.0, 1.0, -1.0, 1.0);
+float glance(float code, vec3 dn, float l) {  // a face met at the edge, seen at a glancing angle: what a line's width
+    int i = int(abs(code) + 0.5) - 1;           // covers on it, front to back (u_slope: that width per block away)
+    if (i < 0) return 0.0;
+    float c = sign(code) * dn[i];
+    if (c <= 0.0) return 0.0;  // (it faces away)
+    c = max(c, 0.06);
+    return u_slope * l * sqrt(1.0 - c * c) / c;
+}
+vec4 toward(vec3 p) {
+    vec3 d = u_cam - p; float l = max(length(d), 1e-4);
+    float lift = 0.002 + 0.001 * l + max(glance(a_a.w, d / l, l), glance(a_b.w, d / l, l));
+    return u_vp * vec4(p + d / l * min(lift, 0.3), 1.0);
+}
+void main() {
+    vec4 A = toward(a_a.xyz), Bp = toward(a_b.xyz);
+    vec2 dp = (Bp.xy / Bp.w - A.xy / A.w) / u_px;
+    vec2 dir = length(dp) > 1e-5 ? normalize(dp) : vec2(1.0, 0.0);
+    float end = END[gl_VertexID];
+    vec4 P = end > 0.5 ? Bp : A;
+    P.xy += (vec2(-dir.y, dir.x) * SIDE[gl_VertexID] + dir * (end > 0.5 ? 1.0 : -1.0)) * u_px * u_width * P.w;
+    gl_Position = P;
+}
+"""
+
+_LINE_FS = "#version 330 core\nuniform vec4 u_color; out vec4 o;\nvoid main() { o = u_color; }\n"
+
 _DOT_VS = "#version 330 core\n" + """
 layout(location = 0) in vec4 a_pos; layout(location = 1) in vec4 a_col;
 uniform mat4 u_vp; uniform vec3 u_cam; uniform vec3 u_right; uniform vec3 u_up;
@@ -909,7 +975,10 @@ class Renderer:
         self.p_sky = self._program(_SKY_VS, _SKY_FS)
         self.p_post = self._program(_SKY_VS, _POST_FS)
         self.p_shadow = self._program(_SHADOW_VS, _SHADOW_FS)
-        self.loc = {id(p): {} for p in (self.p_chunk, self.p_box, self.p_dot, self.p_sky, self.p_post, self.p_shadow)}
+        self.p_item = self._program(_ITEM_VS, _ITEM_FS)
+        self.p_line = self._program(_LINE_VS, _LINE_FS)
+        self.loc = {id(p): {} for p in (self.p_chunk, self.p_box, self.p_dot, self.p_sky, self.p_post, self.p_shadow,
+                                        self.p_item, self.p_line)}
         # the textures
         L = layers()
         tex = QOpenGLTexture(QOpenGLTexture.Target.Target2DArray)
@@ -958,6 +1027,8 @@ class Renderer:
         self.boxes = self._instance_mesh([(i, i * 16) for i in range(7)], GL_FLOAT, BOX_FLOATS * 4)
         self.dots = self._instance_mesh([(0, 0), (1, 16)], GL_FLOAT, 32)
         self.crack = self._instance_mesh([(i, i * 4) for i in range(4)], GL_UNSIGNED_BYTE, FACE_BYTES)
+        self.lines = self._instance_mesh([(0, 0), (1, 16)], GL_FLOAT, 32)
+        self.item_meshes = {}  # held.py's models on the card, by key (made the first time each is drawn)
 
     def warm_up(self) -> None:
         """Make the graphics context, shaders and textures now (behind the loading screen, not on the first frame)."""
@@ -1007,8 +1078,9 @@ class Renderer:
                     for m in (solid, wet):
                         if m is not None:
                             m.destroy()
-                for m in (self.boxes, self.dots, self.crack):
+                for m in (self.boxes, self.dots, self.crack, self.lines, *self.item_meshes.values()):
                     m.destroy()
+                self.item_meshes = {}
                 self.sky_vao.destroy()
                 self.tex.destroy()
                 self.skin.destroy()
@@ -1141,9 +1213,15 @@ class Renderer:
     def render(self, world, eye: tuple, yaw: float, pitch: float, roll: float, fov: float, w: int, h: int,  # noqa: ANN001
                env: Env, chunks: int = 10, boxes: np.ndarray | None = None, dots: np.ndarray | None = None,
                crack: tuple | None = None, fancy: bool = True, samples: int = 4, shaders: bool = False,
-               level: int | None = None, clouds: bool = True) -> QImage:
+               level: int | None = None, clouds: bool = True, items: list | None = None, hand: list | None = None,
+               outline: np.ndarray | None = None) -> QImage:
         """One frame. ``chunks``: the render distance; ``boxes`` (n, 28) and ``dots`` (n, 8) float32 instances
         (positions relative to ``origin(eye)``); ``crack`` = (x, y, z, stage 0..9) of the block being broken.
+        ``items``: held things in the world, (model key, 4 x 4 matrix to the world relative to ``origin(eye)``,
+        light rgb, enchant sheen 0..1); ``hand``: the same in the hand's own view (the matrix to the camera's
+        space: x right, y up, z ahead; a fifth value, (x, y), shifts it on the screen by fractions of the picture),
+        drawn last over a cleared depth so it never goes into a wall; ``outline``: (k, 2, 3) the edges round the
+        block looked at (held.outline_segments), hidden where something stands in front of them.
         ``level`` (stage 4, the Graphics option; older callers give ``fancy`` and ``shaders``): 0 Fast (flat light,
         plain water, no clouds, no last pass: cheap for a laptop's graphics), 1 Fancy (the sun's light on what faces
         it, waves and the sky mirrored in water, clouds, glow and a colour grade; no shadow map), 2 Fabulous (Fancy
@@ -1291,6 +1369,12 @@ class Renderer:
             self.boxes.vao.bind()
             f.glDrawArraysInstanced(GL_TRIANGLES, 0, 36, len(boxes))
             f.glEnable(GL_CULL_FACE)
+        if items:
+            prog = self.p_item
+            common(prog)
+            self._draw_items(prog, items, vp, True, float(env.time))
+        if outline is not None and len(outline):
+            self._draw_outline(outline, vp, cam, M, w, h)
         if dots is not None and len(dots):
             prog = self.p_dot
             common(prog)
@@ -1318,6 +1402,11 @@ class Renderer:
                 faces += m.count
         f.glDepthMask(True)
         f.glDisable(GL_BLEND)
+        if hand:  # what is in the hand: over everything, in a depth of its own (it never goes into a wall)
+            f.glClear(GL_DEPTH_BUFFER_BIT)
+            prog = self.p_item
+            common(prog)
+            self._draw_items(prog, hand, self.hand_projection(w / max(h, 1)), False, float(env.time))
         self.sky_vao.bind()
         self.sky_vao.release()
         self.fbo.release()
@@ -1454,6 +1543,108 @@ class Renderer:
         proj[2, 3] = 2 * far * near / (near - far)
         proj[3, 2] = -1.0
         return (proj @ view).astype(F32)
+
+    @staticmethod
+    def hand_projection(aspect: float) -> np.ndarray:
+        """The hand's view: the camera's own space (x right, y up, z ahead) through a fixed 70 degree lens, near
+        enough that nothing held is cut, upside down like the world's."""
+        near, far = 0.02, 8.0
+        t = 1.0 / math.tan(math.radians(35.0))
+        proj = np.zeros((4, 4))
+        proj[0, 0] = t / aspect
+        proj[1, 1] = -t
+        proj[2, 2] = (far + near) / (near - far)
+        proj[2, 3] = 2 * far * near / (near - far)
+        proj[3, 2] = -1.0
+        return (proj @ np.diag([1.0, 1.0, -1.0, 1.0])).astype(F32)
+
+    def _item_mesh(self, key) -> _Mesh:  # noqa: ANN001 - held.item_mesh's key
+        m = self.item_meshes.get(key)
+        if m is None:
+            data = np.ascontiguousarray(item_mesh(key), F32)
+            f = self.f
+            m = self.item_meshes[key] = _Mesh()
+            m.vao.create()
+            m.vao.bind()
+            m.vbo.create()
+            m.vbo.bind()
+            raw = data.tobytes()
+            if raw:
+                m.vbo.allocate(raw, len(raw))
+            for loc, offset, n in ((0, 0, 3), (1, 12, 3), (2, 24, 4)):
+                f.glEnableVertexAttribArray(loc)
+                self.p_item.setAttributeBuffer(loc, GL_FLOAT, offset, n, ITEM_VERT * 4)
+            m.vao.release()
+            m.vbo.release()
+            m.count = len(data)
+        return m
+
+    def _draw_items(self, prog: QOpenGLShaderProgram, items: list, vp: np.ndarray, fog: bool, t: float) -> None:
+        """Held things (see render): textured from the atlas, each lit by the light where it is."""
+        f = self.f
+        self.tex.bind(0)
+        prog.setUniformValue1i(self._u(prog, "u_tex"), 0)
+        f.glUniform1f(self._u(prog, "u_fogon"), 1.0 if fog else 0.0)
+        f.glUniform1f(self._u(prog, "u_time"), t)
+        f.glEnable(GL_DEPTH_TEST)
+        f.glDepthFunc(GL_LESS)
+        f.glDisable(GL_CULL_FACE)  # (a model mirrored for the other hand turns its triangles round)
+        u_vp, u_model, u_light, u_glint = (self._u(prog, n) for n in ("u_vp", "u_model", "u_lightc", "u_glint"))
+        for key, model, light, glint, *shift in items:
+            m = self._item_mesh(key)
+            if not m.count:
+                continue
+            pv = vp
+            if shift and (shift[0][0] or shift[0][1]):
+                pv = vp.astype(np.float64).copy()
+                pv[0] += 2.0 * shift[0][0] * pv[3]
+                pv[1] += 2.0 * shift[0][1] * pv[3]
+            prog.setUniformValue(u_vp, QMatrix4x4(*[float(v) for v in np.asarray(pv).reshape(-1)]))
+            prog.setUniformValue(u_model, QMatrix4x4(*[float(v) for v in np.asarray(model).reshape(-1)]))
+            f.glUniform3f(u_light, float(light[0]), float(light[1]), float(light[2]))
+            f.glUniform1f(u_glint, float(glint))
+            m.vao.bind()
+            f.glDrawArrays(GL_TRIANGLES, 0, m.count)
+        f.glEnable(GL_CULL_FACE)
+
+    def _draw_outline(self, seg: np.ndarray, vp: np.ndarray, cam: np.ndarray, M: np.ndarray, w: int, h: int) -> None:
+        """The outline's edges (cut where they pass behind the eye), blended, the depth tested but not written."""
+        seg = np.asarray(seg, np.float64).reshape(-1, 2, 4)
+        d = (seg[:, :, :3] - cam.astype(np.float64)) @ M[2].astype(np.float64)  # how far ahead each end is
+        near = 0.06
+        keep = (d[:, 0] >= near) | (d[:, 1] >= near)
+        seg, d = seg[keep].copy(), d[keep]
+        if not len(seg):
+            return
+        for a, b in ((0, 1), (1, 0)):  # an end behind the eye moves along its edge to just in front
+            cut = d[:, a] < near
+            if cut.any():
+                k = ((near - d[cut, a]) / (d[cut, b] - d[cut, a]))[:, None]
+                seg[cut, a, :3] = seg[cut, a, :3] + (seg[cut, b, :3] - seg[cut, a, :3]) * k
+        inst = np.ascontiguousarray(seg.reshape(-1, 8), F32)  # (each end: x, y, z and a face met at the edge)
+        f, prog = self.f, self.p_line
+        prog.bind()
+        prog.setUniformValue(self._u(prog, "u_vp"), QMatrix4x4(*[float(v) for v in vp.reshape(-1)]))
+        f.glUniform3f(self._u(prog, "u_cam"), float(cam[0]), float(cam[1]), float(cam[2]))
+        f.glUniform2f(self._u(prog, "u_px"), 2.0 / max(w, 1), 2.0 / max(h, 1))
+        width = max(0.5, h / 1000.0)
+        f.glUniform1f(self._u(prog, "u_width"), width)
+        t = float(np.linalg.norm(np.asarray(vp, np.float64)[1, :3]))  # (1 / tan of half the lens's height)
+        f.glUniform1f(self._u(prog, "u_slope"), (width + 1.0) * 2.0 / (max(t, 1e-3) * max(h, 1)))
+        f.glUniform4f(self._u(prog, "u_color"), 0.0, 0.0, 0.0, 0.47)
+        self._fill(self.lines, inst)
+        f.glEnable(GL_DEPTH_TEST)
+        f.glDepthFunc(GL_LEQUAL)
+        f.glDepthMask(False)
+        f.glDisable(GL_CULL_FACE)
+        f.glEnable(GL_BLEND)
+        f.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        self.lines.vao.bind()
+        f.glDrawArraysInstanced(GL_TRIANGLES, 0, 6, len(inst))
+        f.glDisable(GL_BLEND)
+        f.glDepthMask(True)
+        f.glDepthFunc(GL_LESS)
+        f.glEnable(GL_CULL_FACE)
 
     def _fill(self, mesh: _Mesh, data: np.ndarray) -> None:
         raw = np.ascontiguousarray(data, F32).tobytes()

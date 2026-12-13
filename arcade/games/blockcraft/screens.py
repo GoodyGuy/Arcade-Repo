@@ -14,10 +14,11 @@ from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen, QPolygonF, QTransform
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen, QPolygonF
 
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import gui as G
+from app.arcade.games.blockcraft import held as H
 from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft.render import (LEVELS, WARM, Env, Renderer, block_box, brightness, hazard_boxes, item_boxes,
                                                 mob_boxes, set_gamma, shot_box)
@@ -37,7 +38,6 @@ TITLE_SPEED = 3.2  # (stage 4) blocks a second the title screen's camera flies
 MIN_CHUNKS, MAX_CHUNKS = 3, 20  # the render distance
 PANO_CHUNKS = 7  # the land around the title screen's camera
 CONTAINERS = ("inventory", "crafting", "furnace", "chest", "runes", "brew", "smith", "whet", "trade", "pack")  # with slots
-# a box's faces: outward normal and corners (top-left, top-right, bottom-right, bottom-left seen from outside)
 # the armour on the inventory figure: (lit, shaded) colour per material, and (rect, shade) per piece
 _ARMOUR_LOOK = (((214, 214, 220), (158, 158, 168)), ((250, 214, 70), (196, 156, 36)), ((112, 236, 226), (58, 176, 178)))
 _ARMOUR_RECTS = (
@@ -46,26 +46,6 @@ _ARMOUR_RECTS = (
     (((-4, 18, 8, 3), 1), ((-4, 21, 4, 8), 0), ((0, 21, 4, 8), 1)),  # leggings
     (((-4, 29, 4, 3), 0), ((0, 29, 4, 3), 1)),  # boots
 )
-_BOX_FACES = {  # (the hand's painter takes them all at once: _FACE_N, _FACE_K below)
-    "+x": ((1, 0, 0), ((1, 1, 1), (1, 1, -1), (1, -1, -1), (1, -1, 1))),
-    "-x": ((-1, 0, 0), ((-1, 1, -1), (-1, 1, 1), (-1, -1, 1), (-1, -1, -1))),
-    "+z": ((0, 0, 1), ((-1, 1, 1), (1, 1, 1), (1, -1, 1), (-1, -1, 1))),
-    "-z": ((0, 0, -1), ((1, 1, -1), (-1, 1, -1), (-1, -1, -1), (1, -1, -1))),
-    "+y": ((0, 1, 0), ((-1, 1, -1), (1, 1, -1), (1, 1, 1), (-1, 1, 1))),
-    "-y": ((0, -1, 0), ((-1, -1, 1), (1, -1, 1), (1, -1, -1), (-1, -1, -1))),
-}
-_FACE_NAMES = tuple(_BOX_FACES)
-_FACE_N = np.array([n for n, _ in _BOX_FACES.values()], float)
-_FACE_K = np.array([k for _, k in _BOX_FACES.values()], float)
-
-
-def _rotation(yaw: float, pitch: float, roll: float) -> np.ndarray:
-    """Turn about y, then x, then z (degrees)."""
-    a, b, c = (math.radians(v) for v in (yaw, pitch, roll))
-    ry = np.array([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]])
-    rx = np.array([[1, 0, 0], [0, math.cos(b), -math.sin(b)], [0, math.sin(b), math.cos(b)]])
-    rz = np.array([[math.cos(c), -math.sin(c), 0], [math.sin(c), math.cos(c), 0], [0, 0, 1]])
-    return ry @ rx @ rz
 
 
 @dataclass
@@ -535,6 +515,7 @@ class ScreensMixin:
             crack = (*self.mining, int(self.mine_progress * 10))
         a = min(max(self.acc / 0.05, 0.0), 1.0)
         chunks = int(self.opts.get("chunks", 10))
+        self.held_models = []  # (what players hold: gear.py's player_rows adds them)
         boxes = self._entity_boxes(a, eye, chunks * 16.0)
         dots = self._particle_dots(eye) if self.opts.get("particles", True) else None
         fall = self.weather_dots(eye)  # rain or snow around the camera (None under a clear sky)
@@ -542,9 +523,17 @@ class ScreensMixin:
             dots = fall if dots is None else np.concatenate([dots, fall])
         level = self.gfx_level()  # (stage 4: Fast draws no smoothed edges either)
         r.pipelined = not getattr(self, "_grabbing", False)  # (a picture taken of the widget: this very frame)
+        self.hand_list = []
+        if not self.hide_hud:
+            self._hand_models()
+        outline = None
+        if self.target is not None and self.overlay is None and not self.hide_hud:
+            pos = self.target[0]
+            outline = H.outline_segments(self.world.get(*pos), pos, Renderer.origin(eye))
         img = self.renderer.render(self.world, eye, yaw, pitch, roll, fov, rw, rh, env, chunks, boxes, dots, crack,
                                    samples=4 if self.opts.get("aa", True) and level else 0, level=level,
-                                   clouds=bool(self.opts.get("clouds", True)))
+                                   clouds=bool(self.opts.get("clouds", True)), items=self.held_models,
+                                   hand=self.hand_list, outline=outline)
         self._blit_view(p, img)
         if self._last_paint:
             self.frame_ms = self.frame_ms * 0.85 + min((now - self._last_paint) * 1000, 250) * 0.15
@@ -558,11 +547,7 @@ class ScreensMixin:
             eye, yaw, pitch, roll, fov = r.shown_view
         self.shown_cam = (eye, yaw, pitch, roll, fov)
         M = Renderer.basis(yaw, pitch, roll)
-        if self.target is not None and self.overlay is None and not self.hide_hud:
-            self._paint_outline(p, eye, M, fov, w, h)
         self.mob_labels(eye, M, fov, w, h)  # (names over named creatures: drawn with the HUD, horses.py)
-        if not self.hide_hud:
-            self._paint_hand(p, w, h)
         if self.fire > 0 and not env.underwater:
             self._paint_fire(p, w, h)
         if env.underwater:
@@ -611,69 +596,11 @@ class ScreensMixin:
         bl = brightness(block)
         return np.maximum(np.array([s, s, s]), bl * WARM).astype(np.float64)
 
-    def _paint_outline(self, p: QPainter, eye: tuple, M: np.ndarray, fov: float, w: int, h: int) -> None:
-        (bx, by, bz), _n, _d = self.target
-        e = 0.002
-        lo = np.array([bx - e, by - e, bz - e])
-        hi = np.array([bx + 1 + e, by + 1 + e, bz + 1 + e])
-        b = self.world.get(bx, by, bz)
-        if b in B.DOORS or b in B.DUST_LEVELS:  # a door: its whole block; dust: flat on the ground
-            hi = np.array([bx + 1 + e, by + (1 + e if b in B.DOORS else 0.07), bz + 1 + e])
-        elif b in B.OUTLINE:  # what hangs on a wall: its own box
-            (lx, ly, lz), (hx, hy, hz) = B.OUTLINE[b]
-            lo = np.array([bx + lx - e, by + ly - e, bz + lz - e])
-            hi = np.array([bx + hx + e, by + hy + e, bz + hz + e])
-        elif B.KIND[b] == B.K_CROSS:  # plants: a smaller box
-            lo = np.array([bx + 0.2, by, bz + 0.2])
-            hi = np.array([bx + 0.8, by + (0.6 if b == B.TORCH else (0.14 if b in (B.BUTTON, B.BUTTON_ON) else 0.8)),
-                           bz + 0.8])
-        tan = math.tan(math.radians(fov) / 2)
-        aspect = w / h
-        o = np.array(eye)
-
-        def corner(i: int) -> np.ndarray:
-            return np.array([hi[0] if i & 1 else lo[0], hi[1] if i & 2 else lo[1], hi[2] if i & 4 else lo[2]])
-
-        def project(q: np.ndarray) -> QPointF:
-            return QPointF((q[0] / q[2] / (tan * aspect) + 1) / 2 * w, (1 - q[1] / q[2] / tan) / 2 * h)
-
-        # visible faces (facing the eye) and their edges
-        faces = []
-        for axis in range(3):
-            if o[axis] < lo[axis]:
-                faces.append((axis, 0))
-            elif o[axis] > hi[axis]:
-                faces.append((axis, 1))
-        edges = set()
-        for i in range(8):
-            for axis in range(3):
-                j = i | (1 << axis)
-                if j == i:
-                    continue
-                # the edge i-j runs along `axis`; it borders the faces of the two other axes
-                others = [ax for ax in range(3) if ax != axis]
-                if any((ax, (i >> ax) & 1) in faces for ax in others):
-                    edges.add((i, j))
-        pen = QPen(QColor(0, 0, 0, 120), max(1.0, self.height() / 500))
-        p.save()
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setPen(pen)
-        for i, j in edges:
-            a = M @ (corner(i) - o)
-            c = M @ (corner(j) - o)
-            near = 0.05
-            if a[2] < near and c[2] < near:
-                continue
-            if a[2] < near:
-                a = a + (c - a) * ((near - a[2]) / (c[2] - a[2]))
-            elif c[2] < near:
-                c = c + (a - c) * ((near - c[2]) / (a[2] - c[2]))
-            p.drawLine(project(a), project(c))
-        p.restore()
-
-    def _paint_hand(self, p: QPainter, w: int, h: int) -> None:
-        """The held item - a little textured block, a tool / item sprite, or the bare arm - in 3D at the bottom right
-        (camera space, the real game's fixed 70 degree hand view), bobbing with the walk and swinging when used."""
+    def _hand_models(self) -> None:
+        """What is in the hand - a little block, a solid model of a tool or other flat thing, or the bare arm - at the
+        bottom right of the view (the camera's space; the renderer draws it last, in a depth of its own, so it never
+        goes into a wall), bobbing with the walk, swinging when used, dipping when it changes. Adds (model key,
+        matrix, light, sheen, screen shift) to ``self.hand_list`` (gear.py adds the other hand, mirrored)."""
         if self.overlay is not None and self.overlay not in CONTAINERS:
             return
         pl = self.player
@@ -684,106 +611,19 @@ class ScreensMixin:
         walk = pl.walked * math.pi
         bob = pl.bob if self.opts.get("bob", True) else 0.0
         light = self._light_rgb(pl.x, pl.y + 1.6, pl.z)
-        lvl = min(15, max(2, int(round(float(light.max()) * 15))))
-        # where the hand is: right, down, forward (camera space), and how it turns
+        # where the hand is: right, down, forward (camera space)
         x = 0.56 + math.sin(walk) * bob * 0.035 - s2 * 0.2
         y = -0.52 - abs(math.cos(walk)) * bob * 0.05 - (1 - self.equip) * 0.6
         y += math.sin(math.sqrt(sw) * 2 * math.pi) * 0.08
         z = 0.9 - s1 * 0.12
-        yaw, pitch, roll = 0.0, 0.0, 0.0
-        if held is None:
-            boxes = [((x + 0.02, y - 0.12, z - 0.25), (0.12, 0.12, 0.45), "arm"),
-                     ((x + 0.02, y - 0.12, z - 0.25), (0.135, 0.135, 0.14), "sleeve", (0, 0, -0.36))]
-            yaw, pitch, roll = -22 - s2 * 20, -22 + s1 * 25, 0
-        elif B.flat_item(held[0]):
-            boxes = [((x + 0.02, y + 0.06, z), (0.27, 0.27, 0.0), "sprite")]
-            yaw, pitch, roll = 62 + s2 * 10, 0 - s1 * 25, -20 + s2 * 25
-            if self.eat_time > 0:
-                bobble = abs(math.sin(self.eat_time * 14)) * 0.05
-                boxes = [((x - 0.38, y + 0.18 - bobble, z - 0.25), (0.3, 0.3, 0.0), "sprite")]
-                yaw, pitch, roll = 60, 0, -10
-        else:
-            boxes = [((x - 0.02, y + 0.14, z + 0.15), (0.145, 0.145, 0.145), "block")]
-            yaw, pitch, roll = 45 + s2 * 15, -18 - s1 * 25, 0
-        R = _rotation(yaw, pitch, roll)
-        tan = math.tan(math.radians(35))
-        aspect = w / max(h, 1)
-
+        eat = abs(math.sin(self.eat_time * 14)) * 0.05 if self.eat_time > 0 and held is not None else None
+        item, damage = (held[0], held[2]) if held is not None else (0, 0)
+        key, model = H.hand_model(item, damage, x, y, z, s1, s2, eat)
         mx, sx, sy = getattr(self, "_hand_xf", (1.0, 0.0, 0.0))  # the other hand is this one mirrored (gear.py)
-
-        def project(v: np.ndarray) -> QPointF:
-            zc = max(v[2], 0.05)
-            return QPointF((v[0] * mx / zc / (tan * aspect) + 1) / 2 * w + sx * w,
-                           (1 - v[1] / zc / tan) / 2 * h + sy * h)
-
-        p.save()
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-        for centre, half, kind, *offset in boxes:
-            c = np.array(centre) + (R @ np.array(offset[0], float) if offset else 0.0)
-            hx, hy, hz = half
-            faces = []
-            corners = c + (_FACE_K * (hx, hy, hz)) @ R.T  # (6 faces, 4 corners, 3)
-            mid = corners.mean(axis=1)
-            away = ((_FACE_N @ R.T) * mid).sum(axis=1).tolist()
-            far = np.sqrt((mid * mid).sum(axis=1)).tolist()
-            for i, face in enumerate(_FACE_NAMES):
-                if kind == "sprite" and face not in ("+z",):
-                    continue
-                if kind != "sprite" and away[i] >= 0:
-                    continue  # facing away
-                faces.append((far[i], face, corners[i]))
-            for _, face, pts in sorted(faces, key=lambda f: -f[0]):
-                slices: tuple = (0,)
-                nz = R @ np.array((0.0, 0.0, 0.025))
-                if kind == "sprite":  # a flat thing has thickness: three slices of it, three quarters of a texel
-                    slices = (1, 0, -1) if float(nz @ pts[0]) > 0 else (-1, 0, 1)  # apart, the far one first
-                for k in slices:
-                    img = self._hand_texture(kind, held[0] if held else 0,
-                                             face if k == slices[-1] else "side", lvl)
-                    quad = QPolygonF([project(v + nz * k) for v in pts])
-                    src = QPolygonF([QPointF(0, 0), QPointF(img.width(), 0), QPointF(img.width(), img.height()),
-                                     QPointF(0, img.height())])
-                    t = QTransform()
-                    if QTransform.quadToQuad(src, quad, t):
-                        p.setTransform(t)
-                        p.drawImage(0, 0, img)
-                        over = G.item_glint(held[0], held[2], True) if kind == "sprite" and k == slices[-1] else None
-                        if over is not None:  # a potion's colour, an enchant's shimmer
-                            p.setOpacity(over[1])
-                            p.drawImage(QRectF(0, 0, img.width(), img.height()), over[0])
-                            p.setOpacity(1.0)
-                        p.resetTransform()
-        p.restore()
-
-    def _hand_texture(self, kind: str, item: int, face: str, level: int) -> QImage:
-        """A texture for the hand view, shaded for its face and darkened to the light level (cached)."""
-        key = (kind, item if kind == "block" or kind == "sprite" else 0, face, level)
-        cache = self.__dict__.setdefault("_hand_cache", {})
-        img = cache.get(key)
-        if img is None:
-            shade = {"+y": 1.0, "-y": 0.5, "+z": 0.8, "-z": 0.8, "+x": 0.6, "-x": 0.6}.get(face, 0.6)
-            if kind == "sprite":
-                rgba = B.item_sprite(item).astype(np.float32)[:, ::-1]
-                shade = 0.62 if face == "side" else 1.0  # (the inner slices of its thickness)
-            elif kind in ("arm", "sleeve"):
-                rng = np.random.default_rng(5)
-                rgba = np.zeros((16, 16, 4), np.float32)
-                colour = (196, 150, 110) if kind == "arm" else (255, 120, 20)
-                rgba[..., :3] = np.array(colour, np.float32) + rng.normal(0, 5, (16, 16, 1))
-                rgba[..., 3] = 255
-                if kind == "sleeve" and face in ("+x", "-x", "+y", "-y"):  # a reflective stripe
-                    rgba[:, 6:9, :3] = (235, 235, 210)
-            else:
-                b = item + 2 if item in (B.FURNACE, B.CHEST) else item
-                tex = {"+y": 2, "-y": 3, "+z": 4, "-z": 5, "+x": 0, "-x": 1}[face]
-                rgba = B.ATLAS[B.FACE_TEX[b, tex]].astype(np.float32)
-            rgba = rgba.copy()
-            rgba[..., :3] *= shade * level / 15
-            img = G.to_qimage(np.clip(rgba, 0, 255).astype(np.uint8))
-            if len(cache) > 200:
-                cache.clear()
-            cache[key] = img
-        return img
+        if mx < 0:
+            model = np.diag(np.array([-1.0, 1.0, 1.0, 1.0], np.float32)) @ model
+        glint = H.sheen(item, damage, time.monotonic()) if item else 0.0
+        self.__dict__.setdefault("hand_list", []).append((key, model, light, glint, (sx, sy)))
 
     def _paint_fire(self, p: QPainter, w: int, h: int) -> None:
         t = time.time()
@@ -962,9 +802,9 @@ class ScreensMixin:
         ox, oy = self.panel_origin()
         out = []
         if self.overlay == "inventory" and self.creative:
-            first = int(self.creative_scroll) * 9
+            first, shown = int(self.creative_scroll) * 9, self.creative_items()
             for k in range(45):
-                if first + k < len(B.CREATIVE_ITEMS):
+                if first + k < len(shown):
                     out.append((("pal", first + k), ox + 9 + (k % 9) * 18, oy + 18 + (k // 9) * 18))
             for i in range(9):
                 out.append((("inv", i), ox + 9 + i * 18, oy + 112))
@@ -1015,13 +855,14 @@ class ScreensMixin:
             sb = QRect(ox + 175, oy + 18, 12, 88)
             p.fillRect(sb, QColor(139, 139, 139))
             p.fillRect(QRect(sb.x(), sb.y(), 11, 1), QColor(55, 55, 55))
-            rows = max(1, math.ceil(len(B.CREATIVE_ITEMS) / 9) - 5)
+            rows = max(1, self.creative_rows())
             ky = sb.y() + int((sb.height() - 15) * min(self.creative_scroll / rows, 1.0))
             p.drawImage(QRectF(sb.x(), ky, 12, 15), G.button_image(12, 15, "normal"))
             box = QRect(ox + 196, oy + 17, 30, 72)
             p.fillRect(box, QColor(0, 0, 0))
             self._paint_player_figure(p, box, 1.7)
             G.draw_text(p, ox + 225, oy + 116, "Off hand", dark, False, align="right")
+            self.paint_creative_search(p, ox, oy)
         elif self.overlay == "inventory":
             G.draw_text(p, ox + 86, oy + 6, "Crafting", dark, False)
             box = QRect(ox + 26, oy + 8, 49, 70)

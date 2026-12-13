@@ -236,7 +236,7 @@ class LifeMixin:
         below, here = w.get(x, y - 1, z), w.get(x, y, z)
         if block == B.TORCH:  # (on the side of a block it is a torch on the wall: machines2.place_block)
             return bool(B.SOLID[below])
-        if block in (B.SEAGRASS, B.KELP):
+        if B.WATER_PLANTS[block]:  # seagrass, kelp, sea fans, glowbulbs, tube worms: in water, on its floor
             return here == B.WATER and bool(B.SOLID[below] or below == block)
         if here != B.AIR and here not in _SOFT_PLANTS:
             return False
@@ -253,8 +253,11 @@ class LifeMixin:
         if block == B.DEAD_BUSH:
             return below in (B.SAND, B.DIRT, B.GRASS, B.RED_SAND, B.DRY_GRASS, *B.TERRACOTTAS)
         if block in (B.RED_MUSHROOM, B.BROWN_MUSHROOM, B.STALAGMITE, B.SULFUR_CRYSTAL, B.WISP_BLOOM, B.LEVER,
-                     B.BUTTON, B.SIGNAL_TORCH, B.PLATE, B.WOOD_PLATE, *B.REPEATERS):
+                     B.BUTTON, B.SIGNAL_TORCH, B.PLATE, B.WOOD_PLATE, *B.REPEATERS, B.PEBBLES, B.MOSS_CARPET,
+                     B.EMBERCAP, B.CRYSTAL_SHARD):
             return bool(B.SOLID[below])
+        if block == B.DUSKBLOOM:  # (the Verge's flower: its meadows' moss, and the ashen sand of its wastes)
+            return below in B.SOILS or below == B.GLOAM_SAND
         return below in B.SOILS
 
     def _use_bed(self, x: int, y: int, z: int) -> None:

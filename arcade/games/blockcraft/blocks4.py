@@ -20,6 +20,10 @@ _WHOLE = {"PODZOL": (0.5, 2, 0, "grass"), "GLOAM_SAND": (0.6, 2, 0, "sand"), "RI
 _PLANTS = {"HANGING_ROOTS": "grass", "EMBERCAP": "grass", "DUSKBLOOM": "grass"}
 _FLAT = {"PEBBLES": "gravel", "MOSS_CARPET": "grass"}
 EMIT = {"EMBERCAP": 7, "DUSKBLOOM": 6, "RIFTSTONE": 2}
+# pebbles: small stones (x, z, width, depth, height in sixteenths), and the four heaps made of them (mesher.py picks
+# one by where the pebbles lie, so a spot always shows the same heap); the stones are shared, so few faces are new
+_STONES = ((3, 3, 3, 2, 2), (9, 2, 2, 2, 1), (6, 7, 3, 3, 2), (11, 9, 3, 2, 1), (3, 11, 2, 2, 1), (8, 12, 2, 3, 2))
+_HEAPS = ((0, 2, 3, 4), (1, 2, 5), (0, 1, 3, 5), (1, 2, 4))
 
 
 def _hexc(c: str) -> np.ndarray:
@@ -121,7 +125,21 @@ def register(B) -> None:  # noqa: ANN001
         B._faces(b, name.lower())
         B.ATTACH[b] = (0, 1, 0) if name == "HANGING_ROOTS" else (0, -1, 0)
     B.HANGING = (*B.HANGING, B.HANGING_ROOTS) if isinstance(B.HANGING, tuple) else B.HANGING | {B.HANGING_ROOTS}
-    B.THIN2 = {**B.THIN2, B.PEBBLES: "flat0", B.MOSS_CARPET: "flat0"}
+    from app.arcade.games.blockcraft.blocks2 import _boxes
+
+    t = 1 / 16
+    stones = []
+    for x, z, w, d, h in _STONES:  # (each with a patch of the stone picture of its own: not all the same corner)
+        stones.append([(o, u, v, (r[0] + x * t, r[1] + z * t, r[2], r[3]), sh)
+                       for o, u, v, r, sh in _boxes((x * t, 0, z * t), ((x + w) * t, h * t, (z + d) * t), skip=(3,))])
+    for k, heap in enumerate(_HEAPS):
+        B.SHAPES2[f"pebbles{k}"] = [f for i in heap for f in stones[i]]
+        B.SLOTS2[f"pebbles{k}"] = [0] * len(B.SHAPES2[f"pebbles{k}"])
+    B.THIN2 = {**B.THIN2, B.PEBBLES: "pebbles0", B.MOSS_CARPET: "flat0"}
+    B.FACE_TEX[B.PEBBLES, [0, 1, 2, 3, 5]] = B.TEX_INDEX["stone"]  # (the stones; the picture of the item stays)
+    lo = (min(s[0] for s in _STONES) * t, 0, min(s[1] for s in _STONES) * t)
+    hi = (max(s[0] + s[2] for s in _STONES) * t, max(s[4] for s in _STONES) * t, max(s[1] + s[3] for s in _STONES) * t)
+    B.OUTLINE = {**getattr(B, "OUTLINE", {}), B.PEBBLES: (lo, hi)}  # (the box round every heap)
     B.STIFF = B.STIFF + (B.PEBBLES, B.MOSS_CARPET)
     for name, v in EMIT.items():
         B.EMIT[BLOCKS[name]] = v
@@ -132,7 +150,8 @@ def register(B) -> None:  # noqa: ANN001
         a = B.ATLAS_ALPHA[t]
         B.AVG_COLOUR[b] = B.ATLAS_RGB[t][a].mean(0) if a.any() else (128, 128, 128)
     B.DROPS2.update({B.PODZOL: [(B.DIRT, 1)], B.HANGING_ROOTS: []})
-    B.PLACEABLE |= {B.PODZOL, B.PEBBLES, B.MOSS_CARPET, B.EMBERCAP, B.DUSKBLOOM, B.GLOAM_SAND, B.HANGING_ROOTS}
+    B.PLACEABLE |= {B.PODZOL, B.PEBBLES, B.MOSS_CARPET, B.EMBERCAP, B.DUSKBLOOM, B.GLOAM_SAND, B.HANGING_ROOTS,
+                    B.RIFTSTONE}  # (riftstone in creative, as bedrock: nothing but creative breaks either)
     B.CREATIVE_ITEMS += [B.PODZOL, B.PEBBLES, B.MOSS_CARPET, B.HANGING_ROOTS, B.EMBERCAP, B.DUSKBLOOM, B.GLOAM_SAND,
                          B.RIFTSTONE]
 

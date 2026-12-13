@@ -10,10 +10,11 @@ import numpy as np
 from PySide6.QtCore import Qt
 
 from app.arcade.games.blockcraft import blocks as B
+from app.arcade.games.blockcraft import held as H
 from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft.bestiary import Shot
 from app.arcade.games.blockcraft.entities import TICK
-from app.arcade.games.blockcraft.render import Renderer, item_boxes, layers, mob_boxes
+from app.arcade.games.blockcraft.render import Renderer, mob_boxes
 
 OFF = 36  # the inventory slot that is the off hand
 VIEWS = ("first person", "from behind", "from the front")
@@ -40,17 +41,6 @@ def _shimmer(rows: np.ndarray, t: float) -> None:
     """Enchanted: a violet light comes and goes over it."""
     g = 0.5 + 0.5 * math.sin(t * 4.0)
     rows[:, 16:19] = rows[:, 16:19] * np.array((1.0 + 0.25 * g, 1.0 - 0.1 * g, 1.0 + 0.6 * g), np.float32)
-
-
-class _Held:
-    """A thing in a hand, for ``render.item_boxes`` (it draws a dropped item)."""
-
-    def __init__(self, x: float, y: float, z: float, item: int, spin: float) -> None:
-        self.at, self.item, self.spin = (x, y, z), [item, 1, 0], spin
-        self.age = 0.0
-
-    def lerp(self, _a: float) -> tuple:
-        return self.at
 
 
 class GearMixin:
@@ -318,7 +308,7 @@ class GearMixin:
             yaw, pitch = (yaw + 180.0) % 360.0, -pitch
         return cam, yaw, pitch, roll
 
-    def _paint_hand(self, p, w: int, h: int) -> None:  # noqa: ANN001
+    def _hand_models(self) -> None:
         if self.view3:
             return
         inv = self.inv
@@ -328,13 +318,13 @@ class GearMixin:
             self._hand_xf = (1.0, -0.12 * self.draw, -0.1 * self.draw)
         elif up == inv.selected and up is not False:
             self._hand_xf = (1.0, -0.16, -0.14)
-        super()._paint_hand(p, w, h)
+        super()._hand_models()
         if inv.slots[OFF] is not None:  # the off hand: the same picture, mirrored to the left
             sel, swing, eat, equip = inv.selected, self.swing, self.eat_time, self.equip
             inv.selected, self.swing, self.eat_time, self.equip = OFF, 0.0, 0.0, 1.0
             self._hand_xf = (-1.0, 0.16, -0.14) if up == OFF else (-1.0, 0.0, 0.0)
             try:
-                super()._paint_hand(p, w, h)
+                super()._hand_models()
             finally:
                 inv.selected, self.swing, self.eat_time, self.equip = sel, swing, eat, equip
         self._hand_xf = (1.0, 0.0, 0.0)
@@ -433,17 +423,12 @@ class GearMixin:
                     up, reach = 0.2, 0.9
                 elif eating and item == o.held:
                     side, reach, up = -0.1, 0.36, 1.4 + math.sin(t * 14.0) * 0.04
-                held = _Held(o.x + rx * side + fx * reach, o.y + up, o.z + rz * side + fz * reach, item,
-                             o.yaw + (90.0 if item == B.SHIELD else 35.0))
-                box = item_boxes(held, 0.0, light, origin, 0.0)
-                box[:, 12:14] *= 2.2 if item == B.SHIELD else 1.6
-                if B.flat_item(item):  # a flat thing shows the side turned to the eye only (the far one is its mirror)
-                    spin = math.radians(held.spin)
-                    far = (eye[0] - held.at[0]) * math.sin(spin) + (eye[2] - held.at[2]) * math.cos(spin) > 0
-                    box[:, 25 if far else 24] = layers().blank
-                if item == o.held and code & 512:
-                    _shimmer(box, t)
-                rows.append(box)
+                models = self.__dict__.get("held_models")  # (solid models the renderer draws: held.py)
+                if models is not None:
+                    at = (o.x + rx * side + fx * reach, o.y + up, o.z + rz * side + fz * reach)
+                    glint = 0.32 + 0.14 * math.sin(t * 3.0) if item == o.held and code & 512 else 0.0
+                    models.append((item, H.world_model(item, at, o.yaw, origin, block and item == B.SHIELD), light,
+                                   glint))
         return rows
 
 

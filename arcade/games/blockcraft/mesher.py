@@ -205,6 +205,7 @@ for _name, _faces in B.SHAPES2.items():
     _GROUP_SLOTS.append(np.array(B.SLOTS2.get(_name, [4] * len(_ids)), np.intp))
 for _b, _name in B.THIN2.items():
     _PLANT_GROUP[_b] = _named[_name]
+_PEBBLE_GROUPS = np.array([_named[f"pebbles{_k}"] for _k in range(4)], np.uint8)  # (blocks4.py: four heaps)
 _PLANT_FLAGS[list(B.ANIMATED2)] = F_ANIM | F_GLOW
 _PLANT_FLAGS[[B.TALL_GRASS, B.FERN, B.VINE]] |= F_TINT
 assert len(SHAPES) < 512 and len(_GROUP_SHAPES) < 256  # (a shape's number: a byte, and the top bit of y's byte)
@@ -435,6 +436,10 @@ def build_mesh(blk: np.ndarray, sky: np.ndarray, bl: np.ndarray, x0: int, z0: in
         lb = (((w >> 4) & 15) * 17).astype(np.uint8)
         parts = [solid]
         group = _PLANT_GROUP[pb]
+        peb = pb == B.PEBBLES
+        if peb.any():  # pebbles: one of four heaps, picked by where they lie (the same heap there every time)
+            qx, qz, qy = (v[peb].astype(np.int64) for v in (px, pz, py))
+            group[peb] = _PEBBLE_GROUPS[(qx * 5 + qz * 11 + qy * 3 + ((qx ^ qz) >> 1)) & 3]
         simple = not group.any()  # (nearly always: nothing but plants)
         for g in ((0,) if simple else np.flatnonzero(np.bincount(group)).tolist()):  # (the groups it has)
             shapes = _GROUP_SHAPES[g]

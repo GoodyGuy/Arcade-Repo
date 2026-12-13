@@ -23,6 +23,7 @@ from app.arcade.games.blockcraft import gui as G
 from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft import sounds
 from app.arcade.games.blockcraft.chunkpool import ChunkPool
+from app.arcade.games.blockcraft.creative import CreativeMixin
 from app.arcade.games.blockcraft.book import BookMixin
 from app.arcade.games.blockcraft.extras import ExtrasMixin
 from app.arcade.games.blockcraft.foes import FoesMixin
@@ -52,7 +53,7 @@ _thumb_cache: dict = {}
 log = logging.getLogger(__name__)
 
 
-class BlockCraftGame(RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMixin, Phase2Mixin, ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, MoreMixin, FoesMixin, PlayMixin, ArcadeGame):
+class BlockCraftGame(CreativeMixin, RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMixin, Phase2Mixin, ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, MoreMixin, FoesMixin, PlayMixin, ArcadeGame):
     """The game widget: menus, a world being played, and its saved worlds."""
 
     game_id = "blockcraft"
@@ -496,8 +497,7 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMix
         if self.screen == "game" and self.overlay is None and self.player is not None:
             self.inv.selected = (self.inv.selected - steps) % 9
         elif self.screen == "game" and self.overlay == "inventory" and self.creative:
-            rows = max(0, math.ceil(len(B.CREATIVE_ITEMS) / 9) - 5)
-            self.creative_scroll = min(max(self.creative_scroll - steps, 0), rows)
+            self.creative_scroll = min(max(self.creative_scroll - steps, 0), self.creative_rows())
         elif self.screen == "game" and self.overlay in ("recipes", "advancements"):
             self.book_scroll(steps)
         elif self.screen == "game" and self.overlay == "trade":
@@ -667,7 +667,7 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMix
         if kind == "run":
             return self.rune_slots[ref[1]]
         if kind == "pal":
-            item = B.CREATIVE_ITEMS[ref[1]]
+            item = self.creative_items()[ref[1]]
             return I.stack(item, 1)
         return self.station_get(ref)
 
@@ -696,6 +696,8 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMix
 
     def container_click(self, bit: int, pos: QPointF) -> None:
         gx, gy = self.mouse_gui
+        if self.creative_click(gx, gy):  # (the search box or its tab: creative.py)
+            return
         ref = self.slot_at(gx, gy)
         shift = Qt.Key.Key_Shift in self.keys
         if ref is None and self.overlay == "runes" and bit == 1:
@@ -710,8 +712,7 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMix
             pw, ph = self.panel_size()
             inside = ox <= gx < ox + pw and oy <= gy < oy + ph
             if self.overlay == "inventory" and self.creative and ox + 175 <= gx < ox + 187 and oy + 18 <= gy < oy + 106:
-                rows = max(0, math.ceil(len(B.CREATIVE_ITEMS) / 9) - 5)
-                self.creative_scroll = round((gy - oy - 18) / 88 * rows)
+                self.creative_scroll = round((gy - oy - 18) / 88 * self.creative_rows())
                 return
             if not inside and self.cursor is not None and bit in (1, 2):
                 if not self.creative:
@@ -733,7 +734,7 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMix
         shift moves a stack across."""
         kind = ref[0]
         if kind == "pal":
-            item = B.CREATIVE_ITEMS[ref[1]]
+            item = self.creative_items()[ref[1]]
             full = I.stack(item, B.max_stack(item))
             info = B.armor_info(item)
             if shift and info is not None and self.overlay == "inventory":  # put straight on
