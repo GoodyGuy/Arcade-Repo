@@ -38,6 +38,8 @@ CHAT_MAX = 120  # characters in a line of chat
 CHAT_BURST, CHAT_EVERY = 4, 1.5  # a player may send so many lines at once, and one more every so many seconds
 CHAT_KEEP = 40  # lines a game remembers
 BAD = (KeyError, IndexError, TypeError, ValueError, AttributeError)  # what a broken message can raise
+STAT_KEYS = ("shots", "hits", "heads", "damage", "plants", "defuses", "abilities")
+HOWS = ("time", "elimination", "defuse", "detonation")  # how a round can end
 q = net.q
 
 
@@ -109,15 +111,24 @@ class Seat:
         self.bad = 0
         self.sent, self.rate, self.rate_t = 0, 0.0, 0.0
         self.chat_n, self.chat_t = float(CHAT_BURST), time.monotonic()  # lines it may still send, as of when
+        self.rid = ""  # FIND MATCH: its matchmaking id (a migrated match keeps its actor for it)
+        self.kept = False  # takes back its own actor after a host migration: its kit stays as it was
 
 
 class HostSession:
     role = "host"
 
-    def __init__(self, name: str, password: str = "", internet: bool = False, port: int | None = None) -> None:
+    def __init__(self, name: str, password: str = "", internet: bool = False, port: int | None = None,
+                 net_host: net.Host | None = None, rid: str = "") -> None:
         self.name = clean_name(name, "Host")
-        self.host = net.Host(GAME_ID, self.name, port=port, info={"state": "lobby"}, max_players=10,
-                             password=password, version=NET_VERSION, internet=internet)
+        # FIND MATCH hands over the Host its matchmaker opened (``net_host``) and this player's matchmaking id
+        self.host = net_host if net_host is not None else net.Host(
+            GAME_ID, self.name, port=port, info={"state": "lobby"}, max_players=10, password=password,
+            version=NET_VERSION, internet=internet)
+        self.rid = rid
+        self.reserve: dict = {}  # after a host migration: matchmaking id -> the actor kept for that player
+        self.kit: dict = {}  # actor index -> what it had when the round went live (a migration replays the round)
+        self.kit_n = -1
         self.error = self.host.error
         self.internet = internet
         self.seats: dict[int, Seat] = {}
@@ -165,9 +176,12 @@ class HostSession:
                 while name in names:
                     name = name[:11] + f" {pid}"
                 seat = self.seats[pid] = Seat(pid, name)
+                seat.rid = net.clean_rid(data.get("mm")) if isinstance(data, dict) else ""
                 self.note = f"{name} joined"
                 self.system(self.note)
                 self._guarded(seat, data if isinstance(data, dict) else {})
+                if self.match is not None and seat.rid and seat.idx is None:  # (back after a host migration)
+                    self._late(seat)
             elif kind == "leave":
                 self._gone(pid)
             elif pid in self.seats:
@@ -340,13 +354,16 @@ class HostSession:
 
     def begin(self, m: Match) -> None:
         self.match, self.ended = m, False
-        self.swapped = False
+        self.swapped = m.half_swapped
         self.ready, self.ready_n = set(), -1
         self.seen = {0: {}, 1: {}}
         self.ids = {}
-        for s in self.seats.values():
+        self.kit, self.kit_n = {}, -1
+        for s in list(self.seats.values()):
             if s.idx is not None:
                 self._start(s, True)
+            elif s.rid:  # came back to a migrated match while it was being built
+                self._late(s)
 
     def _start(self, seat: Seat, seated: bool) -> None:
         m = self.match
@@ -361,6 +378,11 @@ class HostSession:
         people), theirs to drive from the next buy phase."""
         m = self.match
         taken = {0} | {s.idx for s in self.seats.values() if s.idx is not None}
+        own = self.reserve.pop(seat.rid, None) if seat.rid else None
+        if own is not None and own not in taken:  # its own actor, kept since the host migration
+            seat.idx, seat.kept, seat.agent = own, True, m.actors[own].agent.id
+            self._start(seat, False)
+            return
         people = [sum(1 for i in taken if i // 5 == sq) for sq in (0, 1)]
         first = m.squad_of(seat.side) if seat.side in ("atk", "def") else (0 if people[0] < people[1] else 1)
         for sq in (first, 1 - first):
@@ -377,10 +399,11 @@ class HostSession:
             m.bring_in(a)
         for item, _price in list(a.bought):
             m.sell(a, item)
-        a.agent = AGENTS[seat.agent]
-        a.charges = {"C": 0, "Q": 0, "E": a.agent.ability("E").charges, "X": 0}
-        a.recharge = 0.0
-        a.ult = min(a.ult, a.agent.ability("X").points)
+        if not seat.kept:
+            a.agent = AGENTS[seat.agent]
+            a.charges = {"C": 0, "Q": 0, "E": a.agent.ability("E").charges, "X": 0}
+            a.recharge = 0.0
+            a.ult = min(a.ult, a.agent.ability("X").points)
         a.name, a.human, a.brain = seat.name, True, None
         seat.seated, seat.yaw, seat.cmd = True, None, Cmd()
 
@@ -388,8 +411,108 @@ class HostSession:
         """The match is over and seen: everybody back to the lobby, together."""
         self.host.broadcast({"t": "end"})
         for s in self.seats.values():
-            s.idx, s.seated, s.playing = None, False, False
+            s.idx, s.seated, s.playing, s.kept = None, False, False, False
         self.match, self.lobby_sent = None, None
+        self.reserve = {}
+
+    # --- FIND MATCH: the snapshot a new host carries on from ------------------------------------------------------
+
+    @staticmethod
+    def _kit(a: Actor) -> list:
+        return [a.credits, a.main, a.sidearm, round(a.armour, 1), round(a.armour_max, 1), a.charges.get("C", 0),
+                a.charges.get("Q", 0), a.ult]
+
+    def snapshot(self) -> dict:
+        """The match as a new host needs it (JSON, sent to every player each second): the score, the round and the
+        sides, and per actor its matchmaking id, agent, money, guns, armour, utility, ultimate and record. During a
+        round the money and kit are as they were when it went live: a migration replays that round."""
+        m = self.match
+        if m is None:
+            return {}
+        rid = {**{j: r for r, j in self.reserve.items()}, 0: self.rid,
+               **{s.idx: s.rid for s in self.seats.values() if s.idx is not None}}
+        mid = m.phase in ("live", "planted")
+        acts = []
+        for a in m.actors:
+            kit = self.kit.get(a.idx) if mid else None
+            st = a.stats
+            acts.append([rid.get(a.idx, ""), a.agent.id, int(a.out), kit or self._kit(a),
+                         [a.kills, a.deaths, a.assists], [st[k] for k in STAT_KEYS], int(a.alive),
+                         "" if a.human else a.name])  # (a bot's name: it keeps it; a player's comes back with them)
+        return {"map": m.map.key, "rounds": m.win_rounds, "buy": m.buy_time, "diff": m.difficulty,
+                "score": list(m.score), "streak": list(m.streak), "round": m.round, "sides": [m.sides[0], m.sides[1]],
+                "half": int(m.half_swapped), "phase": m.phase, "log": [list(r) for r in m.round_log[-40:]], "a": acts}
+
+    def restore(self, gmap, snap, name: str, autopilot: bool = False) -> Match:  # noqa: ANN001
+        """The match again on this computer, the new host, from the last host's ``snapshot`` (untrusted: every field
+        is checked; ValueError and the like when it is not right). This player becomes actor 0 of squad 0, so the
+        squads swap places when it played for squad 1. The score, rounds, sides, money, guns and records carry on;
+        a round that was being fought is played again from its buy phase (it did not count), a round that had just
+        ended goes on to the next. The others' actors are kept for them (``reserve``) until they are back."""
+        if not isinstance(snap, dict) or snap.get("map") != gmap.key:
+            raise ValueError("snapshot map")
+        diff = snap["diff"] if snap.get("diff") in C.DIFFICULTY else "normal"
+        rounds, buy = _int(snap["rounds"], 1, 30), _num(snap["buy"], 5.0, 60.0)
+        score = [_int(v, 0, 60) for v in snap["score"][:2]]
+        streak = [_int(v, 0, 60) for v in snap["streak"][:2]]
+        sides = list(snap["sides"])
+        if sorted(sides) != ["atk", "def"] or len(score) != 2 or len(streak) != 2 or snap["phase"] not in PHASES:
+            raise ValueError("snapshot match")
+        acts = snap["a"]
+        if not isinstance(acts, list) or len(acts) != 10:
+            raise ValueError("snapshot actors")
+        rows = []
+        for v in acts:
+            rid, ag, out, kit, rec, st, alive, who = v
+            kit = list(kit)
+            if ag not in AGENTS or len(kit) != 8 or len(rec) != 3 or len(st) != len(STAT_KEYS):
+                raise ValueError("snapshot actor")
+            if (kit[1] is not None and kit[1] not in WEAPONS) or kit[2] not in WEAPONS:
+                raise ValueError("snapshot guns")
+            rows.append((net.clean_rid(rid) if rid else "", ag, bool(out),
+                         [_int(kit[0], 0, C.CREDITS_CAP), kit[1], kit[2], _num(kit[3], 0, 200), _num(kit[4], 0, 200),
+                          _int(kit[5], 0, 9), _int(kit[6], 0, 9), _int(kit[7], 0, 99)],
+                         [_int(x, 0, 9999) for x in rec], [_int(x, 0, 1 << 24) for x in st], bool(alive),
+                         clean_name(who, "") if who else ""))
+        log = [(_int(r[0], 0, 1), r[1], r[2]) for r in snap["log"][:40] if r[1] in HOWS and r[2] in ("atk", "def")]
+        me = next((i for i, r in enumerate(rows) if r[0] and r[0] == self.rid), None)
+        if me is None:
+            raise ValueError("this player is not in the snapshot")
+        sq = me // 5  # actors 0-4 are squad 0, 5-9 squad 1 (a match is always built so)
+        order = [me] + [i for i in range(sq * 5, sq * 5 + 5) if i != me] + list(range((1 - sq) * 5, (1 - sq) * 5 + 5))
+        roster = {j: (rows[i][1], None, rows[i][2] and j != 0) for j, i in enumerate(order)}
+        m = Match(gmap, rows[me][1], diff, rounds, sides[sq], player_name=self.name, autopilot=autopilot,
+                  buy_time=buy, roster=roster)
+        m.score, m.streak = [score[sq], score[1 - sq]], [streak[sq], streak[1 - sq]]
+        m.round = _int(snap["round"], 0, 200)
+        m.half_swapped = bool(snap["half"])
+        m.round_log = [(0 if w == sq else 1, how, side) for w, how, side in log]
+        ended = snap["phase"] in ("end", "over")
+        self.reserve = {}
+        for j, i in enumerate(order):
+            a, (rid, _ag, _out, kit, rec, st, alive, who) = m.actors[j], rows[i]
+            if j and who:
+                a.name = m.bot_names[j] = who
+            a.credits, a.main, a.sidearm, a.armour, a.armour_max = kit[0], kit[1], kit[2], kit[3], kit[4]
+            a.charges["C"], a.charges["Q"], a.ult = kit[5], kit[6], min(kit[7], a.agent.ability("X").points)
+            a.kills, a.deaths, a.assists = rec
+            a.stats.update(zip(STAT_KEYS, st))
+            a.alive = alive or not ended  # (a replayed round: everybody alive, guns kept)
+            if rid and j:
+                self.reserve[rid] = j
+        taken = [a.name for a in m.actors]
+        for j, a in enumerate(m.actors):  # a seat kept for a player: a bot's name nobody else has meanwhile
+            if j and not rows[order[j]][7] and taken.count(a.name) > 1:
+                a.name = m.bot_names[j] = next((n for n in C.BOT_NAMES if n not in taken), a.name)
+                taken[j] = a.name
+        if ended:
+            m._after_round()  # the next round, the sides' swap or the end, as if nothing had happened
+        else:
+            ults = [a.ult for a in m.actors]
+            m._new_round()
+            for a, u in zip(m.actors, ults):  # (no round was played: no round's ultimate points)
+                a.ult = u
+        return m
 
     # --- a tick of the match --------------------------------------------------------------------------------------
 
@@ -497,6 +620,9 @@ class HostSession:
         """After the match's tick and before the host's own game empties ``sounds`` / ``fx`` / ``notes``: what each
         joined player hears and is shown of it, and every other tick the state."""
         self._look(m)
+        if m.phase == "live" and self.kit_n != m.spawn_n:  # the round went live: what everybody holds now
+            self.kit_n = m.spawn_n
+            self.kit = {a.idx: self._kit(a) for a in m.actors}
         if m.half_swapped and not self.swapped:
             self.swapped = True
             self.system("The sides swap: attackers defend, defenders attack")
@@ -1171,10 +1297,11 @@ class ClientSession:
     role = "join"
 
     def __init__(self, address: str, name: str, password: str = "", side: str = "auto",
-                 agent: str = C.AGENT_ORDER[0]) -> None:
+                 agent: str = C.AGENT_ORDER[0], net_client: net.Client | None = None) -> None:
         self.name = clean_name(name)
-        self.client = net.Client(address, GAME_ID, self.name, password=password, version=NET_VERSION,
-                                 hello={"pick": [side, agent]})
+        # FIND MATCH hands over the Client its matchmaker joined with (``net_client``)
+        self.client = net_client if net_client is not None else net.Client(
+            address, GAME_ID, self.name, password=password, version=NET_VERSION, hello={"pick": [side, agent]})
         self.error = ""
         self.lobby: dict | None = None
         self.start: dict | None = None  # the host started a match: the game builds it and sets ``match``

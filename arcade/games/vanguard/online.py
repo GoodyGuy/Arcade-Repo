@@ -18,7 +18,7 @@ from app.arcade import net
 
 from . import chat as CH
 from . import maps
-from .data import DIFFICULTIES, HERO_ORDER, HEROES, MODES
+from .data import BOT_NAMES, DIFFICULTIES, HERO_ORDER, HEROES, MODES
 from .sim import Barrier, Controls, Fx, Gadget, Match, Projectile, Zone
 
 NET_VERSION = 1  # raise whenever a message changes: a host and a joiner of different versions refuse each other
@@ -98,15 +98,21 @@ class Seat:
         self.bps = 0.0  # bytes a second sent to them (measured every second)
         self._sent, self._at = 0, time.monotonic()
         self.talk = CH.Limit()  # how fast they may chat
+        self.rid = ""  # FIND MATCH: their matchmaking id (net.Matchmaker)
 
 
 class HostGame:
-    def __init__(self, g, name: str, password: str = "", internet: bool = False, port: int | None = None) -> None:  # noqa: ANN001
+    def __init__(self, g, name: str, password: str = "", internet: bool = False, port: int | None = None,  # noqa: ANN001
+                 net_host: net.Host | None = None, rid: str = "") -> None:
         self.g = g
         self.name = clean_name(name, "Host")
         self.bots = True
-        self.net = net.Host(GAME, self.name, port=port, info={}, max_players=MAX_PLAYERS, password=password,
-                            version=NET_VERSION, internet=internet)
+        # FIND MATCH hands over the Host its matchmaker opened (``net_host``) and this player's matchmaking id
+        self.net = net_host if net_host is not None else net.Host(
+            GAME, self.name, port=port, info={}, max_players=MAX_PLAYERS, password=password, version=NET_VERSION,
+            internet=internet)
+        self.rid = rid
+        self.reserve: dict = {}  # after a host migration: matchmaking id -> the hero that player had (theirs again)
         self.internet = internet
         self.error = self.net.error
         self.lan = f"{net.local_ip()}:{self.net.port}"  # what friends on the same network type to join
@@ -195,6 +201,7 @@ class HostGame:
                     name = f"{base[:13]} {n}"
                     n += 1
                 self.seats[pid] = Seat(pid, name, hero)
+                self.seats[pid].rid = net.clean_rid(hello.get("mm"))
                 self.dirty = True
                 self.system(f"{name} joined")
                 if self.m is not None:
@@ -275,7 +282,8 @@ class HostGame:
     # --- the match ------------------------------------------------------------------------------------------------
     def _start_msg(self) -> dict:
         m = self.m
-        return {"t": "start", "map": m.md.key, "mode": m.mode, "diff": m.difficulty, "attack": m.attack_team == 0}
+        return {"t": "start", "map": m.md.key, "mode": m.mode, "diff": m.difficulty, "attack": m.attack_team == 0,
+                "hi": m.player.idx}  # (the host's hero: the scoreboard marks it)
 
     def begin(self, m: Match) -> None:
         """The host's match is built: the bots leave if they are turned off, and everybody is told to load the map."""
@@ -310,6 +318,12 @@ class HostGame:
         """Give the joined player a hero: one a bot plays (or an empty seat), on the team they asked for if it has
         room, else on the team with fewer people."""
         m = self.m
+        idx = self.reserve.pop(seat.rid, None) if seat.rid else None
+        if idx is not None and not m.actors[idx].is_player and not m.actors[idx].remote:
+            a = m.actors[idx]  # back after a host migration: their own hero, as it was
+            m.seat_human(a, seat.name)
+            seat.idx, seat.tp, seat.bits, seat.once = a.idx, -1, 0, 0
+            return
         humans = [1, 0]
         for s in self.seats.values():
             if s.idx is not None:
@@ -504,6 +518,13 @@ class HostGame:
                 z.nid = self._nid
             zones[str(z.nid)] = [z.kind, z.owner.idx, round(z.x, 2), round(z.y, 2), round(z.z, 2), z.r,
                                  end(("z", z.nid), z.life - z.age), z.life]
+        return {"a": A, "pr": {str(k): v for k, v in shots.items()}, "ba": walls, "ga": gadgets, "zo": zones,
+                "pk": [end(("pk", i), pk["t"]) for i, pk in enumerate(m.packs)], "o": self._obj()}
+
+    def _obj(self) -> dict:
+        """The objective and its clocks (the clocks as the match times they run out at)."""
+        m = self.m
+        end = self._end
         live = m.phase == "live"
         counting = live and m.mode != "control" and not m.overtime
         o = {"ph": PHASES.index(m.phase), "pe": end("pe", m.phase_t if m.phase in ("prep", "between") else 0.0),
@@ -516,8 +537,27 @@ class HostGame:
              "at": m.attack_team, "hf": m.half, "hs": m.halves, "pp": int(m.point_phase), "cl": round(m.cap_lock, 2),
              "ar": m.area, "bd": round(m.best_d, 1), "hl": [list(h) for h in m.half_log],
              "rl": [list(r) for r in m.round_log]}
-        return {"a": A, "pr": {str(k): v for k, v in shots.items()}, "ba": walls, "ga": gadgets, "zo": zones,
-                "pk": [end(("pk", i), pk["t"]) for i, pk in enumerate(m.packs)], "o": o}
+        return o
+
+    def snapshot(self) -> dict | None:
+        """FIND MATCH: the match as whoever takes over after this host leaves needs it (``net.Matchmaker`` sends it
+        to every player each second, so any of them can): the map and mode, the objective with its clocks, and per
+        hero who plays it (by matchmaking id), the hero, the stats and the ultimate's charge. Nothing that flies or
+        stands about: the next host starts everybody at their spawn."""
+        m = self.m
+        if m is None:
+            return None
+        who = {s.idx: s.rid for s in self.seats.values() if s.idx is not None and s.rid}
+        who[m.player.idx] = self.rid
+        acts = []
+        for a in m.actors:
+            st = a.stats
+            acts.append([who.get(a.idx, ""), (a.next_hero or a.hero).id, int(a.out),
+                         [st.elims, st.assists, st.deaths, int(st.damage), int(st.healing), st.final],
+                         round(min(a.ult / max(a.hero.ult.cost, 1), 1.0), 3), a.bot_name])
+        start = self._start_msg()
+        return {"map": start["map"], "mode": start["mode"], "diff": start["diff"], "attack": start["attack"],
+                "mt": round(m.time, 2), "o": self._obj(), "a": acts, "b": int(self.bots)}
 
     def _live0(self) -> float:
         """The match time at which the round went live (steady while it is live)."""
@@ -527,6 +567,69 @@ class HostGame:
         if old is None or abs(old - e) > 0.08:
             old = self._ends["l0"] = e
         return old
+
+
+def restore(md, world, snap, rid: str, name: str, autopilot: bool = False) -> tuple:  # noqa: ANN001
+    """FIND MATCH, the host left mid-match and this player hosts now: the match again on ``md`` / ``world`` (the map
+    already built here) from the last ``HostGame.snapshot`` it sent. That came over the network: every field is
+    checked, and ``Bad`` (or another ValueError) is raised when it does not fit. Every hero starts at their spawn.
+    Gives ``(match, {matchmaking id: hero index})``: the other players' heroes, theirs again when they are back."""
+    if not isinstance(snap, dict) or snap.get("map") != md.key or snap.get("mode") != md.mode:
+        raise Bad
+    diff = snap.get("diff") if snap.get("diff") in DIFFICULTIES else DIFFICULTIES[0]
+    m = Match(md, world, md.mode, "flint", diff, bool(snap.get("attack")), None, autopilot, online=True)
+    acts = _list(snap.get("a"), len(m.actors))
+    m.time = _num(snap.get("mt"), 0, 1e7)
+    MirrorMatch._objective(m, snap.get("o"))  # (the same checks a joined player's copy makes)
+    m.phase_t = max(m.t_phase - m.time, 0.0)
+    m.live_t = max(m.time - m.t_live, 0.0) if m.live_on else m.t_live
+    m.time_left = max(m.t_left - m.time, 0.0) if m.left_on else m.t_left
+    reserve, me = {}, None
+    for a, e in zip(m.actors, acts, strict=True):
+        e = _list(e, 6) if isinstance(e, list) and len(e) == 6 else _list(e, 5) + [None]  # (5: no bot names yet)
+        who, hid = net.clean_rid(e[0]), e[1]
+        if not isinstance(hid, str) or hid not in HEROES:
+            raise Bad
+        if hid != a.hero.id:
+            a.set_hero(HEROES[hid])
+        st = [_num(c, 0, 1e7) for c in _list(e[3], 6)]
+        s = a.stats
+        s.elims, s.assists, s.deaths, s.damage, s.healing, s.final = int(st[0]), int(st[1]), int(st[2]), st[3], st[4], \
+            int(st[5])
+        a.ult = a.hero.ult.cost * _num(e[4], 0, 1)
+        if e[5] in BOT_NAMES:
+            a.bot_name = e[5]
+        if who and who == rid:
+            me = a
+        elif who:
+            reserve[who] = a.idx
+        if e[2] and who != rid:
+            m.seat_out(a)  # (the bots were turned off)
+    if me is None:
+        raise Bad
+    taken: set = set()
+    for a in m.actors:  # a bot keeps its name; a seat whose name was a player's ("YOU", the old host's) gets a free one
+        if a.bot_name not in BOT_NAMES or a.bot_name in taken:
+            a.bot_name = next(n for n in BOT_NAMES if n not in taken and all(b.bot_name != n for b in m.actors))
+        taken.add(a.bot_name)
+        if not a.is_player:
+            a.name = a.bot_name
+    if me is not m.player:  # this player's own hero becomes the one played here; a bot takes the first one
+        old, ult = m.player, me.ult
+        old.is_player = False
+        m.seat_bot(old)
+        if autopilot:
+            m.seat_bot(me)
+        else:
+            m.seat_human(me, name, remote=False)
+        me.is_player, me.ult = True, ult
+        m.player = me
+    me.name = name
+    m.lists()
+    for a in m.actors:
+        if not a.out:
+            m.spawn(a)
+    return m, reserve
 
 
 # --- a joined player ------------------------------------------------------------------------------------------------
@@ -1087,13 +1190,15 @@ class JoinGame:
 
     is_host = False
 
-    def __init__(self, g, address: str, name: str, password: str = "") -> None:  # noqa: ANN001
+    def __init__(self, g, address: str, name: str, password: str = "", net_client: net.Client | None = None) -> None:  # noqa: ANN001
         self.g = g
         self.address = address
         self.hero = g.cfg["hero"]
         self.team = -1
-        self.net = net.Client(address, GAME, clean_name(name), password=password, version=NET_VERSION,
-                              hello={"hero": self.hero})
+        # FIND MATCH hands over the Client its matchmaker joined with (``net_client``)
+        self.net = net_client if net_client is not None else net.Client(
+            address, GAME, clean_name(name), password=password, version=NET_VERSION, hello={"hero": self.hero})
+        self.host_idx = 0  # the host's hero (the scoreboard marks it)
         self.info: dict | None = None  # the lobby, as the host last described it
         self.start: dict | None = None  # the match to load
         self.m: MirrorMatch | None = None
@@ -1202,6 +1307,8 @@ class JoinGame:
                 raise Bad
             self.start = {"map": key, "mode": mode, "attack": bool(msg.get("attack")),
                           "diff": msg.get("diff") if msg.get("diff") in DIFFICULTIES else DIFFICULTIES[0]}
+            hi = msg.get("hi", 0)  # (missing from older hosts: theirs is the first)
+            self.host_idx = hi if type(hi) is int and 0 <= hi < 64 else 0
             self.m = self.tree = None
             self.g.online_load()
         elif t == "chat":

@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor, QImage, QKeySequence, QLinearGradient, QPainte
 from app.arcade.base import ArcadeGame
 
 from . import chat as CH
-from . import hud, maps, online, scene
+from . import findmatch, hud, maps, online, scene
 from . import models as M
 from .data import ALLY_RGB, DIFFICULTIES, ENEMY_RGB, HERO_ORDER, HEROES, MODES, SKILL
 from .gfx import Renderer
@@ -102,6 +102,10 @@ class VanguardGame(ArcadeGame):
         self._tip = TIPS[0]
         # online: a game being hosted (online.HostGame) or one joined (online.JoinGame); None in single player
         self.online = None
+        # FIND MATCH (findmatch.py): the matchmaker while it looks, hosts or is joined; None otherwise
+        self.mm = None
+        self.mm_keep = ("control", "marigold")
+        self.mm_note, self.mm_chat = ("", 0.0), None
         self.net_name = "Player"
         self.net_addr = ""  # the last address (or join code) typed
         self.net_error = ""  # why the last try to host or join failed, for the menu
@@ -259,18 +263,7 @@ class VanguardGame(ArcadeGame):
             self.match = m = Match(md, world, md.mode, cfg["hero"], cfg["difficulty"], cfg["side"] == "attack",
                                    self.seed, self.autopilot, online=on is not None,
                                    halves=1 if (on is None and cfg.get("halves") == "one") else 2)
-            # every route the bots will ask for, now, so no frame of the match has to work one out
-            for i, (_name, pt) in enumerate(m.areas):  # the point, wherever it will be
-                world.field(("point", i), pt[0], pt[1],
-                            float(world.fh[int(pt[1])][int(pt[0])]) if md.mode == "control" and i > 0
-                            else world.floor_at(pt[0], pt[1]))
-            if md.mode != "control":
-                for k in range(int(m.cart_len / 4.0) + 2):
-                    x, y, _yaw = maps.track_at(md.track, k * 4.0)
-                    world.field(("cart", k), x, y, 0.0)
-            for i, sec in enumerate(md.sections or [{"packs": md.packs}]):
-                for n, (x, y, _big) in enumerate(sec["packs"]):
-                    world.field(("pack", i, n), x, y, float(world.fh[int(y)][int(x)]))
+            self._routes(m)
         self.renderer.set_map(md)
         self.renderer.warm_up()
         self._fly_area, self._fly_t0 = -1, 0.0
@@ -287,6 +280,30 @@ class VanguardGame(ArcadeGame):
             on.built(m)
         elif on is not None:
             on.begin(m)
+
+    @staticmethod
+    def _routes(m) -> None:  # noqa: ANN001
+        """Every route the bots will ask for, now, so no frame of the match has to work one out."""
+        md, world = m.md, m.world
+        for i, (_name, pt) in enumerate(m.areas):  # the point, wherever it will be
+            world.field(("point", i), pt[0], pt[1],
+                        float(world.fh[int(pt[1])][int(pt[0])]) if md.mode == "control" and i > 0
+                        else world.floor_at(pt[0], pt[1]))
+        if md.mode != "control":
+            for k in range(int(m.cart_len / 4.0) + 2):
+                x, y, _yaw = maps.track_at(md.track, k * 4.0)
+                world.field(("cart", k), x, y, 0.0)
+        for i, sec in enumerate(md.sections or [{"packs": md.packs}]):
+            for n, (x, y, _big) in enumerate(sec["packs"]):
+                world.field(("pack", i, n), x, y, float(world.fh[int(y)][int(x)]))
+
+    def adopt_match(self, m) -> None:  # noqa: ANN001
+        """FIND MATCH: the match this player hosts from now on (built again after a host migration, on the map
+        already up here)."""
+        self._routes(m)
+        self.match = m
+        self.screen, self.picker = "match", False
+        self._fly_area, self._fly_t0 = m.area, -1e6  # (no fly-in over a place already seen)
 
     # --- online -------------------------------------------------------------------------------------------------------
     def host_game(self, password: str, internet: bool, port: int | None = None) -> bool:
@@ -310,11 +327,15 @@ class VanguardGame(ArcadeGame):
         self.progress_changed.emit()
 
     def leave_online(self, quiet: bool = False) -> None:
-        """Close the hosted game, or leave the joined one: back to the main menu."""
+        """Close the hosted game, or leave the joined one (or stop looking for a match): back to the main menu."""
+        had = self.mm is not None
+        if had:
+            findmatch.stop(self)  # (its host or client closes with it: the others carry on without us)
         on, self.online = self.online, None
-        if on is None:
+        if on is None and not had:
             return
-        on.close()
+        if on is not None:
+            on.close()
         self._drop_match()
         if not quiet:
             self.menu.open("main")
@@ -351,7 +372,7 @@ class VanguardGame(ArcadeGame):
         on = self.online
         if on is None:
             return ""
-        if a.idx == 0:
+        if (a is self.match.player) if on.is_host else a.idx == on.host_idx:
             return "host"
         if on.is_host:
             seat = next((s for s in on.seats.values() if s.idx == a.idx), None)
@@ -362,7 +383,7 @@ class VanguardGame(ArcadeGame):
     def _bg_step(self) -> None:
         now = time.perf_counter()
         dt, self._bg_last = min(now - self._bg_last, 0.1), now
-        if self.online is None or not self._paused or self._failed or dt <= 0.0:
+        if (self.online is None and self.mm is None) or not self._paused or self._failed or dt <= 0.0:
             return
         self.time += dt
         self.tick(dt)
@@ -446,6 +467,8 @@ class VanguardGame(ArcadeGame):
 
     def stop(self) -> None:
         self._bg.stop()
+        if self.mm is not None:
+            findmatch.stop(self)
         if self.online is not None:
             self.online.close()
             self.online = None
@@ -489,6 +512,8 @@ class VanguardGame(ArcadeGame):
         if on is not None:
             if on.is_host:
                 on.end()
+                if self.mm is not None:
+                    self.mm.ended()  # (the lobby takes new players again; its countdown starts over)
             else:
                 on.m = on.start = on.tree = None
             self.online_to_lobby()
@@ -657,6 +682,12 @@ class VanguardGame(ArcadeGame):
     def tick(self, dt: float) -> None:
         self.screen_t += dt
         self.fly_in()  # (a new place's fly-in starts with the round, painted or not)
+        if self.mm is not None:
+            if not self._bg.isActive():
+                self._bg.start()
+            findmatch.tick(self)
+            if self.mm is not None and self.online is None:
+                return  # (looking, or the line is moving to another host: the match waits on screen)
         on = self.online
         if on is not None:
             if not self._bg.isActive():
@@ -664,7 +695,7 @@ class VanguardGame(ArcadeGame):
             on.service(dt)  # the line, whatever is on screen (a bad message is dropped in there, never raised)
             if self.online is not on:
                 return
-            if not on.is_host and on.state == "closed":
+            if not on.is_host and on.state == "closed" and self.mm is None:  # (FIND MATCH: the next host takes over)
                 self.online_lost(on.error)
                 return
         want = self.playing() and self.isActiveWindow()
@@ -677,6 +708,8 @@ class VanguardGame(ArcadeGame):
         if self.screen != "match" or self.match is None:
             return
         m = self.match
+        if on is not None and not on.is_host and not isinstance(m, online.MirrorMatch):
+            return  # (FIND MATCH: hosted a moment, then moved to the better host: its start rebuilds the match)
         if self.menu.paused and on is None:
             self.take_mouse_delta()
             return
@@ -804,6 +837,7 @@ class VanguardGame(ArcadeGame):
                        cast_meshes=fr.cast_meshes, vm_mesh=fr.vm_mesh)
         p.drawImage(QPointF(0, 0), img)  # one to one with the screen's pixels
         hud.draw(p, w, h, self)
+        findmatch.paint_notice(self, p, w, h)
         if self.online is not None:
             hud.net_line(p, w, h, self)
             if m.phase != "over":

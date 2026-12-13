@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 
 from app.arcade import net
 
-from . import hud, online
+from . import findmatch, hud, online
 from .data import (DIFFICULTIES, GOLD, HERO_ORDER, HEROES, MODE_BLURB, MODE_LABEL, MODES, ROLE_BLURB, ROLE_LABEL,
                    ROLE_RGB)
 from .hud import A, NOPEN, col, icon, slant, text
@@ -52,8 +52,10 @@ def draw_preview(p: QPainter, r: QRectF, key: str, s: float) -> None:
     p.drawRect(r)
 CROSS = (("White", (255, 255, 255)), ("Green", (110, 255, 140)), ("Cyan", (110, 240, 255)),
          ("Yellow", (255, 230, 90)), ("Pink", (255, 130, 220)))
-MAIN = (("play", "PLAY", "Pick a mode, a map and a hero"), ("host", "HOST GAME", "Open a game friends can join"),
-        ("join", "JOIN GAME", "Play in a friend's game"), ("heroes", "HEROES", "Every hero and what they do"),
+MAIN = (("play", "PLAY", "Pick a mode, a map and a hero"),
+        ("find", "FIND MATCH", "Online: the arcade finds a game and picks the host"),
+        ("private", "PRIVATE MATCH", "Host a game for friends, or join one by address or code"),
+        ("heroes", "HEROES", "Every hero and what they do"),
         ("stats", "STATISTICS", "Your record"), ("options", "OPTIONS", "View and picture"),
         ("controls", "CONTROLS", "Keys and mouse"))
 PAUSE = (("resume", "RESUME", ""), ("swap", "CHANGE HERO", "In your spawn room or while you wait to respawn"),
@@ -61,6 +63,9 @@ PAUSE = (("resume", "RESUME", ""), ("swap", "CHANGE HERO", "In your spawn room o
 PAUSE_HOST = PAUSE[:4] + (("leave", "END MATCH", "Everybody goes back to the lobby"),
                           ("quit_online", "CLOSE GAME", "Everybody is sent home"))
 PAUSE_JOIN = PAUSE[:4] + (("quit_online", "LEAVE GAME", "A bot takes over your hero"),)
+PAUSE_MM = PAUSE[:4] + (("quit_online", "LEAVE MATCH", "The others play on: a bot takes over your hero"),)
+PRIVATE = (("host", "HOST GAME", "Open a game friends can join"), ("join", "JOIN GAME", "Play in a friend's game"))
+FIND_ROWS = ("fmode", "name", "search")
 HOST_ROWS = ("name", "pass", "internet", "open")
 JOIN_ROWS = ("name", "addr", "pass", "connect")
 FIELD_MAX = {"name": 16, "addr": 64, "pass": 24}
@@ -82,6 +87,7 @@ class Menu:
         self.internet = False
         self.finder: net.Finder | None = None  # looks for games on the local network while the Join page is up
         self.found: list = []
+        self.find_mode = "any"  # FIND MATCH: the mode asked for
 
     @property
     def active(self) -> bool:
@@ -102,6 +108,8 @@ class Menu:
 
     def _pause_items(self) -> tuple:
         on = self.g.online
+        if self.g.mm is not None:
+            return PAUSE_MM
         return PAUSE if on is None else (PAUSE_HOST if on.is_host else PAUSE_JOIN)
 
     def open_pause(self) -> None:
@@ -119,6 +127,12 @@ class Menu:
             return tuple(i[0] for i in self._pause_items())
         if self.page == "play":
             return tuple(r for r in PLAY_ROWS if r not in ("side", "halves") or self.g.cfg["mode"] != "control")
+        if self.page == "private":
+            return tuple(i[0] for i in PRIVATE)
+        if self.page == "find":
+            return FIND_ROWS
+        if self.page == "search":
+            return ("quit_online",)
         if self.page == "host":
             return HOST_ROWS
         if self.page == "join":
@@ -127,6 +141,8 @@ class Menu:
             on = self.g.online
             if on is None or not on.is_host:
                 return ("team", "hero") if on is not None and on.info else ()
+            if self.g.mm is not None:  # FIND MATCH: the mode and the map are picked at the start
+                return ("hero", "start")
             return tuple(r for r in PLAY_ROWS if r != "halves" and (r != "side" or self.g.cfg["mode"] != "control"))
         if self.page == "options":
             return OPTION_ROWS
@@ -150,12 +166,16 @@ class Menu:
             return list(HERO_ORDER)
         if row == "team":
             return [-1, 0, 1]
+        if row == "fmode":
+            return list(findmatch.FIT_MODES)
         return []
 
     def _value(self, row: str):  # noqa: ANN202
         on = self.g.online
         if row == "team":
             return on.team if on is not None and not on.is_host else 0
+        if row == "fmode":
+            return self.find_mode
         if row == "difficulty" and self.page == "lobby" and on is not None and on.is_host and not on.bots:
             return "Off"
         return self.g.cfg[row]
@@ -166,6 +186,8 @@ class Menu:
         if row == "team":
             if on is not None and not on.is_host:
                 on.pick(int(value), on.hero)
+        elif row == "fmode":
+            self.find_mode = value
         elif row == "difficulty" and on is not None and on.is_host and self.page == "lobby":
             on.bots = value != "Off"
             if on.bots:
@@ -210,7 +232,8 @@ class Menu:
 
     def _activate(self, rid: str) -> None:
         g = self.g
-        if rid in ("heroes", "stats", "options", "play") or (rid in ("host", "join") and self.page == "main"):
+        if rid in ("heroes", "stats", "options", "play", "find", "private") \
+                or (rid in ("host", "join") and self.page == "private"):
             self.back_to = self.page
             if rid in ("host", "join"):
                 g.net_error = ""
@@ -235,9 +258,15 @@ class Menu:
             g.leave_online()
         elif rid == "controls":
             g.open_controls()
+        elif rid == "search":
+            g.sfx.play("ui_ok")
+            findmatch.begin(g, self.find_mode)
         elif rid == "start":
             g.sfx.play("ui_ok")
-            g.start_match()
+            if g.mm is not None:
+                g.mm.start_now()  # (the countdown drops to three seconds)
+            else:
+                g.start_match()
         elif rid == "resume":
             self.close()
             g.sfx.play("ui_back")
@@ -296,7 +325,7 @@ class Menu:
         if self.field is not None:
             self._leave_field()
             return True
-        if self.page == "lobby" and not self.paused:
+        if self.page in ("lobby", "search") and not self.paused:
             self.g.leave_online()
             return True
         if self.page == "pause":
@@ -345,10 +374,10 @@ class Menu:
         elif key in (K.Key_Down, K.Key_S):
             self.sel = (self.sel + 1) % len(rows)
             g.sfx.play("ui_move")
-        elif key in (K.Key_Left, K.Key_A) and (self.page in ("play", "options", "lobby")
+        elif key in (K.Key_Left, K.Key_A) and (self.page in ("play", "options", "lobby", "find")
                                                or rows[self.sel] == "internet"):
             self._step(rows[self.sel], -1)
-        elif key in (K.Key_Right, K.Key_D) and (self.page in ("play", "options", "lobby")
+        elif key in (K.Key_Right, K.Key_D) and (self.page in ("play", "options", "lobby", "find")
                                                 or rows[self.sel] == "internet"):
             self._step(rows[self.sel], 1)
         elif key in (K.Key_Return, K.Key_Enter, K.Key_Space):
@@ -510,6 +539,54 @@ class Menu:
         if self.g.net_error:
             text(p, QRectF(54 * s, y, 800 * s, 26 * s), self.g.net_error, 17 * s, QColor(255, 120, 100))
 
+    def _paint_private(self, p: QPainter, w: int, h: int, s: float, t: float) -> None:
+        self._shade(p, w, h)
+        self._title(p, s, "PRIVATE MATCH", "You pick who hosts: you, or a friend whose address or code you have")
+        self._list(p, w, h, s, PRIVATE, 160 * s)
+        self._back(p, w, h, s)
+
+    def _paint_find(self, p: QPainter, w: int, h: int, s: float, t: float) -> None:
+        self._shade(p, w, h)
+        self._title(p, s, "FIND MATCH", "One button: the arcade finds a game, or opens one, and picks the best host")
+        rows = self._rows()
+        sel = rows[self.sel % len(rows)]
+        text(p, QRectF(54 * s, 160 * s, 150 * s, 40 * s), "MODE", 16 * s,
+             col(GOLD) if sel == "fmode" else QColor(255, 255, 255, 190))
+        x = 210 * s
+        for m in findmatch.FIT_MODES:
+            label = "ANY" if m == "any" else MODE_LABEL[m]
+            p.setFont(hud.fnt(18 * s, True, True))
+            bw = max(p.fontMetrics().horizontalAdvance(label) + 40 * s, 110 * s)
+            self._button(p, QRectF(x, 160 * s, bw, 40 * s), s, label, self.find_mode == m, "fmode", m, 18,
+                         GOLD if sel == "fmode" else (255, 255, 255))
+            x += bw + 8 * s
+        text(p, QRectF(210 * s, 204 * s, 700 * s, 22 * s), "ANY plays whatever the lobby you land in plays: the "
+             "quickest way into a match", 13 * s, QColor(255, 255, 255, 170), bold=False)
+        self._field(p, s, 240 * s, "name", "YOUR NAME", "Player", sel == "name", t)
+        self._button(p, QRectF(54 * s, 310 * s, 300 * s, 54 * s), s, "SEARCH", sel == "search", "search", None, 26)
+        scope = "searches this network and, when the arcade has a relay set up, the internet" if net.relay() \
+            else "No relay set: searching this network only"
+        text(p, QRectF(370 * s, 310 * s, 560 * s, 54 * s), scope, 13 * s, QColor(255, 255, 255, 150), bold=False)
+        self._error(p, s, 380 * s)
+        self._back(p, w, h, s)
+
+    def _paint_search(self, p: QPainter, w: int, h: int, s: float, t: float) -> None:
+        self._shade(p, w, h)
+        mm = self.g.mm
+        dots = "." * (1 + int(t * 2) % 3)
+        self._title(p, s, "FINDING A MATCH", "Mode: " + ("ANY" if self.find_mode == "any" else
+                                                         MODE_LABEL.get(self.find_mode, "")))
+        note = (mm.note if mm is not None else "") or "Searching"
+        text(p, QRectF(54 * s, 170 * s, 900 * s, 36 * s), note.rstrip(".") + dots, 24 * s, QColor(255, 255, 255),
+             italic=True)
+        if mm is not None and mm.scope and mm.scope != mm.note:
+            text(p, QRectF(54 * s, 214 * s, 900 * s, 24 * s), mm.scope, 15 * s, QColor(255, 214, 90), bold=False)
+        text(p, QRectF(54 * s, 250 * s, 900 * s, 44 * s), "When nobody is looking yet, a lobby of your own opens and "
+             "waits for others; the best placed player hosts the match.", 14 * s, QColor(255, 255, 255, 170),
+             A.AlignLeft | A.AlignTop | Qt.TextFlag.TextWordWrap, bold=False)
+        self._button(p, QRectF(54 * s, h - 66 * s, 190 * s, 38 * s), s, "CANCEL", True, "quit_online", None, 18)
+        text(p, QRectF(256 * s, h - 66 * s, 300 * s, 38 * s), "Esc", 13 * s, QColor(255, 255, 255, 150), bold=False)
+
     def _paint_host(self, p: QPainter, w: int, h: int, s: float, t: float) -> None:
         self._shade(p, w, h)
         self._title(p, s, "HOST GAME", "You run the match; friends join it and take the place of bots")
@@ -602,15 +679,30 @@ class Menu:
             return
         people = info["pl"]
         host_name = people[0][1] if people else "?"
-        self._title(p, s, "LOBBY", f"{host_name}'s game   ·   {len(people)} of {online.MAX_PLAYERS} players   ·   "
-                    "empty places are played by bots" if info["bots"] else
-                    f"{host_name}'s game   ·   {len(people)} of {online.MAX_PLAYERS} players   ·   no bots")
+        mm = g.mm
+        if mm is not None:
+            host_name = mm.host_name or host_name
+            self._title(p, s, "LOBBY", f"Host: {host_name}   ·   {len(people)} of {online.MAX_PLAYERS} players   ·   "
+                        "empty places are played by bots")
+        else:
+            self._title(p, s, "LOBBY", f"{host_name}'s game   ·   {len(people)} of {online.MAX_PLAYERS} players   ·   "
+                        "empty places are played by bots" if info["bots"] else
+                        f"{host_name}'s game   ·   {len(people)} of {online.MAX_PLAYERS} players   ·   no bots")
         rows = self._rows()
         sel = rows[self.sel % len(rows)] if rows else ""
         y = 146 * s
         labels = {"mode": "MODE", "map": "MAP", "side": "HOST'S SIDE", "difficulty": "BOTS", "team": "YOUR TEAM"}
         shown = ("mode", "map") + (("side",) if info["mode"] != "control" else ()) + ("difficulty",) \
             + (() if host else ("team",))
+        if mm is not None:  # FIND MATCH: who hosts and when it starts; the mode and the map come at the start
+            want = mm.lobby_fit.get("mode", "any")
+            text(p, QRectF(54 * s, y, 900 * s, 30 * s), f"HOST: {host_name.upper()}", 26 * s, col(GOLD), italic=True)
+            y += 40 * s
+            text(p, QRectF(54 * s, y, 900 * s, 24 * s), ("ANY MODE" if want == "any" else MODE_LABEL.get(want, ""))
+                 + "   ·   the map is picked at the start   ·   the best placed player hosts", 15 * s,
+                 QColor(255, 255, 255, 200), bold=False)
+            y += 40 * s
+            shown = () if host else ("team",)
         for row in shown:
             lit = row == sel
             text(p, QRectF(54 * s, y, 116 * s, 40 * s), labels[row], 15 * s,
@@ -676,7 +768,18 @@ class Menu:
              f"{hero.name}  ·  {hero.title}  ·  {ROLE_LABEL[hero.role]}: {ROLE_BLURB[hero.role]}", 13 * s,
              QColor(255, 255, 255, 215), bold=False)
         # start, or wait
-        if host:
+        if mm is not None:
+            cd = mm.countdown
+            line = "The match is running: loading it..." if info["st"] == "match" else (
+                f"Match starts in {int(cd) + 1}" if cd is not None else
+                "Waiting for players" + "." * (1 + int(t * 2) % 3))
+            x0 = 54 * s
+            if host and info["st"] != "match":
+                self._button(p, QRectF(54 * s, h - 128 * s, 250 * s, 54 * s), s, "START NOW", sel == "start", "start",
+                             None, 24)
+                x0 = 320 * s
+            text(p, QRectF(x0, h - 128 * s, 800 * s, 54 * s), line, 22 * s, QColor(255, 255, 255), italic=True)
+        elif host:
             self._button(p, QRectF(54 * s, h - 128 * s, 300 * s, 54 * s), s, "START MATCH", sel == "start", "start",
                          None, 26)
             text(p, QRectF(370 * s, h - 128 * s, 520 * s, 54 * s), "Friends can also join while the match runs",
@@ -699,7 +802,13 @@ class Menu:
         x, tw = px + 20 * s, pw - 40 * s
         y = 44 * s
         wrap = A.AlignLeft | A.AlignTop | Qt.TextFlag.TextWordWrap
-        if host:
+        if mm is not None:
+            text(p, QRectF(x, y, tw, 18 * s), "FIND MATCH", 12 * s, col(GOLD))
+            text(p, QRectF(x, y + 18 * s, tw, 34 * s), f"Host: {host_name}", 22 * s, QColor(255, 255, 255), italic=True)
+            text(p, QRectF(x, y + 54 * s, tw, 36 * s), mm.scope or "Through the relay and this network", 12 * s,
+                 QColor(255, 255, 255, 170), wrap, bold=False)
+            y += 94 * s
+        elif host:
             text(p, QRectF(x, y, tw, 18 * s), "FRIENDS ON YOUR NETWORK TYPE THIS TO JOIN", 12 * s, col(GOLD))
             text(p, QRectF(x, y + 18 * s, tw, 40 * s), on.lan, 30 * s, QColor(255, 255, 255), italic=True)
             y += 66 * s

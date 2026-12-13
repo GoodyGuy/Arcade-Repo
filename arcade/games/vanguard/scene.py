@@ -88,6 +88,9 @@ def build(m, viewer, t: float, renderer, first_person: bool = True, sway: tuple 
                            pose=_anim(m, a, t) if model.rig else None)
             if a is viewer and first_person:
                 own = r
+            elif first_person and mine and abs(a.z - viewer.z) < a.height \
+                    and (a.x - viewer.x) ** 2 + (a.y - viewer.y) ** 2 < (a.radius + viewer.radius) ** 2:
+                pass  # (allies walk through each other: the eye would be inside this one, which would fill the view)
             else:
                 rows.append(r)
             cz = a.z + a.height * 0.6

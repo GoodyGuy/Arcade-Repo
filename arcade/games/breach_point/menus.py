@@ -116,8 +116,8 @@ def paint_main(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
     text(p, QRectF(64 * s, 300 * s, w, 24 * s), "FIVE AGAINST FIVE  ·  ONE LIFE A ROUND  ·  PLANT IT OR STOP IT", 13 * s,
          DIM, AL.AlignLeft | AL.AlignVCenter)
     rows = (("PLAY", ("page", "play"), "Against bots: pick a map, an agent and a side"),
-            ("HOST A GAME", ("net_page", "host"), "Online: others join your match"),
-            ("JOIN A GAME", ("net_page", "join"), "Online: by the list, an address or a join code"),
+            ("FIND MATCH", ("page", "find"), "Online: one button, the game finds the players and the host"),
+            ("PRIVATE MATCH", ("page", "private"), "Online: host your own game, or join one by its address or code"),
             ("AGENTS", ("page", "agents"), "Five kits, explained"),
             ("OPTIONS", ("page", "options"), "View, crosshair, controls"),
             ("RECORD", ("page", "stats"), "What you have done so far"),
@@ -416,6 +416,77 @@ def _error(p: QPainter, g, x: float, y: float, w: float, s: float) -> None:  # n
         text(p, QRectF(x + 16 * s, y, w - 24 * s, 36 * s), g.net_error, 12.5 * s, PAPER, AL.AlignLeft | AL.AlignVCenter)
 
 
+def paint_private(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
+    """PRIVATE MATCH: the host-or-join choice FIND MATCH does for you."""
+    s = h / 780
+    _title(p, w, s, "PRIVATE MATCH", "Host a game your friends join, or join a friend's.")
+    y = 160 * s
+    for label, action, sub in (("HOST A GAME", ("net_page", "host"), "Others join your match"),
+                               ("JOIN A GAME", ("net_page", "join"), "By the list, an address or a join code"),
+                               ("BACK", ("page", "main"), "")):
+        _button(p, g.ui, QRectF(60 * s, y, 360 * s, 52 * s), label, action, s, True, sub=sub)
+        y += 59 * s
+
+
+def _scope() -> str:
+    from app.arcade import net as arcade_net
+
+    return ("Searching through the arcade's relay" if arcade_net.relay() else
+            "No relay set: searching this network only")
+
+
+def paint_find(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
+    """FIND MATCH: a name, a map (or any) and one button."""
+    s = h / 780
+    ui = g.ui
+    _title(p, w, s, "FIND MATCH", "One button: the game finds players, picks the best placed one as the host and "
+                                  "fills empty seats with bots.")
+    x, y = 60 * s, 160 * s
+    _field(p, g, QRectF(x, y, 420 * s, 46 * s), "YOUR NAME", "name", s)
+    y += 84 * s
+    text(p, QRectF(x, y - 20 * s, 400 * s, 18 * s), "MAP", 11 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+    opts = [("any", "ANY")] + [(k, MAP_INFO[k][0]) for k in MAP_ORDER]
+    bw = 128 * s
+    for i, (key, label) in enumerate(opts):
+        _button(p, ui, QRectF(x + i * (bw + 6 * s), y, bw, 42 * s), label, ("find_map", key), s, on=g.find_map == key)
+    y += 66 * s
+    text(p, QRectF(x, y, 760 * s, 18 * s), _scope(), 11.5 * s, DIM, AL.AlignLeft | AL.AlignVCenter, False)
+    y += 34 * s
+    _button(p, ui, QRectF(x, y, 300 * s, 60 * s), "SEARCH", ("mm_search",), s, True)
+    _button(p, ui, QRectF(x + 316 * s, y, 160 * s, 60 * s), "BACK", ("page", "main"), s, True)
+    _error(p, g, x, y + 76 * s, 760 * s, s)
+
+
+def paint_search(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
+    """Looking for a lobby (or opening one): what the matchmaker is doing, and CANCEL."""
+    s = h / 780
+    mm = g.mm
+    _title(p, w, s, "FINDING A MATCH" + "." * (1 + int(g.time * 2) % 3))
+    note = mm.note if mm is not None else ""
+    text(p, QRectF(60 * s, 150 * s, w - 120 * s, 40 * s), note or "Looking for players", 20 * s, PAPER,
+         AL.AlignLeft | AL.AlignVCenter)
+    scope = mm.scope if mm is not None else ""
+    if scope and scope != note:
+        text(p, QRectF(60 * s, 192 * s, w - 120 * s, 22 * s), scope, 12 * s, DIM, AL.AlignLeft | AL.AlignVCenter,
+             False)
+    _button(p, g.ui, QRectF(60 * s, 250 * s, 220 * s, 58 * s), "CANCEL", ("net_leave",), s, True)
+
+
+def _mm_card(p: QPainter, g, x: float, y: float, lw: float, s: float) -> float:  # noqa: ANN001
+    """The matchmade lobby's card: who hosts, and when the match starts. Gives the height used."""
+    mm, net = g.mm, g.net
+    name = net.name if net.role == "host" else (mm.host_name or "?")
+    p.fillRect(QRectF(x, y, lw, 98 * s), QColor(24, 22, 40, 235))
+    text(p, QRectF(x + 14 * s, y + 6 * s, lw, 18 * s), "FIND MATCH  ·  THE BEST PLACED PLAYER HOSTS", 10 * s, DIM,
+         AL.AlignLeft | AL.AlignVCenter)
+    text(p, QRectF(x + 14 * s, y + 24 * s, lw - 20 * s, 40 * s), f"HOST: {name.upper()}", 28 * s, ACCENT,
+         AL.AlignLeft | AL.AlignVCenter)
+    cd = mm.countdown
+    line = f"Match starts in {max(int(cd + 0.99), 0)}" if cd is not None else "Waiting for players"
+    text(p, QRectF(x + 14 * s, y + 66 * s, lw - 20 * s, 24 * s), line, 13 * s, PAPER, AL.AlignLeft | AL.AlignVCenter)
+    return 106 * s
+
+
 def paint_host(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
     s = h / 780
     ui = g.ui
@@ -499,13 +570,22 @@ def paint_lobby(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
     ui = g.ui
     net = g.net
     host = net.role == "host"
+    mm = g.mm
+    edit = host and mm is None  # (a matchmade lobby is set by the matchmaker, not by its host)
     ch = g.choice
     lob = net.lobby_state(ch) if host else net.lobby
-    _title(p, w, s, "LOBBY", "You are the host: set the match and start it." if host else
-           f"Joined to {net.client.host_name or 'the host'}. The host sets the match and starts it.")
+    if mm is not None:
+        n = len(lob["p"]) if lob else 1
+        _title(p, w, s, "LOBBY", f"Host: {net.name if host else (mm.host_name or '?')}  ·  {n} of 10 players  ·  "
+                                 "bots fill the empty seats")
+    else:
+        _title(p, w, s, "LOBBY", "You are the host: set the match and start it." if host else
+               f"Joined to {net.client.host_name or 'the host'}. The host sets the match and starts it.")
     x, y = 60 * s, 134 * s
     lw = 470 * s
-    if host:
+    if mm is not None:
+        y += _mm_card(p, g, x, y, lw, s)
+    elif host:
         from app.arcade import net as arcade_net
 
         addr = arcade_net.local_ip() + ("" if net.host.port == arcade_net.default_port("breach_point")
@@ -567,7 +647,7 @@ def paint_lobby(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
     bw = (rw - (n - 1) * 6 * s) / n
     for i, k in enumerate(MAP_ORDER):
         r = QRectF(rx + i * (bw + 6 * s), ry + 24 * s, bw, 38 * s)
-        if host:
+        if edit:
             _button(p, ui, r, MAP_INFO[k][0], ("set", "map", k), s, on=k == key)
         else:
             p.fillRect(r, QColor(60, 54, 92, 235) if k == key else QColor(30, 27, 48, 140))
@@ -589,7 +669,7 @@ def paint_lobby(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
         b2 = 96 * s
         for i, (val, name) in enumerate(opts):
             r = QRectF(gx + i * (b2 + 6 * s), ry + 24 * s, b2, 38 * s)
-            if host:
+            if edit:
                 _button(p, ui, r, name, ("set", gkey, val), s, on=cur == val)
             else:
                 p.fillRect(r, QColor(60, 54, 92, 235) if cur == val else QColor(30, 27, 48, 140))
@@ -598,18 +678,19 @@ def paint_lobby(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
     r = QRectF(gx, ry + 24 * s, 150 * s, 38 * s)
     text(p, QRectF(gx, ry, 300 * s, 20 * s), "EMPTY SEATS", 12 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
     label = "FILLED BY BOTS" if lob["bots"] else "LEFT EMPTY"
-    if host:
+    if edit:
         _button(p, ui, r, label, ("net_toggle", "bots", not lob["bots"]), s, on=lob["bots"])
     else:
         p.fillRect(r, QColor(60, 54, 92, 235))
         text(p, r, label, 11 * s, PAPER)
     ry += 82 * s
-    text(p, QRectF(rx, ry, 300 * s, 20 * s), "YOUR SIDE", 12 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
-    mine = ch["side"] if host else g.net_side
-    opts = [("atk", "ATTACK FIRST"), ("def", "DEFEND FIRST")] + ([] if host else [("auto", "ANY SIDE")])
-    for i, (val, name) in enumerate(opts):
-        _button(p, ui, QRectF(rx + i * 150 * s, ry + 24 * s, 144 * s, 38 * s), name,
-                ("set", "side", val) if host else ("net_side", val), s, on=mine == val)
+    if mm is None:  # (matchmade: the sides are dealt out)
+        text(p, QRectF(rx, ry, 300 * s, 20 * s), "YOUR SIDE", 12 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
+        mine = ch["side"] if host else g.net_side
+        opts = [("atk", "ATTACK FIRST"), ("def", "DEFEND FIRST")] + ([] if host else [("auto", "ANY SIDE")])
+        for i, (val, name) in enumerate(opts):
+            _button(p, ui, QRectF(rx + i * 150 * s, ry + 24 * s, 144 * s, 38 * s), name,
+                    ("set", "side", val) if host else ("net_side", val), s, on=mine == val)
     ry += 82 * s
     text(p, QRectF(rx, ry, 300 * s, 20 * s), "YOUR AGENT", 12 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
     aw = (rw - 4 * 6 * s) / 5
@@ -625,7 +706,17 @@ def paint_lobby(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
         text(p, QRectF(r.x() + 10 * s, r.y() + 34 * s, aw, 18 * s), ag.role.upper(), 9.5 * s, PAPER if on else DIM,
              AL.AlignLeft | AL.AlignVCenter)
     by = h - 96 * s
-    if host:
+    if mm is not None:
+        if host:
+            _button(p, ui, QRectF(rx, by, 300 * s, 56 * s), "START NOW", ("mm_start",), s, True,
+                    sub="Or wait: it starts by itself")
+        else:
+            cd = mm.countdown
+            text(p, QRectF(rx, by, 300 * s, 56 * s), f"MATCH STARTS IN {max(int(cd + 0.99), 0)}" if cd is not None
+                 else "WAITING FOR PLAYERS" + "." * (1 + int(g.time * 2) % 3), 13 * s, ACCENT,
+                 AL.AlignLeft | AL.AlignVCenter)
+        _button(p, ui, QRectF(rx + 316 * s, by, 160 * s, 56 * s), "LEAVE", ("net_leave",), s, True)
+    elif host:
         _button(p, ui, QRectF(rx, by, 300 * s, 56 * s), "START THE MATCH", ("start",), s, True)
         _button(p, ui, QRectF(rx + 316 * s, by, 220 * s, 56 * s), "CLOSE THE GAME", ("net_leave",), s, True)
     else:
@@ -636,6 +727,7 @@ def paint_lobby(p: QPainter, w: int, h: int, g) -> None:  # noqa: ANN001
             text(p, QRectF(rx, by, 300 * s, 56 * s), "WAITING FOR THE HOST TO START" + "." * (1 + int(g.time * 2) % 3),
                  13 * s, ACCENT, AL.AlignLeft | AL.AlignVCenter)
         _button(p, ui, QRectF(rx + 316 * s, by, 160 * s, 56 * s), "LEAVE", ("net_leave",), s, True)
+    if not host:
         text(p, QRectF(x, by + 18 * s, lw, 20 * s), f"PING  {int(net.client.ping * 1000)} MS", 11 * s, DIM,
              AL.AlignLeft | AL.AlignVCenter)
 

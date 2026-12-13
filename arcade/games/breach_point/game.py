@@ -15,6 +15,7 @@ from app.arcade import net as arcade_net
 from app.arcade.base import ArcadeGame, font
 
 from . import config as C
+from . import findmatch
 from . import hud, menus, netplay
 from .gfx import Renderer
 from .maps import MAP_ORDER, build
@@ -121,6 +122,14 @@ class BreachPointGame(ArcadeGame):
         self.found: list = []
         self.loading: dict | None = None  # the host's "start" a joined game builds (None: the player's own choice)
         self._stopping = False
+        # FIND MATCH (findmatch.py): the matchmaker while it runs, the player's own picks to put back, the last
+        # migration's words (until when), chat carried over a host migration
+        self.mm = None
+        self.mm_keep: tuple = ()
+        self.mm_note = ("", 0.0)
+        self.mm_chat: list | None = None
+        self.mm_fast = False  # back in after a host migration: no long loading card
+        self.find_map = "any"
 
     # --- saving -------------------------------------------------------------------------------------------------
 
@@ -310,6 +319,9 @@ class BreachPointGame(ArcadeGame):
         return arcade_net.default_port(netplay.GAME_ID)
 
     def _net_close(self, keep_finder: bool = False) -> None:
+        if self.mm is not None:
+            findmatch.stop(self)  # (closes the matchmaker's Host or Client, the session's line)
+            self.net = None
         if self.net is not None:
             self.net.close()
             self.net = None
@@ -334,6 +346,8 @@ class BreachPointGame(ArcadeGame):
 
     def _to_lobby(self) -> None:
         """After a match online: everybody is back in the lobby, still connected."""
+        if self.mm is not None and self.net is not None and self.net.role == "host":
+            self.mm.ended()
         self.match = None
         self._close_renderer()
         self.overlay, self.loading = None, None
@@ -359,13 +373,16 @@ class BreachPointGame(ArcadeGame):
             return
         s.poll()
         if s.error:
-            self._net_drop(s.error)
+            if self.mm is None:  # (FIND MATCH: the matchmaker sees the host gone and finds the next one)
+                self._net_drop(s.error)
             return
         if self.page == "join" and s.state == "joined" and self.screen == "menu":
             self.page = "lobby"
             self.ui.focus = -1
             self.sfx.play("menu_select")
-        if s.start is not None:  # the host started (or let this player into) a match
+        if s.start is not None and self.mm_fast and findmatch.rejoin(self):
+            pass  # (back after a host migration: the same map and renderer, no loading card)
+        elif s.start is not None:  # the host started (or let this player into) a match
             self.loading, s.start = s.start, None
             self.match = None
             self._close_renderer()
@@ -527,6 +544,16 @@ class BreachPointGame(ArcadeGame):
             self.page = "main"
             self.ui.focus = -1
             sfx.play("menu_back")
+        elif kind == "find_map":
+            self.find_map = action[1]
+            sfx.play("menu_move")
+        elif kind == "mm_search":
+            findmatch.begin(self, self.find_map)
+            sfx.play("menu_select")
+        elif kind == "mm_start":
+            if self.mm is not None and self.net is not None and self.net.role == "host":
+                self.mm.start_now()
+            sfx.play("menu_select")
         elif kind == "agent_page":
             self.agent_page = action[1]
             sfx.play("menu_move")
@@ -585,7 +612,7 @@ class BreachPointGame(ArcadeGame):
         if self.typing is not None:
             self.typing = None
             return True
-        if self.screen == "menu" and self.page in ("host", "join", "lobby", "net_error"):
+        if self.screen == "menu" and self.page in ("host", "join", "lobby", "net_error", "search"):
             self.do(("net_leave",))
             return True
         if self.screen == "play":
@@ -771,11 +798,16 @@ class BreachPointGame(ArcadeGame):
 
     def _enter_play(self) -> None:
         self.screen, self.screen_t = "play", 0.0
+        self.mm_fast = False
         self.mouse_fire = self.mouse_ads = False
         self.take_mouse_delta()
 
     def tick(self, dt: float) -> None:
         self.screen_t += dt
+        if self.mm is not None:
+            findmatch.tick(self)
+            if self.net is None and self.mm is not None and self.screen != "menu":
+                return  # the line moves (host migration): the match stays on screen, still, until it is back
         if self.net is not None or self.finder is not None:
             self._net_tick()
         m = self.match
@@ -785,12 +817,14 @@ class BreachPointGame(ArcadeGame):
         if self.screen == "loading":
             if not self.loading_ready and self.screen_t > 0.05:
                 self.start_match()
-            if self.loading_ready and self.screen_t > 1.6:
+            if self.loading_ready and (self.screen_t > 1.6 or self.mm_fast):
                 self._enter_play()
             return
         if self.screen != "play" or m is None:
             return
         s = self.net
+        if s is not None and s.role == "join" and not isinstance(m, netplay.NetMatch):
+            return  # (FIND MATCH: hosted a moment, then moved to the better host: its start rebuilds the match)
         if s is None and (self.overlay in ("pause", "options") or self.paused):
             self.take_mouse_delta()
             return
@@ -933,6 +967,12 @@ class BreachPointGame(ArcadeGame):
                     menus.paint_lobby(p, w, h, self)
                 elif self.page == "net_error":
                     menus.paint_net_error(p, w, h, self)
+                elif self.page == "find":
+                    menus.paint_find(p, w, h, self)
+                elif self.page == "search":
+                    menus.paint_search(p, w, h, self)
+                elif self.page == "private":
+                    menus.paint_private(p, w, h, self)
                 else:
                     menus.paint_main(p, w, h, self)
             if self.paused and self.screen == "play":
@@ -968,6 +1008,7 @@ class BreachPointGame(ArcadeGame):
         img = r.render(fr, self.time, dpr)
         p.drawImage(QPointF(0, 0), img)  # one of its pixels to one of the screen's: never stretched, never smoothed
         hud.draw_hud(p, w, h, self)
+        findmatch.paint_notice(self, p, w, h)
         s = h / 780.0
         if m.phase == "over":
             hud.draw_match_end(p, w, h, self, s)

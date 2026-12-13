@@ -19,10 +19,13 @@ time, which is how a match's state goes out many times a second without filling 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import random
 import re
+import secrets
 import select
 import socket
 import struct
@@ -36,7 +39,7 @@ log = logging.getLogger(__name__)
 
 PROTOCOL = 1
 FIND_PORT = 47600  # UDP: "who is hosting?" on the local network
-PORTS = {"blockcraft": 47601, "vanguard": 47602, "breach_point": 47603}
+PORTS = {"blockcraft": 47601, "vanguard": 47602, "breach_point": 47603, "euchre": 47604}
 MAX_FRAME = 8 << 20  # bytes: a larger frame is a broken or hostile peer
 MAX_BACKLOG = 16 << 20  # bytes waiting to go out to one peer before it is dropped as too slow
 TIMEOUT = 12.0  # s of silence before a peer is dropped
@@ -291,13 +294,18 @@ class _RelayLink:
     """A host's connection to the relay. ``pump()`` gives the players who came in through it since the last call
     (as ``(_Chan, address)``); ``code`` is the join code once the relay has given one; ``note`` says how it stands."""
 
-    def __init__(self, address: str, key: str, game_id: str) -> None:
+    def __init__(self, address: str, key: str, game_id: str, qm: dict | None = None) -> None:
         self.code, self.note = "", "Reaching the relay..."
         self.chans: dict[int, _Chan] = {}
         self._in, self._out = bytearray(), bytearray()
         self._state = "dial"
         self._started = self._pinged = time.monotonic()
-        self._hello = json.dumps({"host": game_id, "key": key}).encode() + b"\n"
+        # quick match (Matchmaker): the relay may answer with an open lobby to join instead of a code of our own
+        self.qm, self.redirect, self.old = qm, "", False
+        ask = {"host": game_id, "key": key}
+        if qm is not None:
+            ask["qm"] = qm
+        self._hello = json.dumps(ask).encode() + b"\n"
         try:
             self.sock: socket.socket | None = _dial(*_split(address, RELAY_PORT))
         except OSError:
@@ -345,17 +353,20 @@ class _RelayLink:
             self._state = "hello"
             self._out += self._hello
         self.flush()
+        eof = False
         try:
             while self.sock is not None:
                 chunk = self.sock.recv(1 << 16)
                 if not chunk:
-                    self._lost("The relay closed the connection")
+                    eof = True
                     break
                 self._in += chunk
         except (BlockingIOError, InterruptedError):
             pass
         except OSError:
             self._lost("The connection to the relay was lost")
+        if eof and not (self._state == "hello" and b"\n" in self._in):  # (an answer and then goodbye: read it first)
+            self._lost("The relay closed the connection")
         if self.sock is None:
             return new
         if self._state == "hello":
@@ -370,10 +381,22 @@ class _RelayLink:
             except (ValueError, TypeError):
                 reply, self.code = {}, ""
             del self._in[:end + 1]
+            if self.qm is not None and isinstance(reply, dict):
+                if "join" in reply:  # an open lobby of the same game has room: join that instead
+                    self.redirect = as_code(str(reply["join"]))
+                    self._lost("Joining a lobby")
+                    return new
+                if self.code and not reply.get("qm"):  # a relay from before quick match: it only gave a code
+                    self.old = True
+                    self._lost("This relay is too old for Find Match")
+                    return new
             if not self.code:
                 self._lost(str(reply.get("error") or "The relay refused") if isinstance(reply, dict) else "Not a relay")
                 return new
             self._state, self.note = "up", f"Join code {self.code}"
+            if eof:
+                self._lost("The relay closed the connection")
+                return new
         if now - self._pinged > 10.0:
             self._pinged = now
             self.write(0, b"{}")  # still here
@@ -407,6 +430,11 @@ class _RelayLink:
             self._lost("The relay is too slow")
         return new
 
+    def word(self, obj: dict) -> None:
+        """A word to the relay itself (quick match: listed or not, what the lobby plays); old relays ignore it."""
+        if self._state == "up":
+            self.write(0, json.dumps(obj, separators=(",", ":")).encode())
+
     def close(self) -> None:
         if self.sock is not None and self._out and self._state != "dial":
             try:  # the goodbyes just written must arrive: send, say "done", and let the relay hang up first
@@ -429,6 +457,7 @@ class Peer:
         self.pid, self.line, self.address = pid, line, address
         self.name = ""
         self.joined = False
+        self.hello: dict = {}  # what its game sent on joining
 
     @property
     def ping(self) -> float:
@@ -450,8 +479,11 @@ class Host:
     """
 
     def __init__(self, game_id: str, name: str, port: int | None = None, info: dict | None = None,
-                 max_players: int = 10, password: str = "", version: int = 0, internet: bool = False) -> None:
+                 max_players: int = 10, password: str = "", version: int = 0, internet: bool = False,
+                 relay_qm: dict | None = None) -> None:
         self.game_id, self.name, self.info = game_id, name[:24], dict(info or {})
+        self.mm: list | None = None  # Matchmaker: its messages ({"_mm": ...}) land here, not in poll()
+        self.mm_card: dict | None = None  # Matchmaker: what the local network is told about the lobby
         self.port = port or default_port(game_id)
         self.max_players, self.password, self.version = max_players, password, version
         self.peers: dict[int, Peer] = {}
@@ -484,7 +516,7 @@ class Host:
             self._udp = None  # still joinable by address
         via = relay() if internet else None
         if via is not None:
-            self._relay = _RelayLink(via[0], via[1], game_id)
+            self._relay = _RelayLink(via[0], via[1], game_id, relay_qm)
             self.upnp = self._relay.note
         elif internet:
             self.upnp = "Asking the router..."
@@ -498,9 +530,18 @@ class Host:
         return 1 + sum(1 for p in self.peers.values() if p.joined)
 
     def _card(self) -> dict:
-        return {"arcade": PROTOCOL, "game": self.game_id, "name": self.name, "port": self.port,
+        card = {"arcade": PROTOCOL, "game": self.game_id, "name": self.name, "port": self.port,
                 "players": self.players(), "max": self.max_players, "locked": bool(self.password),
                 "v": self.version, "info": self.info}
+        if self.mm_card is not None:
+            card["mm"] = self.mm_card
+        return card
+
+    def _pump_relay(self) -> None:
+        if self._relay is not None:
+            for chan, address in self._relay.pump():
+                self._waiting.append(Peer(0, chan, address))
+            self.public, self.upnp = self._relay.code, self._relay.note
 
     def poll(self) -> list[tuple]:
         events: list[tuple] = []
@@ -508,10 +549,7 @@ class Host:
             return events
         if self._router is not None and self._router.done:
             self.public, self.upnp = self._router.public, self._router.note
-        if self._relay is not None:
-            for chan, address in self._relay.pump():
-                self._waiting.append(Peer(0, chan, address))
-            self.public, self.upnp = self._relay.code, self._relay.note
+        self._pump_relay()
         try:
             while True:
                 conn, addr = self._sock.accept()
@@ -531,6 +569,7 @@ class Host:
                 peer.pid, self._next = self._next, self._next + 1
                 peer.name = str(msg.get("name") or f"Player {peer.pid}")[:24]
                 peer.joined = True
+                peer.hello = msg
                 self.peers[peer.pid] = peer
                 self._waiting.remove(peer)
                 peer.line.send({"welcome": peer.pid, "host": self.name, "info": self.info})
@@ -543,6 +582,10 @@ class Host:
         self._leaving = [line for line in self._leaving if line.open]
         for pid, peer in list(self.peers.items()):
             for msg in peer.line.pump():
+                if self.mm is not None and isinstance(msg, dict) and "_mm" in msg:
+                    if len(self.mm) < 256:
+                        self.mm.append((pid, msg))
+                    continue
                 events.append(("msg", pid, msg))
             if not peer.line.open:
                 del self.peers[pid]
@@ -658,6 +701,8 @@ class Client:
             self._hello["password"] = password
         self._line: _Line | None = None
         self._connecting: socket.socket | None = None
+        self.mm: list | None = None  # Matchmaker: its messages from the host land here, not in poll()
+        self.held: list = []  # messages a Matchmaker read for the game: poll() gives them first
         if self._code and via is None:
             self._fail("That is a join code, and this copy has no relay set up (relay.txt): ask for an address")
             return
@@ -682,6 +727,12 @@ class Client:
         return self._line.ping if self._line is not None else 0.0
 
     def poll(self) -> list:
+        out = self._poll()
+        if self.held:
+            out, self.held = self.held + out, []
+        return out
+
+    def _poll(self) -> list:
         if self.state == "closed":
             return []
         if self._connecting is not None:
@@ -743,6 +794,10 @@ class Client:
                 self.pid, self.info, self.host_name = int(msg["welcome"]), msg.get("info") or {}, msg.get("host", "")
                 self.state = "joined"
                 continue
+            if self.mm is not None and isinstance(msg, dict) and "_mm" in msg:
+                if len(self.mm) < 256:
+                    self.mm.append(msg)
+                continue
             out.append(msg)
         if not self._line.open:
             self._fail("The connection to the host was lost")
@@ -768,6 +823,7 @@ class Finder:
 
     def __init__(self, game_id: str) -> None:
         self.game_id = game_id
+        self.every = 1.0  # s between two questions
         self._found: dict[str, tuple[float, dict]] = {}
         self._asked = 0.0
         try:
@@ -781,7 +837,7 @@ class Finder:
     def poll(self) -> list[dict]:
         now = time.monotonic()
         if self._sock is not None:
-            if now - self._asked > 1.0:
+            if now - self._asked > self.every:
                 self._asked = now
                 ask = json.dumps({"arcade?": self.game_id}).encode()
                 for target in ("255.255.255.255", "127.0.0.1"):
@@ -980,6 +1036,861 @@ class _Router(threading.Thread):
                 pass
 
         threading.Thread(target=remove, daemon=True).start()
+
+
+# --- matchmaking: FIND MATCH, the automatic host, host migration -------------------------------------------------------
+
+MM_SEARCH = 1.2  # s a searcher looks for an open lobby before it opens one of its own
+MM_LOST = 3.0  # s of silence from the host before the others count it as gone
+MM_STEP = 2.0  # s each later successor gives the earlier ones before it takes over itself
+MM_SNAP = 1.0  # s between two snapshots of the match from the host
+MM_GIVE_UP = 25.0  # s a migration may take before the match is given up
+MM_CARD = 2.5  # s a lobby's answer on the local network is believed (a closed lobby stops answering)
+MM_SNAP_MAX = 256 << 10  # bytes of JSON in one snapshot (a bigger one is not taken)
+_HEX16 = re.compile(r"^[0-9a-f]{16}$")
+_FIT_WORD = re.compile(r"^[a-z0-9_]{1,16}$")
+
+
+def clean_rid(v) -> str:  # noqa: ANN001
+    """A matchmaking id (16 hex digits) as a peer sent it, or "" when it is not one."""
+    return v if isinstance(v, str) and _HEX16.match(v) else ""
+
+
+def fit_text(fit) -> str:  # noqa: ANN001
+    """A game's filter (``{"mode": "control"}``) as lobby cards and the relay carry it: ``mode=control`` (sorted,
+    four keys at most, lower-case words only)."""
+    if not isinstance(fit, dict):
+        return ""
+    return ";".join(f"{k}={fit[k]}" for k in sorted(k for k in fit if isinstance(k, str))[:4]
+                    if isinstance(fit[k], str) and _FIT_WORD.match(k) and _FIT_WORD.match(fit[k]))
+
+
+def fit_dict(text) -> dict:  # noqa: ANN001
+    if not isinstance(text, str) or len(text) > 80:
+        return {}
+    out = {}
+    for part in text.split(";")[:4]:
+        k, _, v = part.partition("=")
+        if _FIT_WORD.match(k) and _FIT_WORD.match(v):
+            out[k] = v
+    return out
+
+
+def fits(a: dict, b: dict) -> bool:
+    """Two wishes go together: each key the same on both sides, or "any" (or missing) on one of them."""
+    return all(a.get(k, "any") == b.get(k, "any") or "any" in (a.get(k, "any"), b.get(k, "any"))
+               for k in set(a) | set(b))
+
+
+def fit_join(a: dict, b: dict) -> dict:
+    """What a lobby plays once both wishes are in it: the narrower one of each key."""
+    return {k: (b.get(k, "any") if a.get(k, "any") == "any" else a[k]) for k in set(a) | set(b)}
+
+
+def elect(entries) -> list:  # noqa: ANN001
+    """The host ranking every player works out alike from the same list ``[[id, score, name], ...]``: the best host
+    first (the highest score; on a tie the lower id). Malformed entries are left out; an id counts once."""
+    good: dict = {}
+    for e in entries if isinstance(entries, list) else ():
+        if isinstance(e, list) and len(e) == 3 and clean_rid(e[0]) and type(e[1]) is int:
+            good.setdefault(e[0], [e[0], max(0, min(e[1], 1000)), str(e[2])[:24]])
+    return sorted(good.values(), key=lambda e: (-e[1], e[0]))[:32]
+
+
+def next_mid(mid: str, gone: str) -> str:
+    """The id a match carries on under once its host ``gone`` left: every player left works out the same one, and a
+    host that only stalled keeps the old one (so nobody finds their way back to it)."""
+    return hashlib.sha256(f"{mid}/{gone}".encode()).hexdigest()[:16]
+
+
+_POWER = [-99.0, False]
+
+
+def on_battery() -> bool:
+    """A laptop running on its battery (asked of Windows every ten seconds; False elsewhere or when unknown)."""
+    now = time.monotonic()
+    if now - _POWER[0] > 10.0:
+        _POWER[0], _POWER[1] = now, False
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                class _Power(ctypes.Structure):
+                    _fields_ = [("ac", ctypes.c_ubyte), ("flag", ctypes.c_ubyte), ("pct", ctypes.c_ubyte),
+                                ("saver", ctypes.c_ubyte), ("life", ctypes.c_ulong), ("full", ctypes.c_ulong)]
+
+                st = _Power()
+                if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(st)):
+                    _POWER[1] = st.ac == 0  # (1: on mains, 255: not known)
+            except (OSError, AttributeError, ValueError):
+                pass
+    return _POWER[1]
+
+
+def host_score(rtt: float, load: float = 0.0, battery: bool = False) -> int:
+    """How good a host this computer would make, 0-1000, higher is better: each millisecond of round trip to the
+    others costs a point (400 at most), the share of its frame time the game already uses (``load``, 0-1) up to 300,
+    and running on a battery 150."""
+    s = 1000 - min(int(rtt * 1000), 400) - int(min(max(load, 0.0), 1.0) * 300) - (150 if battery else 0)
+    return max(0, min(s, 1000))
+
+
+class _RelayAsk:
+    """One question to the relay on a line of its own (``{"find": ...}``): ``poll()`` is None until the answer (a
+    dict) is in; a relay that hangs up, is silent or answers nonsense gives ``{"error": ...}``."""
+
+    def __init__(self, address: str, ask: dict) -> None:
+        self._ask = json.dumps(ask).encode() + b"\n"
+        self._in = bytearray()
+        self._sent = False
+        self._t = time.monotonic()
+        self.answer: dict | None = None
+        try:
+            self._sock: socket.socket | None = _dial(*_split(address, RELAY_PORT))
+        except OSError:
+            self._sock = None
+            self.answer = {"error": "The relay cannot be found (relay.txt)"}
+
+    def poll(self) -> dict | None:
+        s = self._sock
+        if self.answer is not None or s is None:
+            return self.answer
+        late = time.monotonic() - self._t > 5.0
+        try:
+            if not self._sent:
+                ok = _dialled(s)
+                if ok is None and not late:
+                    return None
+                if not ok:
+                    return self._done({"error": "The relay does not answer"})
+                s.send(self._ask)
+                self._sent = True
+            while b"\n" not in self._in:
+                chunk = s.recv(4096)
+                if not chunk:
+                    return self._done({"error": "The relay closed the connection"})
+                self._in += chunk
+                if len(self._in) > 512:
+                    return self._done({"error": "Not a relay"})
+        except (BlockingIOError, InterruptedError):
+            return self._done({"error": "The relay does not answer"}) if late else None
+        except OSError:
+            return self._done({"error": "The connection to the relay was lost"})
+        try:
+            reply = json.loads(bytes(self._in).partition(b"\n")[0])
+        except ValueError:
+            reply = None
+        return self._done(reply if isinstance(reply, dict) else {"error": "Not a relay"})
+
+    def _done(self, answer: dict) -> dict:
+        self.answer = answer
+        self.close()
+        return answer
+
+    def close(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+
+
+class Matchmaker:
+    """FIND MATCH for any game: one button, no host to pick and no address to type. Call ``tick()`` once a frame; it
+    gives a list of events ``(kind, data)``:
+
+    ``("host", data)``  this player hosts now: run the game's host side over ``mm.host`` (a ``Host``). In ``data``:
+        ``migrated`` (the host left mid-game and this computer took over: when ``playing``, rebuild the match from
+        ``snap``, the host's last snapshot, which may be None), ``handover`` (picked as the best host just before the
+        start: ``("start", None)`` follows once the others are in), ``lobby`` (the lobby settings as the last host
+        had them, or None), ``playing`` (a match was running).
+    ``("client", data)``  this player is joined: run the game's joined side over ``mm.client`` (a ``Client``).
+        ``data["migrated"]``: back in after a host migration (the new host sends the match again).
+    ``("wait", why)``  the line is moving: ``"moving"`` (to a bigger lobby), ``"handover"`` or ``"migrating"``. Stop
+        using ``mm.host`` / ``mm.client`` (never close them: the matchmaker does), keep the match on screen, show
+        ``mm.note``. A "host" or "client" event follows.
+    ``("start", None)``  (the host) the countdown ran out and this computer is the best host: start the match.
+        ``mm.playing`` is True from here; call ``ended()`` when the match is over and the lobby is back.
+    ``("failed", why)``  give up: show ``why``, then ``close()``.
+
+    The host's game keeps ``mm.lobby`` (its lobby settings, JSON) up to date and sets ``mm.snapshot_fn``: a function
+    giving a JSON dict of the running match (scores, timers, who plays what by matchmaking id), sent to every player
+    each second so whoever takes over has it. It is untrusted data where it arrives: check it before use.
+    ``mm.rid`` is this player's matchmaking id; a joined player's is ``clean_rid(hello.get("mm"))`` (the matchmaker
+    puts it in the hello). ``mm.host_name`` is the host's name, ``mm.countdown`` the seconds to the start (or None),
+    ``mm.lobby_fit`` what the lobby plays (``"any"``: the host picks at the start).
+
+    With a relay set up (relay.txt) the relay pairs players up (quick match); with none, or an old relay, the local
+    network is searched (``mm.note`` says so).
+    """
+
+    def __init__(self, game_id: str, name: str, version: int = 0, max_players: int = 10, fit: dict | None = None,
+                 hello: dict | None = None, min_players: int = 2, countdown: float = 20.0,
+                 ports: list | None = None, use_relay: bool = True) -> None:
+        self.game_id, self.name, self.version = game_id, name[:24], version
+        self.max_players = max(2, min(int(max_players), 16))
+        self.min_players = max(1, min(int(min_players), self.max_players))
+        self.fit = fit_dict(fit_text(fit or {}))
+        self.lobby_fit = dict(self.fit)  # what the lobby plays (the host narrows it as players with a wish come in)
+        self.hello = dict(hello or {})
+        base = default_port(game_id)
+        self.ports = [int(p) for p in (ports or [base] + [base + 100 + i for i in range(9)])]
+        self.wait = float(countdown)  # s from enough players to the start
+        self.rid = secrets.token_hex(8)
+        self.mid = secrets.token_hex(8)  # the lobby's (and its match's) id
+        self.host: Host | None = None
+        self.client: Client | None = None
+        self.state = "searching"  # searching / joining / opening / host / client / migrating / failed / closed
+        self.note = ""  # how it stands, in words, for the screen
+        self.host_name = ""
+        self.host_rid = ""
+        self.playing = False
+        self.countdown: float | None = None  # s to the start (the host's count; joined: as last told)
+        self.lobby: dict | None = None
+        self.snap: dict | None = None
+        self.snapshot_fn = None
+        self.load = 0.0  # the game may set the share of its frame time it uses (0-1): a busy computer hosts worse
+        self.fixed_score: int | None = None  # tests: this score instead of the measured one
+        self.rank: list = []  # [[id, score, name], ...] the best host first, as the host last said
+        self.k = 0  # this player's place among the successors when it last took over
+        self.migrations = 0
+        self.via = relay() if use_relay else None
+        self.relay_mode = self.via is not None
+        self.scope = "" if self.relay_mode else "No relay set: searching this network only"  # (for the screen)
+        self._events: list = []
+        self._finder: Finder | None = None
+        self._ask: _RelayAsk | None = None
+        self._ask_t = 0.0
+        self._t0 = time.monotonic()
+        self._until = 0.0
+        self._purpose = "search"  # what the next "host" event is for: search / handover / migrate
+        self._joining_for = "search"
+        self._join_addr, self._join_t, self._join_rid = "", 0.0, ""
+        self._known: frozenset = frozenset()
+        self._listed = False
+        self._open_score = 0
+        self._scores: dict = {}
+        self._frozen: dict | None = None
+        self._rank_t = self._snap_t = self._score_t = 0.0
+        self._bad: dict = {}  # address or code -> until when it is not tried again
+        self._grace = 0.0
+        self._expect: list = []
+        self._expect_t = 0.0
+        self._handing = ""
+        self._hand_t = 0.0
+        self._gone = ""
+        self._yield_t = 0.0
+        self._word: dict = {}
+        self._draining: list = []  # [Host or Client, until]: told where to go, closed a moment later
+        self._last = self._cd_t = time.monotonic()
+        self._search()
+
+    # --- what the game asks --------------------------------------------------------------------------------------
+    def score(self) -> int:
+        """This computer as a host (``host_score``): the round trip it has (hosting: the mean of its players')."""
+        if self.fixed_score is not None:
+            return max(0, min(int(self.fixed_score), 1000))
+        rtt = 0.0
+        if self.host is not None and self.state == "host":
+            pings = [p.ping for p in self.host.peers.values()]
+            rtt = sum(pings) / len(pings) if pings else 0.0
+        elif self.client is not None:
+            rtt = self.client.ping
+        return host_score(rtt, self.load, on_battery())
+
+    @property
+    def migrating(self) -> bool:
+        """The host left and the line is moving to the next one (the screen shows "Host migration...")."""
+        return self.state == "migrating" or (self.state == "joining" and self._joining_for == "migrate") \
+            or (self.state == "opening" and self._purpose == "migrate")
+
+    def players(self) -> int:
+        if self.host is not None and self.state == "host":
+            return self.host.players()
+        return len(self.rank)
+
+    def start_now(self) -> None:
+        """The lobby leader (the host) wants to go: the countdown drops to three seconds."""
+        if self.state == "host" and not self.playing and not self._handing:
+            self.countdown = min(self.countdown if self.countdown is not None else 3.0, 3.0)
+
+    def busy(self, seconds: float) -> None:
+        """(The host) about to stand still for a while (a map being built): nobody takes over meanwhile."""
+        if self.state == "host" and self.host is not None:
+            self.host.broadcast({"_mm": "busy", "s": round(min(max(seconds, 0.0), 20.0), 1)})
+            self.host.flush()
+
+    def ended(self) -> None:
+        """The match is over and the lobby is back: open to new players again, the countdown starts over."""
+        self.playing, self.snap, self._frozen, self.countdown = False, None, None, None
+        if self.state == "host":
+            self._listed = True
+            self._rank_t = 0.0
+
+    def close(self) -> None:
+        """Leave. A host in a running match leaves like a host that crashed: the others carry on without it."""
+        for obj in (self.host, self.client, self._finder, self._ask, *(d[0] for d in self._draining)):
+            if obj is not None:
+                obj.close()
+        self.host = self.client = self._finder = self._ask = None
+        self._draining = []
+        self.state = "closed"
+
+    # --- once a frame -------------------------------------------------------------------------------------------------
+    def tick(self) -> list:
+        now = time.monotonic()
+        gap, self._last = now - self._last, now
+        if gap > 0.5:  # this game stood still (a map being built): nobody's silence counts for that time
+            self._grace = max(self._grace, now + gap + 1.0)
+        for d in list(self._draining):
+            obj = d[0]
+            obj.poll()  # (what still comes is thrown away)
+            if isinstance(obj, Client):
+                obj.held = []
+            if now > d[1] or (isinstance(obj, Client) and obj.state == "closed"):
+                obj.close()
+                self._draining.remove(d)
+        step = getattr(self, "_tick_" + self.state, None)
+        if step is not None:
+            step(now)
+        out, self._events = self._events, []
+        return out
+
+    def _emit(self, kind: str, data=None) -> None:  # noqa: ANN001
+        self._events.append((kind, data))
+
+    def _fail(self, why: str) -> None:
+        self.close()
+        self.state, self.note = "failed", why
+        self._emit("failed", why)
+
+    def _drain(self, obj, seconds: float = 1.5) -> None:  # noqa: ANN001
+        """Let ``obj`` (the old Host or Client) finish saying where to go before it is closed."""
+        if isinstance(obj, Host):
+            obj.mm_card = None
+        self._draining.append([obj, time.monotonic() + seconds])
+
+    # --- searching --------------------------------------------------------------------------------------------------
+    def _search(self) -> None:
+        """Look for a lobby with room (or let the relay pair us up); open one when there is none."""
+        self.state, self._purpose, self._t0 = "searching", "search", time.monotonic()
+        self.playing, self.snap, self.countdown, self.rank, self.k = False, None, None, [], 0
+        self.mid = secrets.token_hex(8)
+        self.lobby_fit = dict(self.fit)
+        if self.relay_mode:
+            self.note = "Searching through the relay..."
+            if not self._make_host(listed=True):
+                self._lan("No free port")
+            return
+        self.note = self.scope
+        if self._finder is None:
+            self._finder = Finder(self.game_id)
+        self._finder.every = 0.25
+        self._until = self._t0 + MM_SEARCH + random.uniform(0.0, 0.5)
+
+    def _lan(self, why: str) -> None:
+        """No relay to use (``why``): the local network only, from now on."""
+        self.relay_mode = False
+        if self.host is not None:
+            self.host.close()
+            self.host = None
+        self.scope = f"{why}: searching this network only"
+        self._search()
+
+    def _cards(self) -> list:
+        """The lobbies of this game answering on the local network just now, checked (anything odd is left out)."""
+        if self._finder is None:
+            return []
+        self._finder.poll()
+        now = time.monotonic()
+        out = []
+        for seen, card in list(self._finder._found.values()):
+            mm = card.get("mm")
+            if now - seen > MM_CARD or not isinstance(mm, dict) or card.get("v") != self.version \
+                    or card.get("locked") or now < self._bad.get(card.get("address"), 0.0):
+                continue
+            rid, mid = clean_rid(mm.get("rid")), clean_rid(mm.get("mid"))
+            score, k, players, most = mm.get("score"), mm.get("k"), card.get("players"), card.get("max")
+            if not (rid and mid and rid != self.rid and all(type(v) is int for v in (score, k, players, most))):
+                continue
+            if 0 < players <= most <= 16:
+                out.append({"address": str(card["address"])[:64], "rid": rid, "mid": mid, "players": players,
+                            "max": most, "score": max(0, min(score, 1000)), "k": max(0, min(k, 31)),
+                            "open": mm.get("open") == 1, "fit": fit_dict(mm.get("fit"))})
+        return out
+
+    def _tick_searching(self, now: float) -> None:
+        if self.relay_mode:
+            link = self.host._relay if self.host is not None else None
+            if link is None:
+                self._lan("The relay cannot be used")
+                return
+            self.host._pump_relay()
+            if link.redirect:
+                code = link.redirect
+                self.host.close()
+                self.host = None
+                self._join(code, "search")
+            elif link.old:
+                self._lan("This relay is too old for Find Match")
+            elif link.code:
+                self._became_host(now)
+            elif link.sock is None:
+                self._lan(link.note or "The relay cannot be reached")
+            return
+        cards = [c for c in self._cards() if c["open"] and fits(c["fit"], self.fit) and c["players"] < c["max"]]
+        if cards:
+            best = min(cards, key=lambda c: (-c["score"], c["rid"]))
+            self._join(best["address"], "search", best["rid"])
+        elif now > self._until:
+            if self._make_host(listed=True):
+                self._became_host(now)
+            else:
+                self._fail("No free port to host on")
+
+    # --- joining ----------------------------------------------------------------------------------------------------
+    def _join(self, address: str, why: str, rid: str = "") -> None:
+        """Join ``address`` (or a relay code); ``why``: search / moving / handover / migrate; ``rid``: its host's id
+        when known."""
+        if self.client is not None:
+            self.client.close()
+        self.client = Client(address, self.game_id, self.name, version=self.version,
+                             hello={**self.hello, "mm": self.rid, "ms": self.score(), "mf": fit_text(self.fit)})
+        self.client.mm = []
+        self._join_addr, self._join_t, self._joining_for, self._join_rid = address, time.monotonic(), why, rid
+        self.state = "joining"
+        self.note = {"search": "Joining a lobby...", "moving": "Moving to a bigger lobby...",
+                     "handover": "Moving to the new host...", "migrate": "Host migration..."}[why]
+
+    def _tick_joining(self, now: float) -> None:
+        c = self.client
+        c.held = c.poll()  # (kept for the game: its own poll() gives them back first)
+        if c.state == "joined":
+            self.state, self.host_name, self.host_rid = "client", c.host_name, self._join_rid
+            self._grace, self._score_t, self._cd_t = now + 2.0, 0.0, now
+            if self._finder is not None:
+                self._finder.close()
+                self._finder = None
+            if self._joining_for == "migrate":
+                self.migrations += 1
+                self.note = f"Host migration: {c.host_name} is the host now"
+            else:
+                self.note = ""
+            self._emit("client", {"migrated": self._joining_for == "migrate"})
+            return
+        if c.state == "closed" or now - self._join_t > 8.0:
+            c.close()
+            self.client = None
+            self._bad[self._join_addr] = now + 6.0
+            if self._joining_for == "migrate":
+                self.state = "migrating"
+            else:
+                self._search()
+
+    # --- hosting ----------------------------------------------------------------------------------------------------
+    def _make_host(self, listed: bool) -> bool:
+        """A Host on the first free port (relay mode: through the relay, which gives a code; see ``_tick_opening``)."""
+        if self.host is not None:
+            self.host.close()
+            self.host = None
+        qm = None
+        if self.relay_mode:
+            qm = {"v": self.version, "fit": fit_text(self.fit if listed else self.lobby_fit), "max": self.max_players,
+                  "mid": self.mid, "rid": self.rid, "rank": min(self.k, 31), "list": 1 if listed else 0, "n": 1}
+        for port in self.ports:
+            h = Host(self.game_id, self.name, port=port, info={}, max_players=self.max_players, version=self.version,
+                     internet=self.relay_mode, relay_qm=qm)
+            if h.open:
+                self.host = h
+                self._listed = listed
+                return True
+            h.close()
+        return False
+
+    def _became_host(self, now: float) -> None:
+        h = self.host
+        h.mm = []
+        self.state, self.host_rid, self.host_name = "host", self.rid, self.name
+        self._scores, self._rank_t, self._snap_t, self._cd_t, self._word = {}, 0.0, now, now, {}
+        purpose = self._purpose
+        if purpose == "migrate":
+            self._listed = not self.playing  # a lobby whose host left takes new players again
+        elif purpose == "handover":
+            self._listed = False  # (the match starts as soon as the others are in)
+        self._open_score = self.score()
+        if self._listed and not self.relay_mode and self._finder is None:
+            self._finder = Finder(self.game_id)  # a better lobby may have opened at the same moment: keep looking
+        if self._finder is not None:
+            self._finder.every = 0.5
+        self._card()
+        data = {"migrated": purpose == "migrate", "handover": purpose == "handover", "snap": None,
+                "lobby": self.lobby, "playing": self.playing}
+        self.note = ""
+        if purpose == "migrate":
+            data["snap"] = self.snap if self.playing else None
+            self.migrations += 1
+            self._yield_t = now + MM_STEP * (len(self.rank) + 1)
+            self.note = f"Host migration: {self.name} is the host now"
+        elif purpose == "handover" and self.client is not None:
+            self.client.send({"_mm": "ready", "port": h.port, "code": h.public})  # the old host sends everybody here
+            self.client.flush()
+            self._drain(self.client, 4.0)
+            self.client = None
+        if purpose in ("migrate", "handover"):
+            self._expect_t = now + 6.0
+        self._emit("host", data)
+
+    def _card(self) -> None:
+        h = self.host
+        if h is None:
+            return
+        full = h.players() >= self.max_players
+        h.mm_card = {"rid": self.rid, "score": self._open_score, "fit": fit_text(self.lobby_fit),
+                     "open": 1 if self._listed and not self.playing and not full and not self._handing else 0,
+                     "mid": self.mid, "k": min(self.k, 31)}
+        link = h._relay
+        if link is not None:
+            want = {"list": h.mm_card["open"], "fit": h.mm_card["fit"]}
+            if want != self._word and link.code:
+                self._word = want
+                link.word(want)
+
+    def _tick_opening(self, now: float) -> None:
+        """Relay mode, handing over or taking over: our own code from the relay first."""
+        link = self.host._relay if self.host is not None else None
+        if link is None:
+            self._fail("The relay cannot be used")
+            return
+        self.host._pump_relay()
+        if link.code:
+            self._became_host(now)
+        elif link.sock is None:
+            self.host.close()
+            self.host = None
+            if self._purpose == "migrate":
+                self.state = "migrating"
+            else:
+                self._fail(link.note or "The relay cannot be reached")
+
+    def _peers(self) -> dict:
+        """Matchmaking id -> Peer, for the joined players that have one."""
+        out = {}
+        for p in self.host.peers.values():
+            rid = clean_rid(p.hello.get("mm")) if isinstance(p.hello, dict) else ""
+            if rid and rid != self.rid:
+                out[rid] = p
+        return out
+
+    def ranking(self) -> list:
+        """The host ranking as this host works it out (the scores are frozen once a match starts)."""
+        peers = self._peers() if self.host is not None else {}
+        if self._frozen is not None:
+            here = {self.rid, *peers}
+            known = [[r, s, n] for r, (s, n) in self._frozen.items() if r in here]
+            new = [[r, 0, p.name] for r, p in peers.items() if r not in self._frozen]  # (came in mid-match)
+            return elect(known + new)
+        entries = [[self.rid, self.score(), self.name]]
+        for rid, p in peers.items():
+            first = p.hello.get("ms")
+            entries.append([rid, self._scores.get(rid, first if type(first) is int else 0), p.name])
+        return elect(entries)
+
+    def _tick_host(self, now: float) -> None:
+        h = self.host
+        if h is None or not h.open:
+            self._fail("The game could not be hosted")
+            return
+        dt, self._cd_t = now - self._cd_t, now
+        peers = self._peers()
+        inbox, h.mm[:] = h.mm[:64], h.mm[64:]
+        for pid, msg in inbox:
+            try:
+                self._host_msg(pid, msg)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                pass
+            if self.state != "host":
+                return
+        if self._listed and not self.playing:  # what the lobby plays narrows as players with a wish come in
+            for p in peers.values():
+                want = fit_dict(p.hello.get("mf"))
+                if fits(self.lobby_fit, want):
+                    self.lobby_fit = fit_join(self.lobby_fit, want)
+        if self._expect and (all(r in peers for r in self._expect) or now > self._expect_t):
+            self._expect = []
+            if self._purpose == "handover" and not self.playing:
+                self._start(now)
+        if self._handing:
+            if self._handing not in peers or now - self._hand_t > 6.0:  # the new host never came: start here
+                self._handing = ""
+                self._start(now)
+        elif not self.playing and not self._expect:
+            n = h.players()
+            if n >= self.min_players:
+                self.countdown = self.wait if self.countdown is None else self.countdown - dt
+                if n >= self.max_players:
+                    self.countdown = min(self.countdown, 5.0)
+                if self.countdown <= 0.0:
+                    self._elect(now)
+                    if self.state != "host":
+                        return
+            elif self.countdown is not None and self.countdown > 3.0:
+                self.countdown = None  # (a leader's START NOW still goes with fewer players)
+            elif self.countdown is not None:
+                self.countdown -= dt
+                if self.countdown <= 0.0:
+                    self._elect(now)
+        if frozenset(peers) != self._known:  # somebody came or went: everybody gets the new ranking at once
+            self._known, self._rank_t = frozenset(peers), 0.0
+        if now - self._rank_t > 1.0:
+            self._rank_t = now
+            self.rank = self.ranking()
+            h.broadcast({"_mm": "rank", "r": self.rank, "h": self.rid, "mid": self.mid, "p": int(self.playing),
+                         "cd": -1 if self.countdown is None else round(self.countdown, 1), "lb": self.lobby,
+                         "f": fit_text(self.lobby_fit)})
+        if self.playing and self.snapshot_fn is not None and now - self._snap_t > MM_SNAP:
+            self._snap_t = now
+            data = self.snapshot_fn()
+            if isinstance(data, dict):
+                self.snap = data
+                h.broadcast({"_mm": "snap", "d": data, "mid": self.mid})
+        self._card()
+        if now < self._yield_t:  # just took over: an earlier successor that took over too wins
+            if self.relay_mode:
+                self._yield_relay(now)
+            else:
+                self._yield()
+        elif self._finder is not None and not self.playing and self._listed and not self._handing \
+                and not self.relay_mode:
+            self._merge()
+
+    def _host_msg(self, pid: int, msg: dict) -> None:
+        peer = self.host.peers.get(pid)
+        rid = clean_rid(peer.hello.get("mm")) if peer is not None and isinstance(peer.hello, dict) else ""
+        if not rid:
+            return
+        kind = msg.get("_mm")
+        if kind == "score" and type(msg.get("s")) is int and self._frozen is None:
+            self._scores[rid] = max(0, min(msg["s"], 1000))
+        elif kind == "ready" and rid == self._handing:
+            if self.relay_mode:
+                where = as_code(str(msg.get("code") or ""))
+            else:
+                port = msg.get("port")
+                ip = peer.address.rpartition(":")[0] or "127.0.0.1"
+                where = f"{ip}:{port}" if type(port) is int and 0 < port < 65536 else ""
+            if not where:
+                return
+            new_mid = next_mid(self.mid, self.rid)
+            self.host.broadcast({"_mm": "go", "to": where, "mid": new_mid, "w": "handover", "h": rid})
+            self.host.flush()
+            self._drain(self.host)
+            self.host, self._handing, self.mid = None, "", new_mid
+            self._emit("wait", "handover")
+            self._join(where, "handover", rid)
+
+    def _elect(self, now: float) -> None:
+        """The countdown ran out: the best host starts the match (when that is somebody else, it is handed over)."""
+        r = self.ranking()
+        self.rank = r
+        best = r[0][0] if r else self.rid
+        if best == self.rid or best not in self._peers():
+            self._start(now)
+            return
+        self._handing, self._hand_t = best, now
+        self.countdown = None
+        self.host.broadcast({"_mm": "handover", "to": best, "mid": self.mid, "lb": self.lobby,
+                             "x": [e[0] for e in r], "f": fit_text(self.lobby_fit)})
+        self.host.flush()
+
+    def _start(self, now: float) -> None:
+        self.playing, self.countdown = True, None
+        self._frozen = {e[0]: (e[1], e[2]) for e in self.ranking()}
+        self._snap_t = now - MM_SNAP + 0.3  # the first snapshot soon after the start
+        self._rank_t = 0.0
+        self._card()
+        self._emit("start", None)
+
+    def _merge(self) -> None:
+        """Lobby host before the start: move everybody into a better lobby of the same game when one has room."""
+        mine = (-self._open_score, self.rid)
+        n = self.host.players()
+        best = None
+        for c in self._cards():
+            key = (-c["score"], c["rid"])
+            if c["open"] and c["mid"] != self.mid and fits(c["fit"], self.lobby_fit) and c["players"] + n <= c["max"] \
+                    and key < mine and (best is None or key < best[0]):
+                best = (key, c)
+        if best is not None:
+            self._give_way(best[1]["address"], best[1]["mid"], "moving", best[1]["rid"])
+
+    def _yield(self) -> None:
+        mine = (self.k, self.rid)
+        for c in self._cards():
+            if c["mid"] == self.mid and (c["k"], c["rid"]) < mine:
+                self._give_way(c["address"], self.mid, "migrate", c["rid"])
+                return
+
+    def _yield_relay(self, now: float) -> None:
+        if self._ask is None:
+            if now - self._ask_t > 0.6 and self.host is not None and self.host.public:
+                self._ask_t = now
+                self._ask = _RelayAsk(self.via[0], {"find": self.mid, "game": self.game_id, "key": self.via[1],
+                                                    "skip": self.host.public})
+            return
+        reply = self._ask.poll()
+        if reply is None:
+            return
+        self._ask = None
+        code, rank, rid = as_code(str(reply.get("code") or "")), reply.get("rank"), clean_rid(reply.get("rid"))
+        if code and self.host is not None and code != self.host.public and type(rank) is int and rid \
+                and (rank, rid) < (self.k, self.rid):
+            self._give_way(code, self.mid, "migrate", rid)
+
+    def _give_way(self, where: str, mid: str, why: str, rid: str = "") -> None:
+        """Send this host's players to ``where`` and go there too."""
+        self.host.broadcast({"_mm": "go", "to": where, "mid": mid, "w": why, "h": rid})
+        self.host.flush()
+        self._drain(self.host)
+        self.host, self.mid = None, mid
+        self._emit("wait", "migrating" if why == "migrate" else why)
+        self._join(where, why, rid)
+
+    # --- joined -----------------------------------------------------------------------------------------------------
+    def _tick_client(self, now: float) -> None:
+        c = self.client
+        inbox, c.mm[:] = c.mm[:64], c.mm[64:]
+        for msg in inbox:
+            try:
+                self._client_msg(now, msg)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                pass
+            if self.state != "client":
+                return
+        if not self.playing and now - self._score_t > 2.0 and c.state == "joined":
+            self._score_t = now
+            c.send({"_mm": "score", "s": self.score()})
+        if self.countdown is not None:
+            self.countdown = max(self.countdown - (now - self._cd_t), 0.0)
+        self._cd_t = now
+        line = c._line
+        silent = c.state != "closed" and line is not None and now - line.heard > MM_LOST and now > self._grace
+        if silent:
+            c.held = c.poll()  # what may have come meanwhile (kept for the game)
+            if any(isinstance(m, dict) and m.get("_mm") == "go" for m in c.mm):
+                return  # (taken on the next tick)
+            silent = c._line is not None and now - c._line.heard > MM_LOST
+        if c.state == "closed" and any(isinstance(m, dict) and m.get("_mm") == "go" for m in c.mm):
+            return
+        if c.state == "closed" or silent:
+            self._migrate(now)
+
+    def _client_msg(self, now: float, msg: dict) -> None:
+        kind = msg.get("_mm")
+        if kind == "rank":
+            self.rank = elect(msg.get("r"))
+            self.host_rid = clean_rid(msg.get("h")) or self.host_rid
+            self.mid = clean_rid(msg.get("mid")) or self.mid
+            self.playing = bool(msg.get("p"))
+            if not self.playing:
+                self.snap = None
+            cd = msg.get("cd")
+            self.countdown = float(cd) if type(cd) in (int, float) and 0 <= cd < 600 else None
+            lb = msg.get("lb")
+            if isinstance(lb, dict) and len(json.dumps(lb)) < 8192:
+                self.lobby = lb
+            if isinstance(msg.get("f"), str):
+                self.lobby_fit = fit_dict(msg["f"])
+        elif kind == "snap":
+            d = msg.get("d")
+            if isinstance(d, dict) and len(json.dumps(d)) <= MM_SNAP_MAX:
+                self.snap = d
+        elif kind == "busy":
+            s = msg.get("s")
+            if type(s) in (int, float):
+                self._grace = max(self._grace, now + min(max(float(s), 0.0), 20.0))
+        elif kind == "go":
+            where = str(msg.get("to") or "")[:64]
+            if not where:
+                return
+            why = msg.get("w") if msg.get("w") in ("moving", "handover", "migrate") else "moving"
+            self.mid = clean_rid(msg.get("mid")) or self.mid
+            self.client.close()
+            self.client = None
+            self._emit("wait", "migrating" if why == "migrate" else why)
+            self._join(where, why, clean_rid(msg.get("h")))
+        elif kind == "handover" and msg.get("to") == self.rid and self.host_rid:
+            self.mid = next_mid(clean_rid(msg.get("mid")) or self.mid, self.host_rid)
+            lb = msg.get("lb")
+            self.lobby = lb if isinstance(lb, dict) and len(json.dumps(lb)) < 8192 else self.lobby
+            if isinstance(msg.get("f"), str):
+                self.lobby_fit = fit_dict(msg["f"])
+            x = msg.get("x")
+            self._expect = [r for r in (x if isinstance(x, list) else [])[:16] if clean_rid(r) and r != self.rid
+                            and r != self.host_rid] + [self.host_rid]
+            self._purpose, self.k = "handover", 0
+            keep, self.client = self.client, None
+            if self._make_host(listed=False):
+                self.client = keep  # until the old host has our address (see _became_host)
+                self._emit("wait", "handover")
+                if self.relay_mode:
+                    self.state = "opening"
+                else:
+                    self._became_host(now)
+            else:
+                self.client = keep  # no port free: stay joined (the old host starts it itself after a while)
+                self._purpose, self._expect = "search", []
+
+    # --- the host is gone -----------------------------------------------------------------------------------------
+    def _migrate(self, now: float) -> None:
+        gone = self.host_rid
+        succ = [e for e in self.rank if e[0] != gone]
+        ids = [e[0] for e in succ]
+        self.k = ids.index(self.rid) if self.rid in ids else len(ids)
+        self.rank = succ
+        if gone:
+            self.mid = next_mid(self.mid, gone)
+        self._gone, self._t0 = gone, now
+        if self.client is not None:
+            self.client.close()
+            self.client = None
+        self.state, self._purpose = "migrating", "migrate"
+        self._expect = [r for r in ids if r != self.rid]
+        self.note = "Host migration..."
+        if not self.relay_mode:
+            if self._finder is None:
+                self._finder = Finder(self.game_id)
+            self._finder.every = 0.25
+        self._emit("wait", "migrating")
+
+    def _tick_migrating(self, now: float) -> None:
+        waited = now - self._t0
+        if waited > MM_GIVE_UP:
+            self._fail("The host left and nobody could take over")
+            return
+        if self.relay_mode:
+            if self._ask is None and now - self._ask_t > 0.5:
+                self._ask_t = now
+                self._ask = _RelayAsk(self.via[0], {"find": self.mid, "game": self.game_id, "key": self.via[1]})
+            reply = self._ask.poll() if self._ask is not None else None
+            if reply is not None:
+                self._ask = None
+                code = as_code(str(reply.get("code") or ""))
+                if code and now >= self._bad.get(code, 0.0):
+                    self._join(code, "migrate", clean_rid(reply.get("rid")))
+                    return
+        else:
+            cards = [c for c in self._cards() if c["mid"] == self.mid and c["rid"] != self._gone]
+            if cards:
+                best = min(cards, key=lambda c: (c["k"], c["rid"]))
+                self._join(best["address"], "migrate", best["rid"])
+                return
+        if waited >= self.k * MM_STEP:
+            if self._make_host(listed=False):
+                if self.relay_mode:
+                    self.state = "opening"
+                else:
+                    self._became_host(now)
 
 
 if __name__ == "__main__":  # self-check: python -m app.arcade.net
