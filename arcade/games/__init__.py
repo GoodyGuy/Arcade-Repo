@@ -33,6 +33,7 @@ GAMES = (
     GameEntry("vanguard", "VanguardGame"),  # hero team objective shooter, bots or online
     GameEntry("breach_point", "BreachPointGame"),  # round-based plant-and-defuse tactical shooter, bots or online
     GameEntry("ashworth_hall", "AshworthHallGame"),  # lawn restoration: one web page, played in Qt's own web view
+    GameEntry("euchre", "EuchreGame"),  # trick-taking card game at a round table with three AI players
 )
 
 

@@ -1,0 +1,29 @@
+EUCHRE - where every asset comes from
+
+Everything in this game was made for it; nothing was downloaded.
+
+Models (assets/*.npz): the room, the table, the chairs and the lamp are built from simple shapes by
+assets/src/models.py (with assets/src/kit.py), run in Blender 5.3 without its window:
+
+    "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" -b --factory-startup --python models.py -- .. <preview folder>
+
+Characters (assets/parts.npz): every player, the built-in ones (Bill, Mabel, Rosa, Theo, Walt, June, Hank, Ivy)
+and the ones you make, is put together while the game runs (avatar.py) from about a hundred modules: five face
+shapes, eyes, brows, noses, mouths, ears, cheek marks, age lines, twelve hair styles, beards, hats, glasses, eight
+tops, the hands and accessories. They are built from simple shapes by assets/src/parts.py (with kit.py), also in
+Blender 5.3 without its window:
+
+    "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" -b --factory-startup --python parts.py -- ..
+
+The modules carry colour channels instead of fixed colours (skin, hair, eyes, the top's two colours, trousers,
+accessories, hat), so the game tints them with a character's own colours.
+
+Colours are vertex colours; the patterns on wood, knit, plaid, stripes, dots, wallpaper, baize and hair are drawn by the game's own
+shaders (gfx.py). No texture files are used.
+
+Cards: the 24 faces, the back, the four trump tokens and the dealer's chip are drawn by cardart.py with QPainter
+when the game starts (original designs: pips, court figures, the star-and-compass back).
+
+Sounds: all made by sounds.py from tones and noise with the arcade's audio helpers (app/arcade/audio.py).
+
+Fonts: the system's Segoe UI and Georgia, through the arcade's base.font.
