@@ -671,6 +671,22 @@ void main() {
 }
 """
 
+# Shaders Off (video.py): OpenGL 3.3 core draws nothing without a program, so "off" is this smallest one: the block's
+# picture times its block and sky light (the Fast light: no sun, no shadow map), plain fog; no water waves, no sway
+_LITE_VS = _CHUNK_VS.replace("uniform float u_fx;", "const float u_fx = 0.0;").replace(
+    "if ((flags & 4) != 0 && v > 0.5) {", "if (false) {")
+_LITE_FS = "#version 330 core\n" + _SKY_GLSL + """
+in vec2 v_uv; flat in float v_layer; in vec3 v_light; in vec3 v_rel;
+uniform sampler2DArray u_tex; uniform float u_alpha;
+out vec4 o;
+void main() {
+    vec4 c = texture(u_tex, vec3(v_uv, v_layer));
+    if (c.a < 0.35) discard;
+    o = vec4(fogged(c.rgb * v_light, v_rel), u_alpha < 0.0 ? c.a : u_alpha);
+}
+"""
+assert _LITE_VS.count("const float u_fx = 0.0;") == 1 and _LITE_VS.count("if (false) {") == 1
+
 _BOX_VS = "#version 330 core\n" + """
 layout(location = 0) in vec4 a_base; layout(location = 1) in vec4 a_pivot; layout(location = 2) in vec4 a_offs;
 layout(location = 3) in vec4 a_half; layout(location = 4) in vec4 a_tint; layout(location = 5) in vec4 a_tex0;
@@ -977,8 +993,9 @@ class Renderer:
         self.p_shadow = self._program(_SHADOW_VS, _SHADOW_FS)
         self.p_item = self._program(_ITEM_VS, _ITEM_FS)
         self.p_line = self._program(_LINE_VS, _LINE_FS)
+        self.p_lite = self._program(_LITE_VS, _LITE_FS)
         self.loc = {id(p): {} for p in (self.p_chunk, self.p_box, self.p_dot, self.p_sky, self.p_post, self.p_shadow,
-                                        self.p_item, self.p_line)}
+                                        self.p_item, self.p_line, self.p_lite)}
         # the textures
         L = layers()
         tex = QOpenGLTexture(QOpenGLTexture.Target.Target2DArray)
@@ -1214,7 +1231,7 @@ class Renderer:
                env: Env, chunks: int = 10, boxes: np.ndarray | None = None, dots: np.ndarray | None = None,
                crack: tuple | None = None, fancy: bool = True, samples: int = 4, shaders: bool = False,
                level: int | None = None, clouds: bool = True, items: list | None = None, hand: list | None = None,
-               outline: np.ndarray | None = None) -> QImage:
+               outline: np.ndarray | None = None, lite: bool = False) -> QImage:
         """One frame. ``chunks``: the render distance; ``boxes`` (n, 28) and ``dots`` (n, 8) float32 instances
         (positions relative to ``origin(eye)``); ``crack`` = (x, y, z, stage 0..9) of the block being broken.
         ``items``: held things in the world, (model key, 4 x 4 matrix to the world relative to ``origin(eye)``,
@@ -1225,13 +1242,16 @@ class Renderer:
         ``level`` (stage 4, the Graphics option; older callers give ``fancy`` and ``shaders``): 0 Fast (flat light,
         plain water, no clouds, no last pass: cheap for a laptop's graphics), 1 Fancy (the sun's light on what faces
         it, waves and the sky mirrored in water, clouds, glow and a colour grade; no shadow map), 2 Fabulous (Fancy
-        with sun shadows from a shadow map and rays from the sun)."""
+        with sun shadows from a shadow map and rays from the sun). ``lite``: Shaders Off (video.py): none of the
+        level's effects, the world drawn with the smallest program (the level still decides ``samples``)."""
         t0 = time.perf_counter()
         if level is None:
             level = 2 if shaders else (1 if fancy else 0)
         level = min(max(int(level), 0), 2)
         fancy, shaders = level >= 1 and clouds, level >= 2
         post = level >= 1
+        if lite:
+            fancy = shaders = post = False
         if self.ctx is None:
             self._init()
         elif not self.ctx.makeCurrent(self.surface):
@@ -1316,7 +1336,8 @@ class Renderer:
         f.glDepthFunc(GL_LESS)
         f.glEnable(GL_CULL_FACE)
         f.glFrontFace(GL_CW)  # the picture is drawn upside down, which turns every triangle around
-        prog = self.p_chunk
+        chunk = self.p_lite if lite else self.p_chunk  # (the uniforms the small one lacks are set to nothing)
+        prog = chunk
         common(prog)
         self.tex.bind(0)
         prog.setUniformValue1i(self._u(prog, "u_tex"), 0)
@@ -1386,7 +1407,7 @@ class Renderer:
             f.glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, len(dots))
             f.glEnable(GL_CULL_FACE)
         # water last, farthest first, seen from both sides
-        prog = self.p_chunk
+        prog = chunk
         prog.bind()
         f.glUniform1f(self._u(prog, "u_alpha"), 0.7)
         f.glEnable(GL_BLEND)

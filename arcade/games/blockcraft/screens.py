@@ -19,6 +19,7 @@ from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen, QPoly
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import gui as G
 from app.arcade.games.blockcraft import held as H
+from app.arcade.games.blockcraft.video import HINTS as VIDEO_HINTS, fps_name
 from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft.render import (LEVELS, WARM, Env, Renderer, block_box, brightness, hazard_boxes, item_boxes,
                                                 mob_boxes, set_gamma, shot_box)
@@ -142,8 +143,10 @@ class ScreensMixin:
             out.append(Widget("slider", "gamma", QRect(cx - 155, y0 + 108, 150, 20), f"Brightness: {glabel}",
                               value=gamma))
             button("clouds", cx + 5, y0 + 108, 150, f"Clouds: {'ON' if o.get('clouds', True) else 'OFF'}")
-            button("controls", cx - 100, y0 + 136, 200, "Controls...")
-            button("done", cx - 100, y0 + 168, 200, "Done")
+            button("shaders_on", cx - 155, y0 + 132, 150, f"Shaders: {'ON' if o.get('shaders_on', True) else 'OFF'}")
+            button("max_fps", cx + 5, y0 + 132, 150, f"Max Frame Rate: {fps_name(o.get('max_fps', 0))}")
+            button("controls", cx - 100, y0 + 156, 200, "Controls...")
+            button("done", cx - 100, y0 + 180, 200, "Done")
         elif scr == "menu":
             y = gh // 4 + 8
             button("back", cx - 100, y + 16, 200, "Back to Game")
@@ -259,14 +262,19 @@ class ScreensMixin:
 
     def _paint_widgets(self, p: QPainter) -> None:
         mx, my = self.mouse_gui
+        hint = None
         for wdg in self.widgets():
             hover = wdg.rect.contains(int(mx), int(my)) and wdg.enabled
+            if hover and wdg.id in VIDEO_HINTS:
+                hint = VIDEO_HINTS[wdg.id]
             if wdg.kind == "button":
                 G.draw_button(p, wdg.rect, wdg.label, hover, wdg.enabled)
             elif wdg.kind == "slider":
                 G.draw_slider(p, wdg.rect, wdg.label, max(0.0, min(1.0, wdg.value)), hover)
             elif wdg.kind == "field":
                 G.draw_field(p, wdg.rect, wdg.label, self.focus_field == wdg.id, int(time.time() * 3) % 2 == 0)
+        if hint:  # (the Video options: what Shaders Off and the frame cap do)
+            self._paint_tooltip(p, mx + 12, my - 12, hint, self.gui_size()[0])
 
     # --- splash, title, panorama, world list --------------------------------------------------------------------
 
@@ -314,7 +322,8 @@ class ScreensMixin:
                 self.renderer.pipelined = not getattr(self, "_grabbing", False)
                 img = self.renderer.render(tw, (sx, sy, sz), yaw, 13.0, 0.0, 75.0, rw, rh, env, PANO_CHUNKS,
                                            samples=4 if self.opts.get("aa", True) and level else 0, level=level,
-                                           clouds=bool(self.opts.get("clouds", True)))
+                                           clouds=bool(self.opts.get("clouds", True)),
+                                           lite=not self.opts.get("shaders_on", True))
         fade = min(1.0, (time.perf_counter() - self.title_since) / 0.8) if img is not None else 0.0
         if fade < 1.0:
             g = QLinearGradient(0, 0, 0, h)
@@ -533,7 +542,7 @@ class ScreensMixin:
         img = self.renderer.render(self.world, eye, yaw, pitch, roll, fov, rw, rh, env, chunks, boxes, dots, crack,
                                    samples=4 if self.opts.get("aa", True) and level else 0, level=level,
                                    clouds=bool(self.opts.get("clouds", True)), items=self.held_models,
-                                   hand=self.hand_list, outline=outline)
+                                   hand=self.hand_list, outline=outline, lite=not self.opts.get("shaders_on", True))
         self._blit_view(p, img)
         if self._last_paint:
             self.frame_ms = self.frame_ms * 0.85 + min((now - self._last_paint) * 1000, 250) * 0.15

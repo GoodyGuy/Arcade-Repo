@@ -24,6 +24,7 @@ from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft import sounds
 from app.arcade.games.blockcraft.chunkpool import ChunkPool
 from app.arcade.games.blockcraft.creative import CreativeMixin
+from app.arcade.games.blockcraft.video import VideoMixin, clean_video
 from app.arcade.games.blockcraft.book import BookMixin
 from app.arcade.games.blockcraft.extras import ExtrasMixin
 from app.arcade.games.blockcraft.foes import FoesMixin
@@ -44,7 +45,8 @@ PANO_SEED = 20261119  # the world turning behind the title screen
 _TITLE_SPAWN: list = []  # its start, found once (the search plans villages: about 3 s, so on the loading screen)
 PARALLEL = True  # build the world with helper processes (tests turn this off: helper threads)
 DEFAULT_OPTS = {"fov": 70, "chunks": 10, "fancy": True, "smooth": True, "res": "auto", "aa": True, "shaders": False,
-                "bob": True, "music": True, "gui": 0, "gamma": 0.5, "particles": True, "gfx": 1, "clouds": True}
+                "bob": True, "music": True, "gui": 0, "gamma": 0.5, "particles": True, "gfx": 1, "clouds": True,
+                "shaders_on": True, "max_fps": 0}  # (video.py: Shaders On / Off; Max Frame Rate, 0 Default)
 # (stage 4) "gfx": the Graphics level, 0 Fast, 1 Fancy, 2 Fabulous (render.LEVELS); "fancy" and "shaders" follow it
 # (older saves had only those two)
 RES_MODES = ("auto", "full", "half")
@@ -53,7 +55,7 @@ _thumb_cache: dict = {}
 log = logging.getLogger(__name__)
 
 
-class BlockCraftGame(CreativeMixin, RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMixin, Phase2Mixin, ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, MoreMixin, FoesMixin, PlayMixin, ArcadeGame):
+class BlockCraftGame(VideoMixin, CreativeMixin, RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMixin, Phase2Mixin, ScreensMixin, BookMixin, LifeMixin, ExtrasMixin, MoreMixin, FoesMixin, PlayMixin, ArcadeGame):
     """The game widget: menus, a world being played, and its saved worlds."""
 
     game_id = "blockcraft"
@@ -141,6 +143,7 @@ class BlockCraftGame(CreativeMixin, RulesMixin, OnlineMixin, Stage3Mixin, Stage2
             self.opts["gfx"] = 2 if self.opts.get("shaders") else (1 if self.opts.get("fancy", True) else 0)
         self.opts["gfx"] = int(min(max(int(self.opts.get("gfx", 1)), 0), 2))
         self.opts["fancy"], self.opts["shaders"] = self.opts["gfx"] >= 1, self.opts["gfx"] == 2
+        clean_video(self.opts)
         self.opts["fov"] = int(min(max(self.opts["fov"], 30), 110))
         self.opts["chunks"] = int(min(max(self.opts["chunks"], MIN_CHUNKS), MAX_CHUNKS))
         if self.opts["res"] not in RES_MODES:
@@ -573,7 +576,9 @@ class BlockCraftGame(CreativeMixin, RulesMixin, OnlineMixin, Stage3Mixin, Stage2
         elif wid == "graphics":  # (stage 4) Fast, Fancy, Fabulous, round again
             self.opts["gfx"] = (int(self.opts.get("gfx", 1)) + 1) % 3
             self.opts["fancy"], self.opts["shaders"] = self.opts["gfx"] >= 1, self.opts["gfx"] == 2
-        elif wid in ("smooth", "bob", "music", "particles", "aa", "clouds"):
+        elif wid == "max_fps":  # (video.py) Default, 30 .. 240, Unlimited, round again
+            self.next_fps()
+        elif wid in ("smooth", "bob", "music", "particles", "aa", "clouds", "shaders_on"):
             key = wid
             self.opts[key] = not self.opts.get(key, DEFAULT_OPTS.get(key, True))
             if wid == "smooth":
