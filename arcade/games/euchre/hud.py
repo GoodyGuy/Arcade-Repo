@@ -12,11 +12,11 @@ import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 
 from app.arcade.base import font
 
-from . import ai, cardart, findmatch, rules
+from . import ai, cardart, findmatch, rooms, rules
 from .scene import TABLE_Y, ease, sdir
 
 GOLD = QColor(226, 182, 92)
@@ -67,6 +67,15 @@ def suit_colour(s: int) -> QColor:
     return QColor(214, 58, 52) if rules.is_red(s) else QColor(30, 30, 34)
 
 
+TITLE_H = 784  # the title panel's height (unscaled)
+ROOM_RANDOM_BLURB = "A different place every game"
+
+
+def room_name(choice: str) -> str:
+    """A room choice as the title screen and the picker name it."""
+    return "Random" if choice == rooms.RANDOM else rooms.ROOMS[rooms.clean(choice)]["title"]
+
+
 TAG_R = 0.7  # m from the table's middle: where a seat's name tag sits in the view from above (the table's edge)
 
 
@@ -75,6 +84,7 @@ class Hud:
         self.buttons: list = []
         self.hover = ""
         self._faces: dict = {}  # (card, width) -> its picture at that size (the last-trick panel)
+        self._room_pics: dict = {}  # room id -> its picture for the picker (None: there is none)
 
     # --- buttons ---------------------------------------------------------------------------------------------------------
 
@@ -88,6 +98,9 @@ class Hud:
         hov = self.hover == b.id
         r = b.rect
         if b.kind in ("card", "area"):  # (painted by screens.py)
+            return
+        if b.kind == "roomtile":
+            self._room_tile(p, b, s, hov)
             return
         if b.kind == "swatch":
             rounded(p, r.adjusted(2 * s, 2 * s, -2 * s, -2 * s), 6 * s, QColor(b.label),
@@ -154,6 +167,8 @@ class Hud:
         scr = g.screen
         if scr == "title":
             B = self._title_buttons(g, w, h, s)
+        elif scr == "rooms":
+            B = self._rooms_buttons(g, w, h, s)
         elif scr == "online":
             B = self._online_buttons(g, w, h, s)
         elif scr == "lobby":
@@ -183,7 +198,7 @@ class Hud:
 
     def _title_buttons(self, g, w, h, s) -> list:  # noqa: ANN001
         st = g.settings
-        pw, ph = 640 * s, 730 * s
+        pw, ph = 640 * s, TITLE_H * s
         P = self._panel_rect(w, h, pw, ph)
         out = []
         x, y = P.left() + 36 * s, P.top() + 150 * s
@@ -199,6 +214,9 @@ class Hud:
         out.append(Button(QRectF(x, y, 200 * s, 42 * s), "", "Opponents", "label"))
         out.append(Button(QRectF(x + 200 * s, y, 330 * s, 42 * s), "t_do:setup",
                           opp if len(opp) <= 28 else "Choose opponents"))
+        y += 52 * s
+        out.append(Button(QRectF(x, y, 200 * s, 42 * s), "", "Room", "label"))
+        out.append(Button(QRectF(x + 200 * s, y, 330 * s, 42 * s), "rooms", room_name(st["room"])))
         y += 56 * s
         rows = [
             ("Game to", [(f"target:{t}", f"{t} points", st["target"] == t) for t in (5, 7, 10)]),
@@ -292,6 +310,8 @@ class Hud:
         if not host:
             rows = [(lab, [("", t, on) for _bid, t, on in opts]) for lab, opts in rows]
         self._rows(x, y, s, 170 * s, rows, out, seg_w = 80)
+        out.append(Button(QRectF(x, y + 4 * 46 * s, 500 * s, 36 * s), "",
+                          f"Room: {rooms.ROOMS[g.room_now()]['title']}", "label"))  # (the host's, for everybody)
         if not host:
             for b in out:
                 if b.kind == "seg":
@@ -391,6 +411,8 @@ class Hud:
                 p.fillRect(QRectF(0, 0, w, h), QColor(8, 6, 5, 120))
             if scr == "title":
                 self._title(p, g, w, h, s)
+            elif scr == "rooms":
+                self._rooms(p, g, w, h, s)
             elif scr == "online":
                 self._online(p, g, w, h, s)
             elif scr == "lobby":
@@ -416,7 +438,7 @@ class Hud:
             text(p, r, line, f, GOLD)
 
     def _title(self, p: QPainter, g, w, h, s) -> None:  # noqa: ANN001
-        P = self._panel_rect(w, h, 640 * s, 730 * s)
+        P = self._panel_rect(w, h, 640 * s, TITLE_H * s)
         rounded(p, P, 14 * s, PANEL, QPen(QColor(150, 118, 64, 200), 1.5 * s))
         text(p, QRectF(P.left(), P.top() + 24 * s, P.width(), 70 * s), "EUCHRE", serif(60 * s), GOLD, shadow=True)
         partner = g.cast.name(g.cast.chairs[1]["who"])
@@ -429,6 +451,64 @@ class Hud:
         else:
             text(p, QRectF(P.left(), P.bottom() - 46 * s, P.width(), 30 * s),
                  "Click a card to play it  ·  1-5 also play  ·  Esc pauses", font(16 * s), DIM)
+
+    # --- the room picker ------------------------------------------------------------------------------------------------
+
+    def _rooms_grid(self, w: float, h: float, s: float) -> list:
+        """The tiles' places: four across, two down (every room and "random")."""
+        tw, th, gap = 300 * s, 196 * s, 18 * s
+        cols = 4
+        ids = list(rooms.ORDER) + [rooms.RANDOM]
+        rows_n = (len(ids) + cols - 1) // cols
+        x0 = (w - (cols * tw + (cols - 1) * gap)) / 2
+        y0 = max((h - (rows_n * th + (rows_n - 1) * gap)) / 2, 120 * s)
+        return [(rid, QRectF(x0 + (i % cols) * (tw + gap), y0 + (i // cols) * (th + gap), tw, th))
+                for i, rid in enumerate(ids)]
+
+    def _rooms_buttons(self, g, w, h, s) -> list:  # noqa: ANN001
+        out = [Button(r, f"room:{rid}", room_name(rid), "roomtile", g.settings["room"] == rid)
+               for rid, r in self._rooms_grid(w, h, s)]
+        last = out[-1].rect
+        out.append(Button(QRectF(w / 2 - 80 * s, last.bottom() + 70 * s, 160 * s, 46 * s), "back", "Back"))
+        return out
+
+    def _room_pic(self, rid: str):  # noqa: ANN202
+        if rid not in self._room_pics:
+            img = QImage(str(rooms.files(rid)["thumb"])) if rid in rooms.ROOMS else QImage()
+            self._room_pics[rid] = None if img.isNull() else img
+        return self._room_pics[rid]
+
+    def _room_tile(self, p: QPainter, b: Button, s: float, hov: bool) -> None:
+        r = b.rect
+        rid = b.id.partition(":")[2]
+        pic_r = QRectF(r.left(), r.top(), r.width(), r.height() - 34 * s)
+        path = QPainterPath()
+        path.addRoundedRect(r, 10 * s, 10 * s)
+        p.save()
+        p.setClipPath(path)
+        p.fillRect(r, QColor(30, 25, 20, 245))
+        img = self._room_pic(rid)
+        if img is not None:
+            p.drawImage(pic_r, img)
+        else:  # "random" (or a room without its picture): a big question mark
+            text(p, pic_r, "?" if rid == rooms.RANDOM else "", serif(72 * s), GOLD)
+        p.fillRect(QRectF(r.left(), pic_r.bottom(), r.width(), 34 * s), QColor(20, 16, 12, 235))
+        p.restore()
+        text(p, QRectF(r.left(), pic_r.bottom(), r.width(), 34 * s), b.label, font(17 * s, b.on), GOLD if b.on else CREAM)
+        rounded(p, r, 10 * s, QColor(0, 0, 0, 0), QPen(GOLD if (b.on or hov) else QColor(120, 100, 70),
+                                                       (3.0 if b.on else 2.0 if hov else 1.2) * s))
+
+    def _rooms(self, p: QPainter, g, w, h, s) -> None:  # noqa: ANN001
+        grid = self._rooms_grid(w, h, s)
+        top = grid[0][1].top()
+        bottom = grid[-1][1].bottom()
+        P = QRectF(grid[0][1].left() - 28 * s, top - 120 * s, grid[-1][1].right() - grid[0][1].left() + 56 * s,
+                   bottom - top + 270 * s)
+        rounded(p, P, 14 * s, PANEL, QPen(QColor(150, 118, 64, 200), 1.5 * s))
+        text(p, QRectF(0, top - 104 * s, w, 60 * s), "WHERE TO PLAY", serif(44 * s), GOLD, shadow=True)
+        hov = self.hover.partition(":")[2] if self.hover.startswith("room:") else g.settings["room"]
+        blurb = ROOM_RANDOM_BLURB if hov == rooms.RANDOM else rooms.ROOMS[rooms.clean(hov)]["blurb"]
+        text(p, QRectF(0, bottom + 18 * s, w, 34 * s), blurb, font(19 * s), CREAM, shadow=True)
 
     def _online(self, p: QPainter, g, w, h, s) -> None:  # noqa: ANN001
         P = self._panel_rect(w, h, 760 * s, 700 * s)

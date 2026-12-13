@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QApplication
 from app.arcade import audio, net
 from app.arcade.base import ArcadeGame, font
 
-from . import ai, avatar, cast, findmatch, gfx, hud, online, rules, screens, sounds
+from . import ai, avatar, cast, findmatch, gfx, hud, online, rooms, rules, screens, sounds
 from .scene import Scene
 from .table import PACES, TURN_TIMES, Seat, Table, pace_of
 
@@ -34,9 +34,10 @@ ACT_PHASES = ("bid1", "bid2", "discard", "play")
 
 
 def default_settings() -> dict:
-    # pace: how quickly the computer plays (table.PACES); top: the view from above the table (this computer only)
+    # pace: how quickly the computer plays (table.PACES); top: the view from above the table (this computer only);
+    # room: where the table is (rooms.py: a room's id, or "random" for a new one each game)
     return {"name": "You", "level": "normal", "target": 10, "stick": True, "pace": "normal", "hints": True, "quality": 1,
-            "top": False}
+            "top": False, "room": rooms.DEFAULT}
 
 
 class EuchreGame(ArcadeGame):
@@ -70,6 +71,7 @@ class EuchreGame(ArcadeGame):
         self._react_until = 0.0
         self._react_n = 0
         self.saved_table: dict | None = None
+        self.room = rooms.DEFAULT  # the room played in last (or now): the chosen one, or the one "random" picked
         self.screen = "title"
         self.table: Table | None = None  # the game alone at the table (online: link.table on the host)
         self.link = None  # online.HostLink / online.ClientLink
@@ -149,6 +151,8 @@ class EuchreGame(ArcadeGame):
         st["pace"] = pace_of(st["pace"] if "pace" in sett else sett.get("fast", False))  # (old saves: "fast")
         st["quality"] = min(max(st["quality"], 0), 2)
         self.renderer.quality = st["quality"]
+        st["room"] = rooms.clean_choice(st["room"])  # (an old save has none: the parlor)
+        self.room = st["room"] if st["room"] != rooms.RANDOM else rooms.DEFAULT
         stats = data.get("stats") if isinstance(data.get("stats"), dict) else {}
         for k in ("played", "won"):
             n = stats.get(k, 0)
@@ -257,8 +261,25 @@ class EuchreGame(ArcadeGame):
         sc.bodies[2].react = (sc.t, 1 if self._react_n % 2 else -1)  # a won hand, then a lost one
         self._react_until = sc.t + 2.6
 
+    def room_now(self) -> str:
+        """Where the table is now: online, the host's room for everybody; else this computer's."""
+        link = self.link
+        if link is not None:
+            return rooms.clean(link.opts.get("room") if link.is_host else link.room)
+        if self.screen == "rooms":  # (the picker: the room under the pointer is shown behind it)
+            hov = self.hud.hover.partition(":")[2] if self.hud.hover.startswith("room:") else ""
+            if hov in rooms.ROOMS:
+                return hov
+        return self.room
+
+    def _pick_room(self) -> str:
+        """The room for a new game: the one chosen, or a new one (not the last) when the choice is "random"."""
+        self.room = rooms.pick(self.settings["room"], self.rng, self.room)
+        return self.room
+
     def new_game(self) -> None:
         st = self.settings
+        self._pick_room()
         self._leave_link()
         self.table = Table(self._seats(), st["target"], st["stick"], st["pace"], hints=st["hints"])
         self.saved_table = None
@@ -278,6 +299,7 @@ class EuchreGame(ArcadeGame):
         self.table.seats[0].name = self.settings["name"]
         self.table.seats[0].look = self.my_look()
         self.saved_table = None
+        self._pick_room()
         self._leave_link()
         self._sit(0)
 
@@ -338,6 +360,7 @@ class EuchreGame(ArcadeGame):
         link = online.HostLink(self.net_name, port=self.net_port, internet=self.net_internet, password=self.net_pass,
                                look=self.my_look(self.net_name))
         link.set_opt("pace", self.settings["pace"])  # (the host's pace is everybody's)
+        link.set_opt("room", self._pick_room())  # (and the host's room)
         if link.error:
             self.net_error = f"Could not host: {link.error}"
             link.close()
@@ -837,6 +860,13 @@ class EuchreGame(ArcadeGame):
             st["pace"] = arg
         elif kind == "top":
             self.toggle_top()
+        elif kind == "rooms":
+            self.screen = "rooms"
+        elif kind == "room":
+            st["room"] = rooms.clean_choice(arg)
+            if st["room"] != rooms.RANDOM:
+                self.room = st["room"]
+            self.screen = "title"
         elif kind == "peek":
             self.peek_click = not self.peek_click
         elif kind == "deal":
@@ -882,7 +912,7 @@ class EuchreGame(ArcadeGame):
                     self.mm.ended()  # (the lobby takes new players again; its countdown starts over)
             else:
                 self.leave_online()
-        if kind in ("lvl", "target", "quality", "stick", "pace", "hints"):
+        if kind in ("lvl", "target", "quality", "stick", "pace", "hints", "room"):
             self.progress_changed.emit()
 
     def _lobby_button(self, kind: str, arg: str) -> None:
@@ -986,7 +1016,7 @@ class EuchreGame(ArcadeGame):
             else:
                 screens.finish(self)  # (what was changed is kept: Undo and Reset are in the creator)
             return True
-        if self.screen in ("roster", "setup"):
+        if self.screen in ("roster", "setup", "rooms"):
             self.screen = "title"
             return True
         if self.screen == "online":
@@ -1128,6 +1158,7 @@ class EuchreGame(ArcadeGame):
         if not self.gl_error:
             try:
                 fr = gfx.Frame()
+                self.scene.room = self.room_now()
                 self.scene.frame(fr)
                 img = self.renderer.render(fr, w, h, dpr)
                 p.drawImage(QPointF(0, 0), img)

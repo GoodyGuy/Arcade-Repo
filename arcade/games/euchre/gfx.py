@@ -29,7 +29,7 @@ from PySide6.QtGui import QImage, QOffscreenSurface, QOpenGLContext, QOpenGLExtr
 from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFramebufferObjectFormat, QOpenGLShader,
                               QOpenGLShaderProgram, QOpenGLTexture, QOpenGLVertexArrayObject)
 
-from . import cardart
+from . import cardart, rooms
 
 log = logging.getLogger(__name__)
 F32 = np.float32
@@ -42,6 +42,9 @@ GL_RGB8, GL_R32F, GL_RGBA32F, GL_RGBA16F = 0x8051, 0x822E, 0x8814, 0x881A
 GL_TEXTURE_2D, GL_TEXTURE0, GL_LINEAR, GL_CLAMP_TO_EDGE = 0x0DE1, 0x84C0, 0x2601, 0x812F
 GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T = 0x2800, 0x2801, 0x2802, 0x2803
 GL_MAX_SAMPLES = 0x8D57
+GL_ALWAYS, GL_ONE, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA = 0x0207, 1, 0x0302, 0x0303
+PANO_EYE = 1.2  # m: where the places' panoramas were seen from (above the table's centre)
+DOME = 14.0  # m: what stands up out of a panorama's ground is laid on a dome this far out
 
 QUALITY = (
     {"name": "Low", "shadow": 1024, "samples": 0, "bloom": False, "aniso": 4.0, "taps": 4},
@@ -94,6 +97,11 @@ class Frame:
         self.fill = 1.0  # the room's fill light (ambient and bounce), x
         self.time = 0.0
         self.sources: dict = {}  # mesh key -> rows, for the players' meshes the renderer may not have yet
+        self.room = rooms.DEFAULT  # where the table is (rooms.py)
+        self.side_k = 1.0  # the side light now (a fire flickers)
+        self.fx = np.zeros((0, 8), F32)  # small moving touches: centre 3, size (<0: a bubble's ring), r, g, b, a
+        self.fx_glow = np.zeros((0, 8), F32)  # ... the same, added as light (fireflies, sparks, a beacon)
+        self.lift = 0.0  # m what hangs over the table is drawn raised (the view from above)
 
 
 # --- shaders ------------------------------------------------------------------------------------------------------------
@@ -102,7 +110,8 @@ _LIGHT = """
 uniform vec3 u_eye; uniform vec3 u_lamp; uniform vec3 u_lamp_col; uniform vec3 u_side; uniform vec3 u_side_col;
 uniform vec3 u_moon_dir; uniform vec3 u_moon_col; uniform vec3 u_amb_hi; uniform vec3 u_amb_lo; uniform vec3 u_bounce;
 uniform mat4 u_light; uniform sampler2D u_shadow; uniform float u_shadow_on; uniform float u_stx; uniform int u_taps;
-const float FAR = 4.0;
+uniform float u_far; uniform float u_point; uniform float u_spot; uniform float u_sh_floor; uniform float u_time;
+uniform sampler2D u_env; uniform float u_env_k; uniform float u_caustic; uniform float u_dapple; uniform vec4 u_fog;
 const vec2 POIS[12] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457), vec2(-0.203, 0.621),
     vec2(0.962, -0.195), vec2(0.473, -0.480), vec2(0.519, 0.767), vec2(0.185, -0.893), vec2(0.507, 0.064),
     vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598));
@@ -119,37 +128,66 @@ float shadow(vec3 p, vec3 n) {
     if (q.w <= 0.0) return 1.0;
     vec2 uv = q.xy / q.w * 0.5 + 0.5;
     if (any(lessThan(uv, vec2(0.002))) || any(greaterThan(uv, vec2(0.998)))) return 1.0;
-    float ref = (d - 0.006 - 0.012 * (1.0 - abs(dot(n, L / d)))) / FAR;
+    float ref = (d - 0.006 - 0.012 * (1.0 - abs(dot(n, L / d)))) / u_far;
     float rot = hash(gl_FragCoord.xy) * 6.2832;
     mat2 R = mat2(cos(rot), sin(rot), -sin(rot), cos(rot));
     float lit = 0.0;
     for (int i = 0; i < u_taps; i++) lit += step(ref, texture(u_shadow, uv + R * POIS[i] * u_stx * 2.6).r);
     return lit / float(u_taps);
 }
+vec2 equi(vec3 d) {  // a direction's place in a panorama (Blender's equirectangular, its top row first)
+    return vec2(0.5 + atan(d.x, -d.z) * 0.15915494, acos(clamp(d.y, -1.0, 1.0)) * 0.31830989);
+}
+float caustic(vec3 p) {  // the light under water, gathered into moving lines by the waves above
+    vec2 q = p.xz * 2.2 + p.y * 0.6;
+    float t = u_time * 0.5;
+    vec2 w = q + vec2(sin(q.y * 1.7 + t), sin(q.x * 1.3 - t * 1.2)) * 0.6;
+    w += vec2(sin(w.y * 2.3 - t * 0.7), sin(w.x * 2.1 + t * 0.9)) * 0.35;
+    float c = abs(sin(w.x * 2.4) + sin(w.y * 2.4)) * 0.5;
+    return 0.55 + 1.6 * pow(1.0 - min(c, 1.0), 5.0);
+}
+float dapple(vec3 p) {  // light through leaves
+    vec2 q = p.xz * 2.5 + vec2(u_time * 0.03, 0.0);
+    float v = vnoise(q) * 0.65 + vnoise(q * 2.3 + 5.0) * 0.35;
+    return smoothstep(0.42, 0.62, v) * 1.6;
+}
+vec3 fogged(vec3 c, vec3 p) {
+    return u_fog.w > 0.0 ? mix(c, u_fog.rgb, 1.0 - exp(-length(u_eye - p) * u_fog.w)) : c;
+}
 float spot(vec3 Ld) { return mix(0.05, 1.0, smoothstep(0.12, 0.56, Ld.y)); }  // the shade lets the light out below
-vec3 lighting(vec3 p, vec3 n, float ao, float wrap, float sh) {
+vec3 key_dir(vec3 p, out float att) {  // toward the key light, and how much of it arrives
+    if (u_point < 0.5) {  // the sun (or the moon): far away, the same everywhere
+        att = 1.0;
+        return normalize(u_lamp - vec3(0.0, 0.75, 0.0));
+    }
     vec3 L = u_lamp - p;
     float d2 = dot(L, L);
     vec3 Ld = L * inversesqrt(d2);
+    att = (u_spot > 0.5 ? spot(Ld) : 1.0) / (0.35 + d2 * 0.9);
+    return Ld;
+}
+vec3 lighting(vec3 p, vec3 n, float ao, float wrap, float sh) {
+    float att;
+    vec3 Ld = key_dir(p, att);
     float ndl = dot(n, Ld);
     float diff = max((ndl + wrap) / (1.0 + wrap), 0.0);
-    vec3 c = u_lamp_col * diff * spot(Ld) * mix(0.18, 1.0, sh) / (0.35 + d2 * 0.9);
+    vec3 c = u_lamp_col * diff * att * mix(u_sh_floor, 1.0, sh);
+    if (u_caustic > 0.0) c *= mix(1.0, caustic(p), u_caustic);
     vec3 S = u_side - p;
     float s2 = dot(S, S);
     c += u_side_col * max((dot(n, S * inversesqrt(s2)) + wrap) / (1.0 + wrap), 0.0) / (0.4 + s2 * 1.1);
-    c += u_moon_col * max(dot(n, -u_moon_dir), 0.0);
+    c += u_moon_col * max(dot(n, -u_moon_dir), 0.0) * (u_dapple > 0.0 ? mix(1.0, dapple(p), u_dapple) : 1.0);
     vec3 amb = mix(u_amb_lo, u_amb_hi, n.y * 0.5 + 0.5);
+    if (u_env_k > 0.0) amb += textureLod(u_env, equi(n), 8.5).rgb * u_env_k;  // the place's own light all round
     float near = smoothstep(1.3, 0.45, length(p.xz)) * smoothstep(1.7, 0.95, p.y) * smoothstep(0.7, 0.82, p.y);
     amb += u_bounce * max(-n.y * 0.8 + 0.2, 0.0) * near;  // the lit table throws warm light up onto faces and hands
     return c + amb * ao;
 }
 vec3 gloss(vec3 p, vec3 n, float pw, float sh) {
-    vec3 L = u_lamp - p;
-    float d2 = dot(L, L);
-    vec3 Ld = L * inversesqrt(d2);
+    float att;
+    vec3 Ld = key_dir(p, att);
     vec3 H = normalize(Ld + normalize(u_eye - p));
-    return u_lamp_col * pow(max(dot(n, H), 0.0), pw) * spot(Ld) * sh * max(dot(n, Ld), 0.0) * (pw + 8.0) / 60.0
-        / (0.35 + d2 * 0.9);
+    return u_lamp_col * pow(max(dot(n, H), 0.0), pw) * att * sh * max(dot(n, Ld), 0.0) * (pw + 8.0) / 60.0;
 }
 """
 
@@ -167,7 +205,7 @@ void main() {
 """
 _MESH_FS = "#version 330 core\n" + _LIGHT + """
 in vec3 v_pos; in vec3 v_nrm; in vec3 v_col; in vec3 v_lp; in float v_ao; flat in int v_kind;
-uniform vec3 u_tint; uniform float u_dim; uniform float u_time; uniform vec3 u_col2;
+uniform vec3 u_tint; uniform float u_dim; uniform vec3 u_col2;
 out vec4 o;
 // surface kinds (assets/src/kit.py; the two patterns of tops last)
 const int MATTE = 0, WOOD = 1, SKIN = 2, CLOTH = 3, KNIT = 4, PLAID = 5, METAL = 6, GLOW = 7, PAPER = 8, FLOOR = 9,
@@ -268,7 +306,7 @@ void main() {
     if (sp > 0.0) lit += gloss(v_pos, n, pw, sh) * sp * (k == METAL ? c * 1.5 : vec3(1.0)) * ao;
     float fres = pow(1.0 - max(dot(n, V), 0.0), 3.0);
     lit += u_moon_col * 2.0 * fres * ao * (0.4 + 0.6 * max(-n.z, 0.0));  // a rim of cool light lifts shapes off the dark
-    o = vec4(lit * u_dim, 1.0);
+    o = vec4(fogged(lit * u_dim, v_pos), 1.0);
 }
 """
 
@@ -289,7 +327,7 @@ void main() {
 """
 _CARD_FS = "#version 330 core\n" + _LIGHT + """
 in vec2 v_uv; in vec3 v_pos; flat in vec3 v_n; flat in vec4 v_info; flat in float v_even;
-uniform sampler2DArray u_cards; uniform float u_a2c; uniform float u_time;
+uniform sampler2DArray u_cards; uniform float u_a2c;
 out vec4 o;
 void main() {
     vec3 V = normalize(u_eye - v_pos);
@@ -310,7 +348,7 @@ void main() {
     lit = mix(lit, c * 1.05, v_even);  // my cards held up over the lamp (the view from above): lit evenly
     lit *= v_info.z;
     if (glow > 0.0) lit += vec3(0.5, 0.32, 0.08) * glow * smoothstep(0.06, 0.0, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y) * 1.406)) * 0.5;
-    o = vec4(lit, u_a2c > 0.5 ? t.a : 1.0);
+    o = vec4(fogged(lit, v_pos), u_a2c > 0.5 ? t.a : 1.0);
 }
 """
 
@@ -336,14 +374,111 @@ void main() {
 }
 """
 _DEPTH_FS = """#version 330 core
-in vec3 v_pos; uniform vec3 u_lamp; out vec4 o;
-void main() { o = vec4(length(v_pos - u_lamp) / 4.0, 0.0, 0.0, 1.0); }
+in vec3 v_pos; uniform vec3 u_lamp; uniform float u_far; out vec4 o;
+void main() { o = vec4(length(v_pos - u_lamp) / u_far, 0.0, 0.0, 1.0); }
 """
 _DEPTH_CARD_FS = """#version 330 core
-in vec3 v_pos; in vec2 v_uv; flat in float v_layer; uniform vec3 u_lamp; uniform sampler2DArray u_cards; out vec4 o;
+in vec3 v_pos; in vec2 v_uv; flat in float v_layer; uniform vec3 u_lamp; uniform float u_far;
+uniform sampler2DArray u_cards; out vec4 o;
 void main() {
     if (texture(u_cards, vec3(v_uv, v_layer)).a < 0.5) discard;
-    o = vec4(length(v_pos - u_lamp) / 4.0, 0.0, 0.0, 1.0);
+    o = vec4(length(v_pos - u_lamp) / u_far, 0.0, 0.0, 1.0);
+}
+"""
+
+_SKY_FS = "#version 330 core\n" + _LIGHT + """
+in vec2 v_ndc; out vec4 o;
+uniform mat4 u_ivp; uniform mat4 u_vp; uniform sampler2D u_pano; uniform float u_pano_k; uniform float u_glow;
+uniform float u_gkey; uniform float u_dome; uniform float u_cap;
+void main() {
+    // the panorama: its lower half laid on the ground, its upper on a dome, both seen from where it was made
+    vec4 a = u_ivp * vec4(v_ndc, -1.0, 1.0), b = u_ivp * vec4(v_ndc, 1.0, 1.0);
+    vec3 p0 = a.xyz / a.w, d = normalize(b.xyz / b.w - p0);
+    vec3 c0 = vec3(0.0, u_cap, 0.0);
+    vec3 oc = u_eye - c0;
+    float B = dot(oc, d), C = dot(oc, oc) - u_dome * u_dome;
+    float t = -B + sqrt(max(B * B - C, 0.0));
+    bool ground = false;
+    if (d.y < -1e-4) {
+        float tg = -u_eye.y / d.y;
+        if (tg < t) { t = tg; ground = true; }
+    }
+    vec3 hit = u_eye + d * t;
+    vec2 uv = equi(normalize(hit - c0));
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    dx.x -= floor(dx.x + 0.5);  // (no seam where the picture's two ends meet)
+    dy.x -= floor(dy.x + 0.5);
+    vec3 col = textureGrad(u_pano, uv, dx, dy).rgb * u_pano_k;
+    col *= 1.0 + u_glow * smoothstep(0.82, 1.0, max(col.r, max(col.g, col.b)));
+    float depth = 0.99995;
+    if (ground) {  // the table's and the players' shadows, and the dark under the table
+        float sh = shadow(hit, vec3(0.0, 1.0, 0.0));
+        col *= mix(1.0 - u_gkey * (1.0 - u_sh_floor), 1.0, sh);
+        col *= mix(0.55, 1.0, smoothstep(0.25, 0.95, length(hit.xz)));
+        vec4 q = u_vp * vec4(hit, 1.0);
+        depth = clamp(q.z / q.w * 0.5 + 0.5, 0.0, 0.99995);
+    }
+    gl_FragDepth = depth;
+    o = vec4(col, 1.0);
+}
+"""
+_PLACE_VS = """#version 330 core
+layout(location = 0) in vec3 a_pos; layout(location = 1) in vec3 a_nrm; layout(location = 2) in vec3 a_uvs;
+uniform mat4 u_vp; uniform float u_time; uniform float u_sway; uniform float u_lift;
+out vec3 v_pos; out vec3 v_nrm; out vec2 v_uv;
+void main() {
+    vec3 p = a_pos;
+    float s = a_uvs.z * u_sway;
+    if (s > 0.0) {  // leaves, fronds and weed move a little, each its own way
+        float ph = dot(a_pos, vec3(1.3, 0.7, 1.9));
+        p += vec3(sin(u_time * 1.1 + ph), 0.0, cos(u_time * 0.9 + ph * 1.3)) * s * 0.06
+            + vec3(sin(u_time * 2.7 + ph * 2.0), sin(u_time * 2.1 + ph), 0.0) * s * 0.012;
+    }
+    // what hangs over the table (a lantern) is raised out of the way of the view from above, as the parlor's lamp is
+    p.y += u_lift * smoothstep(1.35, 1.6, a_pos.y) * (1.0 - smoothstep(1.0, 1.4, length(a_pos.xz)));
+    v_pos = p; v_nrm = a_nrm; v_uv = vec2(a_uvs.x, 1.0 - a_uvs.y);
+    gl_Position = u_vp * vec4(p, 1.0);
+}
+"""
+_PLACE_FS = "#version 330 core\n" + _LIGHT + """
+in vec3 v_pos; in vec3 v_nrm; in vec2 v_uv; out vec4 o;
+uniform sampler2D u_bake; uniform float u_pano_k; uniform float u_glow; uniform float u_gkey;
+void main() {
+    vec3 c = texture(u_bake, v_uv).rgb * u_pano_k;  // its light, baked in Blender
+    c *= 1.0 + u_glow * smoothstep(0.82, 1.0, max(c.r, max(c.g, c.b)));
+    vec3 n = normalize(v_nrm);
+    c *= mix(1.0 - u_gkey * (1.0 - u_sh_floor), 1.0, shadow(v_pos, n));  // the table's and the players' shadows
+    float floor_ = smoothstep(0.5, 0.9, n.y) * step(v_pos.y, 0.05);
+    c *= mix(1.0, mix(0.55, 1.0, smoothstep(0.25, 0.95, length(v_pos.xz))), floor_);
+    o = vec4(fogged(c, v_pos), 1.0);
+}
+"""
+_FX_VS = """#version 330 core
+layout(location = 0) in vec4 i0; layout(location = 1) in vec4 i1;
+uniform mat4 u_vp; uniform vec3 u_R; uniform vec3 u_U;
+out vec2 v_q; out vec4 v_col; out vec3 v_pos; flat out float v_ring;
+void main() {
+    float sx = float(gl_VertexID & 1) * 2.0 - 1.0, sy = float(gl_VertexID >> 1) * 2.0 - 1.0;
+    vec3 p = i0.xyz + (u_R * sx + u_U * sy) * abs(i0.w);
+    v_q = vec2(sx, sy); v_col = i1; v_pos = p; v_ring = i0.w < 0.0 ? 1.0 : 0.0;
+    gl_Position = u_vp * vec4(p, 1.0);
+}
+"""
+_FX_FS = """#version 330 core
+in vec2 v_q; in vec4 v_col; in vec3 v_pos; flat in float v_ring; out vec4 o;
+uniform float u_add; uniform vec4 u_fog; uniform vec3 u_eye;
+void main() {
+    float d = dot(v_q, v_q);
+    if (d > 1.0) discard;
+    float a;
+    if (v_ring > 0.5)  // a bubble: a bright rim and a spark of light at its top
+        a = smoothstep(0.55, 0.95, d) * (1.0 - smoothstep(0.95, 1.0, d)) * 0.8
+            + smoothstep(0.12, 0.0, length(v_q - vec2(-0.35, 0.4))) * 0.9 + 0.06;
+    else
+        a = u_add > 0.5 ? exp(-d * 4.0) : smoothstep(1.0, 0.5, d);
+    a *= v_col.a;
+    float f = u_fog.w > 0.0 ? exp(-length(u_eye - v_pos) * u_fog.w) : 1.0;
+    o = u_add > 0.5 ? vec4(v_col.rgb * a * f, 0.0) : vec4(mix(u_fog.rgb, v_col.rgb, f), a);
 }
 """
 
@@ -464,6 +599,11 @@ class Renderer:
         self.size = (16, 16)
         # the lamp looks straight down; its distance picture covers the table and the people round it
         self.light = _look(LAMP, (0.0, -1.0, 0.0), (0.0, 0.0, -1.0), math.radians(140), 1.0, 0.05, FAR, False).astype(F32)
+        self.light_at, self.far = LAMP, FAR
+        self.room_id = ""  # the place the graphics card has (rooms.py); "" before the first frame
+        self.spec = rooms.ROOMS[rooms.DEFAULT]
+        self.place = None  # a place's things on the graphics card: (pano, bake, mesh buffer) or None (the parlor)
+        self.room_ms = 0.0  # how long the last place took to load (tests)
         self.meshes_ok = True
         self.dyn: dict = {}  # players' meshes: key -> _Buf
         self._pending: dict = {}  # key -> rows waiting for the graphics context
@@ -525,6 +665,20 @@ class Renderer:
         self.p_bright = P(_FULL_VS, _BRIGHT_FS)
         self.p_blur = P(_FULL_VS, _BLUR_FS)
         self.p_final = P(_FULL_VS, _FINAL_FS)
+        self.p_sky = P(_FULL_VS, _SKY_FS)
+        self.p_place = P(_PLACE_VS, _PLACE_FS)
+        self.p_fx = P(_FX_VS, _FX_FS)
+        self.fxbuf = _Buf()
+        self.fxbuf.vao.create()
+        self.fxbuf.vao.bind()
+        self.fxbuf.vbo.create()
+        self.fxbuf.vbo.bind()
+        for loc in range(2):
+            f.glEnableVertexAttribArray(loc)
+            self.p_fx.setAttributeBuffer(loc, GL_FLOAT, loc * 16, 4, 32)
+            f.glVertexAttribDivisor(loc, 1)
+        self.fxbuf.vao.release()
+        self.fxbuf.vbo.release()
         self.empty = QOpenGLVertexArrayObject()
         self.empty.create()
         blocks, first = [], 0
@@ -695,12 +849,102 @@ class Renderer:
                 buf.vao.destroy()
                 buf.vbo.destroy()
 
+    # --- the place --------------------------------------------------------------------------------------------------------
+
+    def _room(self, rid: str) -> None:
+        """Have the place ``rid`` on the graphics card (the context is current): its panorama, its near things and
+        their light. A place whose files are missing or broken is drawn as the parlor."""
+        rid = rooms.clean(rid)
+        if rid == self.room_id:
+            return
+        t0 = time.perf_counter()
+        self._free_room()
+        self.room_id = rid
+        spec = self.spec = rooms.ROOMS[rid]
+        key = spec["key"]
+        if key["kind"] == "sun":
+            to = np.asarray(key["dir"], float)
+            to = to / np.linalg.norm(to)
+            at = np.array([0.0, 0.75, 0.0]) + to * 8.0
+            up = (0.0, 0.0, -1.0) if abs(to[1]) < 0.95 else (1.0, 0.0, 0.0)
+            self.light = _look(at, -to, up, math.radians(26), 1.0, 3.0, 13.0, False).astype(F32)
+            self.light_at, self.far = tuple(at), 13.0
+        else:
+            at = tuple(key["pos"])
+            self.light = _look(at, (0.0, -1.0, 0.0), (0.0, 0.0, -1.0), math.radians(140), 1.0, 0.05, FAR,
+                               False).astype(F32)
+            self.light_at, self.far = at, FAR
+        if rid == rooms.DEFAULT:
+            return
+        try:
+            self.place = self._load_place(rid)
+        except Exception:  # noqa: BLE001 - a place that cannot be shown: the parlor instead, with its own light
+            log.warning("Euchre: the room %s could not be loaded", rid, exc_info=True)
+            self._free_room()
+            self.room_id = rid
+            self.spec = rooms.ROOMS[rooms.DEFAULT]
+            self.light = _look(LAMP, (0.0, -1.0, 0.0), (0.0, 0.0, -1.0), math.radians(140), 1.0, 0.05, FAR,
+                               False).astype(F32)
+            self.light_at, self.far = LAMP, FAR
+        self.room_ms = (time.perf_counter() - t0) * 1000
+
+    def _load_place(self, rid: str) -> tuple:
+        T = QOpenGLTexture
+        fs = rooms.files(rid)
+
+        def tex(path, wrap_s):  # noqa: ANN001, ANN202
+            img = QImage(str(path))
+            if img.isNull():
+                raise OSError(f"{path.name} could not be read")
+            t = T(img.convertToFormat(QImage.Format.Format_RGBA8888), T.MipMapGeneration.GenerateMipMaps)
+            t.setMinMagFilters(T.Filter.LinearMipMapLinear, T.Filter.Linear)
+            t.setWrapMode(T.CoordinateDirection.DirectionS, wrap_s)
+            t.setWrapMode(T.CoordinateDirection.DirectionT, T.WrapMode.ClampToEdge)
+            if T.hasFeature(T.Feature.AnisotropicFiltering):
+                t.setMaximumAnisotropy(8.0)
+            return t
+        pano = tex(fs["pano"], T.WrapMode.Repeat)
+        bake = tex(fs["bake"], T.WrapMode.ClampToEdge)
+        with np.load(fs["mesh"], allow_pickle=False) as z:
+            pos = z["pos"].astype(F32)
+            v = np.empty((len(pos), 9), F32)
+            v[:, 0:3] = pos
+            v[:, 3:6] = z["nrm"].astype(F32) / 127.0
+            v[:, 6:8] = z["uv"].astype(F32) / 65535.0
+            v[:, 8] = z["sway"].astype(F32) / 255.0
+        f = self.f
+        buf = _Buf()
+        buf.vao.create()
+        buf.vao.bind()
+        buf.vbo.create()
+        buf.vbo.bind()
+        raw = np.ascontiguousarray(v).tobytes()
+        buf.vbo.allocate(raw, len(raw))
+        for loc, off, size in ((0, 0, 3), (1, 12, 3), (2, 24, 3)):
+            f.glEnableVertexAttribArray(loc)
+            self.p_place.setAttributeBuffer(loc, GL_FLOAT, off, size, 36)
+        buf.vao.release()
+        buf.vbo.release()
+        buf.count = len(v)
+        return pano, bake, buf
+
+    def _free_room(self) -> None:
+        if self.place is not None:
+            pano, bake, buf = self.place
+            pano.destroy()
+            bake.destroy()
+            buf.vao.destroy()
+            buf.vbo.destroy()
+        self.place = None
+
     def close(self) -> None:
         if self.ctx is None:
             return
         try:
             if self.ctx.makeCurrent(self.surface):
-                for b in (self.mesh, self.cards, *self.dyn.values()):
+                self._free_room()
+                self.room_id = ""
+                for b in (self.mesh, self.cards, self.fxbuf, *self.dyn.values()):
                     b.vao.destroy()
                     b.vbo.destroy()
                 if self.cards_tex is not None:
@@ -724,20 +968,63 @@ class Renderer:
         f.glUniformMatrix4fv(u(prog, "u_vp"), 1, True, self.vp.reshape(-1))
         f.glUniformMatrix4fv(u(prog, "u_light"), 1, True, self.light.reshape(-1))
         f.glUniform3f(u(prog, "u_eye"), *[float(v) for v in fr.eye])
-        f.glUniform3f(u(prog, "u_lamp"), *LAMP)
-        f.glUniform3f(u(prog, "u_lamp_col"), 1.5, 1.22, 0.9)
-        f.glUniform3f(u(prog, "u_side"), *SIDE_LAMP)
-        f.glUniform3f(u(prog, "u_side_col"), 0.85, 0.52, 0.24)
-        f.glUniform3f(u(prog, "u_moon_dir"), 0.25, -0.35, 0.9)
-        f.glUniform3f(u(prog, "u_moon_col"), 0.035, 0.05, 0.085)
+        sp = self.spec
+        key, side, rim = sp["key"], sp["side"], sp["rim"]
+        f.glUniform3f(u(prog, "u_lamp"), *[float(v) for v in self.light_at])
+        f.glUniform3f(u(prog, "u_lamp_col"), *key["col"])
+        f.glUniform1f(u(prog, "u_point"), 0.0 if key["kind"] == "sun" else 1.0)
+        f.glUniform1f(u(prog, "u_spot"), 1.0 if key["kind"] == "lamp" else 0.0)
+        f.glUniform1f(u(prog, "u_sh_floor"), float(key["floor"]))
+        f.glUniform1f(u(prog, "u_far"), float(self.far))
+        f.glUniform3f(u(prog, "u_side"), *side["pos"])
+        sk = float(fr.side_k)
+        f.glUniform3f(u(prog, "u_side_col"), *[c * sk for c in side["col"]])
+        f.glUniform3f(u(prog, "u_moon_dir"), *[-float(v) for v in rim["dir"]])
+        f.glUniform3f(u(prog, "u_moon_col"), *rim["col"])
+        f.glUniform1f(u(prog, "u_dapple"), float(rim["dapple"]))
         k = float(fr.fill)
-        f.glUniform3f(u(prog, "u_amb_hi"), 0.11 * k, 0.09 * k, 0.08 * k)
-        f.glUniform3f(u(prog, "u_amb_lo"), 0.066 * k, 0.048 * k, 0.034 * k)
-        f.glUniform3f(u(prog, "u_bounce"), 0.2 * k, 0.11 * k, 0.05 * k)
+        f.glUniform3f(u(prog, "u_amb_hi"), *[c * k for c in sp["amb_hi"]])
+        f.glUniform3f(u(prog, "u_amb_lo"), *[c * k for c in sp["amb_lo"]])
+        f.glUniform3f(u(prog, "u_bounce"), *[c * k for c in sp["bounce"]])
+        on = self.place is not None
+        f.glUniform1f(u(prog, "u_env_k"), float(sp["env"]) * k if on else 0.0)
+        prog.setUniformValue1i(u(prog, "u_env"), 3)
+        f.glUniform1f(u(prog, "u_caustic"), float(sp["caustics"]))
+        f.glUniform4f(u(prog, "u_fog"), *[float(v) for v in sp["fog"]])
         f.glUniform1f(u(prog, "u_shadow_on"), 1.0 if self.shadow_fbo is not None else 0.0)
         f.glUniform1f(u(prog, "u_stx"), 1.0 / self.shadow_size)
         f.glUniform1i(u(prog, "u_taps"), QUALITY[self.quality]["taps"])
         f.glUniform1f(u(prog, "u_time"), float(fr.time))
+
+    def _place_uniforms(self, prog: QOpenGLShaderProgram) -> None:
+        f, u, sp = self.f, self._u, self.spec
+        f.glUniform1f(u(prog, "u_pano_k"), float(sp.get("pano", 1.0)))
+        f.glUniform1f(u(prog, "u_glow"), float(sp.get("glow", 0.0)))
+        f.glUniform1f(u(prog, "u_gkey"), float(sp.get("ground_key", 0.7)))
+
+    def _fx(self, rows: np.ndarray, add: bool, fr: Frame) -> None:
+        if not len(rows):
+            return
+        f, u, prog = self.f, self._u, self.p_fx
+        raw = np.ascontiguousarray(rows, F32).tobytes()
+        self.fxbuf.vbo.bind()
+        self.fxbuf.vbo.allocate(raw, len(raw))
+        self.fxbuf.vbo.release()
+        prog.bind()
+        f.glUniformMatrix4fv(u(prog, "u_vp"), 1, True, self.vp.reshape(-1))
+        f.glUniform3f(u(prog, "u_R"), *[float(v) for v in fr.R])
+        f.glUniform3f(u(prog, "u_U"), *[float(v) for v in fr.U])
+        f.glUniform3f(u(prog, "u_eye"), *[float(v) for v in fr.eye])
+        f.glUniform4f(u(prog, "u_fog"), *[float(v) for v in self.spec["fog"]])
+        f.glUniform1f(u(prog, "u_add"), 1.0 if add else 0.0)
+        f.glEnable(GL_BLEND)
+        f.glBlendFunc(GL_ONE, GL_ONE) if add else f.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        f.glDepthMask(False)
+        self.fxbuf.vao.bind()
+        f.glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, len(rows))
+        self.fxbuf.vao.release()
+        f.glDepthMask(True)
+        f.glDisable(GL_BLEND)
 
     def _meshes(self, prog: QOpenGLShaderProgram, items: list, depth: bool) -> None:
         """Items (name or key, part matrices, tint, shade[, the pattern's second colour])."""
@@ -793,6 +1080,7 @@ class Renderer:
             raise RuntimeError("Euchre lost its graphics context")
         f = self.f
         self._setup()
+        self._room(fr.room)
         self._frame_no += 1
         for key, rows in fr.sources.items():
             if key not in self.dyn and key not in self._pending:
@@ -825,13 +1113,15 @@ class Renderer:
             prog = self.p_dmesh
             prog.bind()
             f.glUniformMatrix4fv(self._u(prog, "u_vp"), 1, True, self.light.reshape(-1))
-            f.glUniform3f(self._u(prog, "u_lamp"), *LAMP)
+            f.glUniform3f(self._u(prog, "u_lamp"), *[float(v) for v in self.light_at])
+            f.glUniform1f(self._u(prog, "u_far"), float(self.far))
             self._meshes(prog, [m for m in fr.meshes if m[0] not in ("room", "lamp")], True)
             if len(cards):
                 prog = self.p_dcard
                 prog.bind()
                 f.glUniformMatrix4fv(self._u(prog, "u_vp"), 1, True, self.light.reshape(-1))
-                f.glUniform3f(self._u(prog, "u_lamp"), *LAMP)
+                f.glUniform3f(self._u(prog, "u_lamp"), *[float(v) for v in self.light_at])
+                f.glUniform1f(self._u(prog, "u_far"), float(self.far))
                 prog.setUniformValue1i(self._u(prog, "u_cards"), 2)
                 self.cards.vao.bind()
                 f.glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, len(cards))
@@ -845,10 +1135,41 @@ class Renderer:
         f.glViewport(0, 0, pw, ph)
         f.glClearColor(0.02, 0.018, 0.016, 1.0)
         f.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+        place = self.place
+        meshes = fr.meshes
+        if place is not None:  # a place: its panorama behind everything, its near things, no parlor round the table
+            pano, bake, buf = place
+            pano.bind(3)
+            bake.bind(4)
+            prog = self.p_sky
+            prog.bind()
+            self._lights(prog, fr)
+            self._place_uniforms(prog)
+            prog.setUniformValue1i(self._u(prog, "u_pano"), 3)
+            f.glUniformMatrix4fv(self._u(prog, "u_ivp"), 1, True, np.linalg.inv(self.vp).astype(F32).reshape(-1))
+            f.glUniform1f(self._u(prog, "u_dome"), DOME)
+            f.glUniform1f(self._u(prog, "u_cap"), PANO_EYE)
+            f.glDepthFunc(GL_ALWAYS)
+            self.empty.bind()
+            f.glDrawArrays(GL_TRIANGLES, 0, 3)
+            self.empty.release()
+            f.glDepthFunc(GL_LESS)
+            prog = self.p_place
+            prog.bind()
+            self._lights(prog, fr)
+            self._place_uniforms(prog)
+            prog.setUniformValue1i(self._u(prog, "u_bake"), 4)
+            f.glUniform1f(self._u(prog, "u_sway"), float(self.spec.get("sway", 1.0)))
+            f.glUniform1f(self._u(prog, "u_lift"), float(fr.lift))
+            buf.vao.bind()
+            f.glDrawArrays(GL_TRIANGLES, 0, buf.count)
+            buf.vao.release()
+            skip = ("room",) if self.spec.get("lamp") else ("room", "lamp")
+            meshes = [m for m in meshes if m[0] not in skip]
         prog = self.p_mesh
         prog.bind()
         self._lights(prog, fr)
-        self._meshes(prog, fr.meshes, False)
+        self._meshes(prog, meshes, False)
         if len(cards):
             prog = self.p_card
             prog.bind()
@@ -863,6 +1184,8 @@ class Renderer:
             self.cards.vao.release()
             f.glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE)
             f.glDepthFunc(GL_LESS)
+        self._fx(fr.fx, False, fr)
+        self._fx(fr.fx_glow, True, fr)
         f.glDisable(GL_DEPTH_TEST)
         self.fbo.release()
         QOpenGLFramebufferObject.blitFramebuffer(self.resolve, self.fbo)
@@ -902,4 +1225,4 @@ class Renderer:
         return img
 
 
-__all__ = ["FAR", "Frame", "IDENT", "LAMP", "MESHES", "QUALITY", "Renderer", "load_mesh"]
+__all__ = ["DOME", "FAR", "Frame", "IDENT", "LAMP", "MESHES", "PANO_EYE", "QUALITY", "Renderer", "load_mesh"]

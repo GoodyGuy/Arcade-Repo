@@ -28,7 +28,7 @@ import unicodedata
 
 from app.arcade import net
 
-from . import ai, avatar, rules
+from . import ai, avatar, rooms, rules
 from .rules import Euchre
 from .table import PACES, TURN_TIMES, Seat, Table
 
@@ -278,7 +278,7 @@ def clean_lobby(t) -> dict | None:  # noqa: ANN001
     return {"seats": seats, "you": _i(t.get("you"), -1, 3),
             "opts": {"target": o.get("target") if o.get("target") in rules.TARGETS else 10,
                      "stick": bool(o.get("stick", True)), "hints": bool(o.get("hints", True)),
-                     "turn": o.get("turn") if o.get("turn") in TURN_TIMES else 60}}
+                     "turn": o.get("turn") if o.get("turn") in TURN_TIMES else 60, "room": rooms.clean(o.get("room"))}}
 
 
 # --- the host -------------------------------------------------------------------------------------------------------------
@@ -300,7 +300,7 @@ class HostLink:
         self.seats: list = [{"pid": 0, "name": self.name}, {"pid": -1, "name": ""}, {"pid": -1, "name": ""},
                             {"pid": -1, "name": ""}]  # pid 0: the host itself; -1: the computer
         self.levels = ["normal"] * 4
-        self.opts = {"target": 10, "stick": True, "hints": True, "turn": 60, "pace": "normal"}
+        self.opts = {"target": 10, "stick": True, "hints": True, "turn": 60, "pace": "normal", "room": rooms.DEFAULT}
         self.looks: dict = {0: avatar.clean_look(look)}  # pid -> the character a person sent (checked)
         self.looks[0]["name"] = self.name
         self.roster: dict = {cid: avatar.built_in(cid) for cid in avatar.ROSTER_ORDER}  # the computer's choices
@@ -377,6 +377,8 @@ class HostLink:
                 self.set_level(i, ch.get("level"))
         for key in ("target", "stick", "hints", "pace"):
             self.set_opt(key, opts.get(key))
+        room = opts.get("room")
+        self.set_opt("room", rooms.pick(room) if room == rooms.RANDOM else room)
 
     def _rid_of(self, pid: int) -> str:
         return self.rid if pid == 0 else self.rids.get(pid, "") if pid > 0 else ""
@@ -395,6 +397,10 @@ class HostLink:
         return out
 
     def set_opt(self, key: str, value) -> None:  # noqa: ANN001
+        if key == "room":  # (where the table is, for everybody: a room's id; anything else, the parlor)
+            if self.table is None:
+                self.opts["room"] = rooms.clean(value)
+            return
         ok = {"target": rules.TARGETS, "turn": TURN_TIMES, "stick": (True, False), "hints": (True, False),
               "pace": PACES}
         if self.table is None and key in ok and value in ok[key]:
@@ -471,7 +477,7 @@ class HostLink:
         target = opts.get("target") if opts.get("target") in rules.TARGETS else self.opts["target"]
         if game is not None and max(game[0]) >= target:
             return False  # a finished game is not carried on
-        for key in ("target", "stick", "hints", "turn", "pace"):
+        for key in ("target", "stick", "hints", "turn", "pace", "room"):
             self.set_opt(key, opts.get(key))
         # this host sits where its matchmaking id (else its name) is, or in the first seat nobody has
         mine = next((i for i in range(4) if human[i] and self.rid and rids[i] == self.rid), -1)
@@ -714,14 +720,15 @@ class HostLink:
             seat = self.seat_of(pid)
             mirror = self.mirrors.setdefault(pid, net.Mirror())
             if self.table is None:
-                tree = {"mode": "lobby", "lobby": self.lobby(seat), "people": people, "looks": looks}
+                tree = {"mode": "lobby", "lobby": self.lobby(seat), "people": people, "looks": looks,
+                        "room": self.opts["room"]}
             else:
                 evs = [e for e in self.table.since(self.sent.get(pid, 0)) if e["k"] in _EVENT_KINDS]
                 if evs:
                     self.sent[pid] = evs[-1]["i"]
                     self._out(pid, {"t": "e", "e": evs})
                 tree = {"mode": "game", "view": self.view(seat) if seat >= 0 else None, "you": seat, "people": people,
-                        "looks": looks}
+                        "looks": looks, "room": self.opts["room"]}
             d = mirror.delta(tree)
             if d is not None:
                 self._out(pid, {"t": "s", "d": d})
@@ -767,6 +774,7 @@ class ClientLink:
         self.keep = False
         self._seat = -1
         self.people: list = []  # (name, ping) of everybody at the table, from the host
+        self.room = rooms.DEFAULT  # where the host's table is (checked: an unknown room is the parlor)
 
     @property
     def state(self) -> str:
@@ -819,6 +827,7 @@ class ClientLink:
                 return
             self.tree = tree
             self.looks = clean_looks(tree.get("looks"))
+            self.room = rooms.clean(tree.get("room"))
             raw = tree.get("people")
             if isinstance(raw, list):
                 self.people = [(clean_name(x[0]), clean(x[1], 10)) for x in raw[:8]

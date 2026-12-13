@@ -21,7 +21,7 @@ import random
 
 import numpy as np
 
-from . import rules
+from . import rooms, rules
 from .cardart import BACK, CHIP, TOKEN
 
 F32 = np.float32
@@ -39,6 +39,10 @@ HIP = (0.0, 0.54, -0.03)
 WAIST = (0.0, 0.59, -0.05)
 NECK = 0.47
 UA, FA = 0.27, 0.25
+TABLE_R = 0.62  # the table top's radius
+REACH = 0.93 * (UA + FA)  # the farthest a wrist goes from its shoulder (the elbow never locks straight)
+CLOTH = TABLE_Y + 0.009  # the table's top
+HAND_UP = 0.058  # a wrist over the table stays this far above the cloth (the hand's own thickness, and a little air)
 OV_EYE = (1.7, 1.62, -1.95)  # the camera over the table between hands (it looks at OV_AT), under the lamp's shade
 OV_AT = (0.0, 0.74, 0.1)
 OV_LIFT = 1.6  # the room's fill light at the overview (x the usual): faces turned away from the lamp still show
@@ -220,6 +224,12 @@ class Body:
         self.head = np.zeros(3)
 
 
+def _rows(*cols) -> np.ndarray:
+    """Particles as rows of eight (x, y, z, size, r, g, b, a) from columns, each an array or one value for all."""
+    n = max(np.size(c) for c in cols)
+    return np.column_stack([np.broadcast_to(np.asarray(c, F32), (n,)) for c in cols])
+
+
 class Scene:
     def __init__(self, me: int = 0) -> None:
         self.me = me
@@ -253,6 +263,9 @@ class Scene:
         self.turn = -1
         self.deal_until = 0.0
         self.mode = "play"  # or "creator": one character in the North chair, the camera turning round them
+        self.room = rooms.DEFAULT  # where the table is (rooms.py)
+        self._fx_room = ""
+        self._fx_seed: dict = {}
         self.orbit = [0.35, 0.12, 1.35, 0.3, 0.0]  # creator: yaw, pitch, distance, how far right, how high
         self.ov = 0.0  # 0 your own eyes .. 1 the view over the table (between hands)
         self.ov_goal = 0.0
@@ -488,11 +501,13 @@ class Scene:
             self.move(c, ("deck", i), dur=0.35, arc=0.03)
         # the packets, in the order they are dealt (a packet's cards close together, a pause between packets)
         at, t = 0, DEAL_START
+        packets = []  # (when it leaves the deck, to whom, how many): the dealer's hands follow them
         held = {s: 0 for s in range(4)}
         mine = list(self.hand)
         for seat, n in ev.get("packets", []):
             if not (0 <= seat < 4) or not 0 < n <= 5:
                 continue
+            packets.append((self.t + t, seat, n))
             for _ in range(n):
                 if at >= 20:
                     break
@@ -511,7 +526,8 @@ class Scene:
         up.face = int(ev.get("up", 0)) % 24
         self.pending.append((self.t + t + 0.15, up, ("up",), 0.55, 0.05))
         self.deal_until = self.t + t + 0.75
-        self.bodies[self.dealer].reach = (self.t + DEAL_START - 0.1, t - DEAL_START, "deal", None)
+        packets.append((self.t + t + 0.05, "up", 1))
+        self.bodies[self.dealer].reach = (self.t + DEAL_START - 0.45, t + 0.95 - DEAL_START, "deal", packets)
 
     def skip_deal(self) -> bool:
         """The deal finished at once (a click or Space while it runs). False when no deal is running."""
@@ -812,9 +828,67 @@ class Scene:
                     react_head = -0.3 * w
                     react_yaw = 0.25 * math.sin(u * 14.0) * w
         if reach_t is not None and reach_t[1] in ("play", "lay", "gather", "take"):
-            lean += 0.38 * math.sin(min(reach_t[0], 1.0) * math.pi)
-        # the torso: from the waist, leaning and breathing
-        T = mat4(rot_x(lean) @ np.diag([1.0, 1.0 + 0.012 * breath, 1.0 + 0.008 * breath]), WAIST)
+            lean += 0.3 * math.sin(min(reach_t[0], 1.0) * math.pi)
+        squash = np.diag([1.0, 1.0 + 0.012 * breath, 1.0 + 0.008 * breath])
+        # where the hands want to be (from the shoulders of the torso as it would sit)
+        Mt = C @ mat4(rot_x(lean) @ squash, WAIST)
+        sh = b.sh
+        S_r = (Mt @ np.array([-sh, b.sh_y, -0.005, 1.0]))[:3]
+        n_held = len(self.held(b.seat))
+        if n_held and not b.out:
+            rest_l = C @ np.array([0.03, 0.825, 0.235, 1.0])
+            rest_r = C @ np.array([-0.06, 0.815, 0.23, 1.0])
+        else:
+            rest_l = C @ np.array([0.16, TABLE_Y + 0.05, 0.24, 1.0])
+            rest_r = C @ np.array([-0.16, TABLE_Y + 0.05, 0.24, 1.0])
+        wl, wr = rest_l[:3], rest_r[:3]
+        wl = wl + CR @ np.array([0.0, 0.006 * breath, 0.0])
+        busy = 0.0  # how much the right hand is reaching (the shoulders turn toward it)
+        if reach_t is not None:
+            u, kind, what = reach_t
+            w = math.sin(min(u, 1.0) * math.pi)
+            if kind == "play" and isinstance(what, Card):
+                # the hand carries the card as far as it reaches, lets it go, and comes back
+                tp = self._trick_pose(b.seat, 0)[0]
+                if u < 0.6:
+                    wr = what.p - _n(what.p - S_r) * 0.07 + np.array([0.0, 0.012, 0.0])
+                else:
+                    goal = tp - _n(tp - S_r) * 0.07
+                    wr = goal + (wr - goal) * ease((u - 0.6) / 0.4)
+                busy = w
+            elif kind == "knock":
+                tap = C @ np.array([-0.1, TABLE_Y + 0.05, 0.27, 1.0])
+                wr = wr + (tap[:3] - wr) * min(w * 2.0, 1.0) + np.array([0.0, 0.04 * abs(math.sin(u * math.pi * 4)), 0.0])
+            elif kind in ("lay", "take", "gather"):
+                if kind == "gather":  # the near side of the trick, toward the winner
+                    spot = sdir(self.pos(b.seat)) * 0.16
+                else:
+                    spot = sdir(self.pos(self.dealer)) * 0.35
+                spot = spot + np.array([0.0, TABLE_Y + 0.05, 0.0])
+                goal = spot - _n(spot - S_r) * 0.08
+                wr = wr + (goal - wr) * w
+                busy = w
+            elif kind == "deal" and b.reach is not None:
+                t0, dur = b.reach[0], b.reach[1]
+                inn = min(ease((t - t0) / 0.45), ease((t0 + dur - t) / 0.45))
+                gl, gr = self._deal_hands(b.seat, t, what)
+                wl = wl + (gl - wl) * inn
+                wr = wr + (gr - wr) * inn
+                lean += 0.12 * inn
+                busy = 0.6 * inn
+        if b.react is not None and b.react[1] > 0 and not n_held:
+            u = (t - b.react[0]) / 2.2
+            if 0 <= u < 1:
+                wr = wr + np.array([0.0, 0.18, 0.0]) * math.sin(u * math.pi) + CR @ np.array([0.0, 0.0, -0.05]) * math.sin(u * math.pi)
+        # a far reach: the torso leans further and turns toward it, so the arm never goes past its length
+        twist = 0.0
+        if busy > 0.0:
+            loc = CR.T @ (wr - (C[:3, 3] + CR @ np.array([-sh, 0.0, 0.0])))
+            twist = max(-0.32, min(0.32, 0.4 * math.atan2(loc[0], max(loc[2], 0.05)))) * busy
+            need = float(np.linalg.norm(wr - S_r)) - REACH
+            if need > 0.0:
+                lean += min(need / (b.sh_y * 0.9), 0.32)
+        T = mat4(rot_y(twist) @ rot_x(lean) @ squash, WAIST)
         Mt = C @ T
         # where to look: whoever is playing (or the cards in their own hand)
         tgt = b.look_at
@@ -843,57 +917,87 @@ class Scene:
         b.head = (H @ np.array([0.0, 0.13, 0.0, 1.0]))[:3]
         legs = C @ mat4(np.eye(3), HIP)
         # the arms: the left holds the cards, the right helps, reaches, knocks
-        sh = b.sh
         S_l = (Mt @ np.array([sh, b.sh_y, -0.005, 1.0]))[:3]
         S_r = (Mt @ np.array([-sh, b.sh_y, -0.005, 1.0]))[:3]
-        n_held = len(self.held(b.seat))
-        if n_held and not b.out:
-            rest_l = C @ np.array([0.03, 0.825, 0.235, 1.0])
-            rest_r = C @ np.array([-0.06, 0.815, 0.23, 1.0])
-        else:
-            rest_l = C @ np.array([0.16, TABLE_Y + 0.035, 0.24, 1.0])
-            rest_r = C @ np.array([-0.16, TABLE_Y + 0.035, 0.24, 1.0])
-        wl, wr = rest_l[:3], rest_r[:3]
-        wl = wl + CR @ np.array([0.0, 0.006 * breath, 0.0])
-        if reach_t is not None:
-            u, kind, what = reach_t
-            w = math.sin(min(u, 1.0) * math.pi)
-            if kind == "play" and isinstance(what, Card):
-                # the hand carries the card until it is down, then comes back
-                if u < 0.6:
-                    goal = what.p - _n(what.p - S_r) * 0.07 + np.array([0.0, 0.012, 0.0])
-                    wr = goal
-                else:
-                    v = (u - 0.6) / 0.4
-                    goal = self._trick_pose(b.seat, 0)[0] - _n(self._trick_pose(b.seat, 0)[0] - S_r) * 0.07
-                    wr = goal + (wr - goal) * ease(v)
-            elif kind == "knock":
-                tap = C @ np.array([-0.1, TABLE_Y + 0.03, 0.27, 1.0])
-                wr = wr + (tap[:3] - wr) * min(w * 2.0, 1.0) + np.array([0.0, 0.04 * abs(math.sin(u * math.pi * 4)), 0.0])
-            elif kind in ("lay", "take", "gather"):
-                spot = sdir(self.pos(self.dealer)) * 0.35 if kind != "gather" else np.zeros(3)
-                spot = spot + np.array([0.0, TABLE_Y + 0.03, 0.0])
-                goal = spot - _n(spot - S_r) * 0.08
-                wr = wr + (goal - wr) * w
-            elif kind == "deal":
-                k_ = int(u * 8) % 4
-                spot = sdir((self.pos(self.dealer) + 1 + k_) % 4) * 0.45 + np.array([0.0, TABLE_Y + 0.08, 0.0])
-                goal = wr + (spot - wr) * 0.35
-                wr = wr + (goal - wr) * min(w * 3.0, 1.0)
-        if b.react is not None and b.react[1] > 0 and not n_held:
-            u = (t - b.react[0]) / 2.2
-            if 0 <= u < 1:
-                wr = wr + np.array([0.0, 0.18, 0.0]) * math.sin(u * math.pi) + CR @ np.array([0.0, 0.0, -0.05]) * math.sin(u * math.pi)
-        b.hands = (wl, wr)
-        lat = CR @ np.array([1.0, 0.0, 0.0])
-        fwd = CR @ np.array([0.0, 0.0, 1.0])
+        lat = Mt[:3, :3] @ np.array([1.0, 0.0, 0.0])
+        fwd = Mt[:3, :3] @ np.array([0.0, 0.0, 1.0])
+        lat, fwd = _n(lat), _n(fwd)
         mats = [legs, Mt, H]
+        hands = []
         for S, W, side in ((S_l, wl, 1.0), (S_r, wr, -1.0)):
-            pole = lat * side * 0.6 - np.array([0.0, 1.0, 0.0]) * 0.7 - fwd * 0.25
+            W, d = self._wrist(S, W)
+            pole = lat * side * 0.6 - np.array([0.0, 1.0, 0.0]) * 0.7 - fwd * 0.2
             E = self._ik(S, W, pole)
-            mats += [self._bone(S, E, lat, False), self._bone(E, W, lat, False),
-                     self._bone(W, W + (W - E) * 0.4 + np.array([0.0, -0.02, 0.0]), lat, side > 0)]
+            up = self._bone(S, E, lat, False)
+            fore = self._follow(up, E, _n(E - W))
+            hand = self._follow(fore, W, -d)
+            if side > 0:
+                hand[:3, 0] = -hand[:3, 0]
+                hand[:3, 2] = np.cross(hand[:3, 0], hand[:3, 1])
+            mats += [up, fore, hand]
+            hands.append(W)
+        b.hands = (hands[0], hands[1])
         b.mats = np.concatenate([m.astype(F32).reshape(-1) for m in mats])
+
+    def _deal_hands(self, seat: int, t: float, packets) -> tuple:  # noqa: ANN001
+        """The dealer's wrists at time t: the left holds the deck, the right takes each packet off it and sends it to
+        its player (a short push toward them and back), then turns the up-card."""
+        d = self.pos(seat)
+        deck = sdir(d) * 0.4 + np.array([0.0, TABLE_Y + 0.05, 0.0])
+        right = sright(d)
+        home_r = deck + right * 0.05 + sdir(d) * 0.05
+        home_l = deck - right * 0.07 + sdir(d) * 0.07
+        gr = home_r
+        for ts, who, n in packets or ():
+            a = ts - 0.16
+            z = ts + max(n - 1, 0) * DEAL_CARD + 0.26
+            if not a <= t <= z:
+                continue
+            bump = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - a) / (z - a))
+            if who == "up":
+                tgt = self._up_pose()[0] + np.array([0.0, 0.05, 0.0])
+                gr = home_r + (tgt - home_r) * bump
+            else:
+                to = sdir(self.pos(who)) * 0.55 + np.array([0.0, TABLE_Y + 0.05, 0.0]) - deck
+                to[1] = 0.0
+                far = 0.06 if who == seat else 0.17
+                gr = home_r + _n(to) * far * bump + np.array([0.0, 0.03 * bump, 0.0])
+            break
+        return home_l, gr
+
+    @staticmethod
+    def _wrist(S, W) -> tuple:  # noqa: ANN001
+        """A wrist goal made possible: within the arm's reach of its shoulder and, over the table, above the cloth.
+        Also the hand's direction (along the forearm, a little down, never down into the cloth)."""
+        W = np.asarray(W, float).copy()
+        if math.hypot(W[0], W[2]) < TABLE_R + 0.08:
+            W[1] = max(W[1], CLOTH + HAND_UP)
+        v = W - S
+        dist = float(np.linalg.norm(v))
+        if dist > REACH:
+            W = S + v * (REACH / dist)
+        d = _n(np.array([v[0], 0.0, v[2]])) if abs(v[0]) + abs(v[2]) > 1e-6 else np.array([0.0, 0.0, 1.0])
+        d = _n(d - np.array([0.0, 0.18, 0.0]))
+        return W, d
+
+    @staticmethod
+    def _follow(parent, at, y) -> np.ndarray:  # noqa: ANN001
+        """The next bone's frame: the parent's turned the least way that brings its axis onto ``y`` (so the forearm
+        and the hand roll with the arm and never flip)."""
+        y0 = parent[:3, 1]
+        ax = np.cross(y0, y)
+        sn = float(np.linalg.norm(ax))
+        cs = float(y0 @ y)
+        x0 = parent[:3, 0]
+        if sn > 1e-9:
+            k = ax / sn
+            x = x0 * cs + np.cross(k, x0) * sn + k * float(k @ x0) * (1.0 - cs)
+        else:
+            x = x0
+        x = _n(x - y * float(x @ y))
+        m = np.eye(4)
+        m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = x, y, np.cross(x, y), at
+        return m
 
     def _pose_fp(self, b: Body) -> None:
         """My own forearms and hands, seen from my eyes: holding my cards (else resting on the table's edge)."""
@@ -962,6 +1066,7 @@ class Scene:
         ident = np.eye(4, dtype=F32).reshape(-1)
         lamp = np.eye(4, dtype=F32)
         lamp[1, 3] = LAMP_UP * ease(self.top)  # (raised out of the way of the view from above)
+        fr.lift = float(lamp[1, 3])
         meshes = [("room", ident, (1.0, 1.0, 1.0), 1.0), ("table", ident, (1.0, 1.0, 1.0), 1.0),
                   ("lamp", lamp.reshape(-1), (1.0, 1.0, 1.0), 1.0)]
         for b in self.bodies:
@@ -1021,6 +1126,103 @@ class Scene:
         fr.eye, fr.R, fr.U, fr.F, fr.fov = self.eye, self.cam_R, self.cam_U, self.cam_F, self.fov
         fr.fill = max(1.0 + (OV_LIFT - 1.0) * self.ov, 1.0 + (TOP_LIFT - 1.0) * ease(self.top))
         fr.time = self.t
+        fr.room = self.room
+        self._touches(fr)
+
+    # --- the place's small moving touches ------------------------------------------------------------------------------
+
+    def _touches(self, fr) -> None:  # noqa: ANN001
+        """The room's light flickering (a fire, a torch) and its small moving things: bubbles, fish, fireflies, snow,
+        sparks, flames, a beacon. All from the time alone (the same moment always looks the same)."""
+        spec = rooms.ROOMS.get(self.room, rooms.ROOMS[rooms.DEFAULT])
+        t = self.t
+        fl = float(spec["side"].get("flicker", 0.0))
+        fr.side_k = 1.0 + fl * (0.45 * math.sin(t * 7.3) + 0.3 * math.sin(t * 13.1 + 1.3) + 0.25 * math.sin(t * 23.7))
+        fx = spec.get("fx", ())
+        if not fx:
+            fr.fx, fr.fx_glow = np.zeros((0, 8), F32), np.zeros((0, 8), F32)
+            return
+        if self._fx_room != self.room:
+            self._fx_room = self.room
+            r = np.random.default_rng(11)
+            self._fx_seed = {k: r.random((800, 8)) for k in ("a", "b")}
+        A, B = self._fx_seed["a"], self._fx_seed["b"]
+        soft, glow = [], []
+        if "beacon" in fx:  # a red light that blinks once every second and a half
+            on = 1.0 if (t % 1.5) < 0.18 else 0.0
+            x, y, z = spec["beacon"]
+            glow.append([[x, y, z, 0.05, 1.0 * on, 0.15 * on, 0.1 * on, 1.0]])
+            glow.append([[x, y, z, 0.32, 0.5 * on, 0.05 * on, 0.03 * on, 0.6]])
+        if "bubbles" in fx:  # rising from the sea floor in thin columns
+            n = 70
+            col = A[:n]
+            ang, rad = col[:, 0] * 2 * math.pi, 1.6 + col[:, 1] ** 0.7 * 5.0
+            speed, size = 0.3 + col[:, 2] * 0.35, 0.006 + col[:, 3] ** 2 * 0.022
+            h = (t * speed + col[:, 4] * 6.0) % 4.5
+            x = np.cos(ang) * rad + np.sin(t * 2.0 + col[:, 5] * 9) * 0.03
+            z = np.sin(ang) * rad + np.cos(t * 1.7 + col[:, 6] * 9) * 0.03
+            fade = np.clip(h / 0.3, 0, 1) * np.clip((4.5 - h) / 0.8, 0, 1)
+            soft.append(_rows(x, h, z, -size, 0.85, 0.95, 1.0, 0.75 * fade))
+        if "fish" in fx:  # small shoals circling out past the dome
+            for k in range(3):
+                cx, cz, rr, hy, sp = ((4.5, -3.0, 2.2, 1.6, 0.25), (-5.0, -1.0, 1.8, 2.4, -0.2),
+                                      (1.0, 6.0, 2.5, 1.2, 0.18))[k]
+                for j in range(14):
+                    b = B[k * 14 + j]
+                    a = t * sp + b[0] * 0.9
+                    x = cx + math.cos(a) * (rr + b[1] * 0.5)
+                    z = cz + math.sin(a) * (rr + b[1] * 0.5)
+                    y = hy + (b[2] - 0.5) * 0.5 + math.sin(t * 1.3 + b[3] * 6) * 0.05
+                    soft.append([[x, y, z, 0.035 + b[4] * 0.02, 0.62, 0.7, 0.72, 0.85]])
+        if "fireflies" in fx:  # wandering, glowing on and off
+            n = 46
+            c = A[100:100 + n]
+            ang, rad = c[:, 0] * 2 * math.pi + np.sin(t * 0.1 + c[:, 1] * 6) * 0.3, 1.4 + c[:, 2] * 5.5
+            x = np.cos(ang) * rad + np.sin(t * (0.3 + c[:, 3] * 0.4) + c[:, 4] * 9) * 0.5
+            z = np.sin(ang) * rad + np.cos(t * (0.25 + c[:, 5] * 0.4) + c[:, 6] * 9) * 0.5
+            y = 0.3 + c[:, 7] * 2.2 + np.sin(t * 0.7 + c[:, 0] * 20) * 0.25
+            b = np.clip(np.sin(t * (0.8 + c[:, 1]) + c[:, 3] * 30) * 2.5 - 1.2, 0, 1)
+            on = b > 0.01
+            x, y, z, b = x[on], y[on], z[on], b[on]
+            glow.append(_rows(x, y, z, 0.012, b, b, 0.4 * b, 1.0))
+            glow.append(_rows(x, y, z, 0.07, 0.35 * b, 0.45 * b, 0.08 * b, 0.7))
+        if "snow" in fx:  # falling all round, not under the roof
+            n = 700
+            c = np.concatenate([A, B])[:n]
+            clear = float(spec.get("snow_clear", 0.0))
+            ang, rad = c[:, 0] * 2 * math.pi, clear + 0.3 + c[:, 1] ** 0.8 * (9.0 - clear)
+            sp = 0.45 + c[:, 2] * 0.5
+            y = 5.0 - (t * sp + c[:, 3] * 5.0) % 5.0
+            x = np.cos(ang) * rad + np.sin(t * 0.7 + c[:, 4] * 9) * 0.25
+            z = np.sin(ang) * rad + np.cos(t * 0.6 + c[:, 5] * 9) * 0.25
+            a = np.clip(y / 0.4, 0, 1) * np.clip((5.0 - y) / 0.6, 0, 1) * 0.9
+            soft.append(_rows(x, y, z, 0.01 + c[:, 6] * 0.012, 0.95, 0.97, 1.0, a))
+        fire = [spec["fire"]] if "flame" in fx and spec.get("fire") is not None else []
+        torches = list(spec.get("torches", ())) if "torches" in fx else []
+        for spots, k in ((fire, 1.0), (torches, 0.45)):
+            for si, (x, y, z) in enumerate(spots):
+                for j in range(7):  # tongues of flame, each rising and fading on its own beat
+                    ph = (t * (1.6 + j * 0.23) + j * 0.37 + si * 0.5) % 1.0
+                    yy = y + ph * 0.35 * k
+                    w = (0.14 - ph * 0.1) * k
+                    xx = x + math.sin(t * 5.0 + j * 2.1) * 0.03 * k
+                    zz = z + math.cos(t * 4.3 + j * 1.7) * 0.03 * k
+                    a = (1.0 - ph) * 0.55
+                    glow.append([[xx, yy, zz, w, 1.0 * a, 0.42 * a, 0.1 * a, 1.0]])
+                glow.append([[x, y + 0.08 * k, z, 0.55 * k, 0.35, 0.14, 0.04, 0.7]])
+        if "embers" in fx and spec.get("fire") is not None:  # sparks rising off the fire
+            x0, y0, z0 = spec["fire"]
+            c = B[300:330]
+            life = 1.6 + c[:, 0] * 1.6
+            age = (t + c[:, 1] * 5.0) % life
+            u = age / life
+            x = x0 + (c[:, 2] - 0.5) * 0.3 + np.sin(t * 2 + c[:, 3] * 9) * 0.15 * u
+            z = z0 + (c[:, 4] - 0.5) * 0.3 + np.cos(t * 2 + c[:, 5] * 9) * 0.15 * u
+            y = y0 + 0.1 + age * (0.6 + c[:, 6] * 0.5)
+            a = (1.0 - u) ** 1.5
+            glow.append(_rows(x, y, z, 0.008 + c[:, 7] * 0.008, a, 0.5 * a, 0.12 * a, 1.0))
+        fr.fx = np.concatenate([np.asarray(r, F32).reshape(-1, 8) for r in soft]) if soft else np.zeros((0, 8), F32)
+        fr.fx_glow = np.concatenate([np.asarray(r, F32).reshape(-1, 8) for r in glow]) if glow else np.zeros((0, 8), F32)
 
     def take_mark(self) -> float:
         """How strongly the winning card of the trick on show is marked now (0..1): from when the last card lies

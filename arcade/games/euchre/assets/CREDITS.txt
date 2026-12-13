@@ -18,8 +18,19 @@ Blender 5.3 without its window:
 The modules carry colour channels instead of fixed colours (skin, hair, eyes, the top's two colours, trousers,
 accessories, hat), so the game tints them with a character's own colours.
 
-Colours are vertex colours; the patterns on wood, knit, plaid, stripes, dots, wallpaper, baize and hair are drawn by the game's own
-shaders (gfx.py). No texture files are used.
+Colours (except the rooms' baked textures above) are vertex colours; the patterns on wood, knit, plaid, stripes, dots, wallpaper, baize and hair are drawn by the game's own
+shaders (gfx.py). No other texture files are used.
+
+Rooms (assets/rooms/): the Moon Base, Reef Dome, Jungle Clearing, Sunset Beach, Mountain Lodge and Canyon Camp are
+original scenes built from shapes and procedural materials (noise, Voronoi, the Sky Texture) by assets/src/places.py,
+rendered with Cycles in Blender 5.3 without its window:
+
+    "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" -b --factory-startup --python places.py -- <assets folder> [rooms...] [--quick]
+
+Each room is three files: <room>.jpg, the far scenery as a 360-degree panorama; <room>_bake.jpg, the near props'
+light baked to a texture; <room>.npz, the near props' mesh. No image or model in them was downloaded: every texture
+is drawn by Blender's own procedural nodes. The pictures in the room picker (rooms/thumbs/) are the game's own
+frames, made by assets/src/room_thumbs.py. The Parlor is the original room above (models.py).
 
 Cards: the 24 faces, the back, the four trump tokens and the dealer's chip are drawn by cardart.py with QPainter
 when the game starts (original designs: pips, court figures, the star-and-compass back).
