@@ -467,6 +467,9 @@ class OnlineMixin:
 
     def net_close(self) -> None:
         """Stop hosting, or leave the game joined (the world, if one is open, goes on alone)."""
+        from app.arcade.games.blockcraft import findmatch
+
+        findmatch.stop(self)  # (a search under way, or the line for a world still loading)
         if self.hosting:
             self.host_close()
         elif self.net is not None:
@@ -477,16 +480,21 @@ class OnlineMixin:
 
     # --- hosting: opening and closing ---------------------------------------------------------------------------
 
-    def host_open(self, internet: bool = False, password: str = "", max_players: int = MAX_PLAYERS) -> bool:
-        """Open the world being played to friends. False (and ``net_error``) when the port could not be taken."""
+    def host_open(self, internet: bool = False, password: str = "", max_players: int = MAX_PLAYERS,
+                  net_host: net.Host | None = None) -> bool:
+        """Open the world being played to friends. False (and ``net_error``) when the port could not be taken.
+        ``net_host``: the line FIND MATCH opened for this world (findmatch.py), taken as it is."""
         if self.net_role or self.world is None or self.screen not in ("game", "generating"):
             return False
         self._bye_poll(True)  # (a game closed a moment ago still has the port)
         r = self.record
-        h = net.Host(GAME_ID, self.my_name(), port=self.net_port,
-                     info={"world": str(r.get("name", "World"))[:32], "mode": self.mode},
-                     max_players=max(2, min(MAX_PLAYERS, int(max_players))), password=password[:32], version=VERSION,
-                     internet=bool(internet))
+        info = {"world": str(r.get("name", "World"))[:32], "mode": self.mode}
+        if net_host is not None:
+            h, net_host.info = net_host, info
+        else:
+            h = net.Host(GAME_ID, self.my_name(), port=self.net_port, info=info,
+                         max_players=max(2, min(MAX_PLAYERS, int(max_players))), password=password[:32],
+                         version=VERSION, internet=bool(internet))
         if not h.open:
             self.net_error = h.error or "Could not open the game to friends"
             h.close()
@@ -1641,13 +1649,16 @@ class OnlineMixin:
 
     # === the joined side ==========================================================================================
 
-    def join_start(self, address: str, password: str = "") -> None:
-        """Ask to join the game at an address or with a join code (what was typed goes to net.py as it is)."""
+    def join_start(self, address: str, password: str = "", net_client: net.Client | None = None) -> None:
+        """Ask to join the game at an address or with a join code (what was typed goes to net.py as it is);
+        ``net_client``: a world FIND MATCH has joined already (findmatch.py)."""
         if self.net_role:
+            if net_client is not None:
+                net_client.close()
             return
         if self.screen in ("game", "generating"):
             self.leave_world()
-        self.net = net.Client(address, GAME_ID, self.my_name(), password=password, version=VERSION)
+        self.net = net_client or net.Client(address, GAME_ID, self.my_name(), password=password, version=VERSION)
         self.net_role, self.net_error = "join", ""
         self._hi = self._go = None
         self._waiting = False
@@ -1699,7 +1710,7 @@ class OnlineMixin:
             self._hi = self._check_hi(m)
             return
         if t == "bye":  # the host is closing the game (said before the line goes: see ``_bye``)
-            self._join_drop("The host closed the game")
+            self._join_drop("The host closed the world")
             return
         if t == "go":
             dim = m["dim"]

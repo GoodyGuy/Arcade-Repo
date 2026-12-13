@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication
 
 from app.arcade import net
 from app.arcade.games.blockcraft import blocks as B
+from app.arcade.games.blockcraft import findmatch
 from app.arcade.games.blockcraft import gui as G
 from app.arcade.games.blockcraft.life import REALM_NAMES
 from app.arcade.games.blockcraft.render import Renderer, item_boxes, layers, mob_boxes
@@ -78,6 +79,8 @@ class LobbyMixin:
         self.chat_lines: list = []  # (when, text, colour)
         self._t_find = 0.0
         self._lan_click = (0.0, -1)
+        self.mm = None  # FIND MATCH (findmatch.py): the matchmaker while it looks
+        self.mm_host = None  # ... the line it opened for this player's world, while the world loads
 
     # --- what is kept between runs ------------------------------------------------------------------------------
 
@@ -139,6 +142,7 @@ class LobbyMixin:
     # --- every frame --------------------------------------------------------------------------------------------
 
     def lobby_tick(self, _dt: float) -> None:
+        findmatch.tick(self)
         if self.screen == "multi":
             now = time.monotonic()
             if self.finder is None:
@@ -198,11 +202,13 @@ class LobbyMixin:
             button("open_world", cx - 154, gh - 28, 150, "Open to Friends", sel)
         elif page == "multi":
             top = 24
-            for i in range(min(len(self.lan), max(1, (gh - 132) // 26))):
+            for i in range(min(len(self.lan), max(1, (gh - 182) // 26))):
                 out.append(Widget("entry", f"lan:{i}", QRect(cx - 150, top + 2 + i * 26, 300, 24)))
             field("f_addr", cx - 150, gh - 94, 300)
             field("f_name", cx - 150, gh - 60, 145)
             field("f_pass", cx + 5, gh - 60, 145)
+            find = "Cancel Find Match" if findmatch.searching(self) else "Find Match"
+            button("m_find", cx - 150, gh - 130, 300, find)
             button("m_join", cx - 150, gh - 24, 96, "Join")
             button("m_host", cx - 48, gh - 24, 96, "Host a World...")
             button("m_back", cx + 54, gh - 24, 96, "Back")
@@ -264,12 +270,19 @@ class LobbyMixin:
                 self.net_fields["f_addr"] = str(self.lan[i].get("address", ""))[:_FIELD_MAX["f_addr"]]
                 if again:
                     self._join()
+        elif wid == "m_find":
+            if findmatch.searching(self):
+                findmatch.stop(self)
+            else:
+                findmatch.begin(self)
         elif wid == "m_join":
             self._join()
         elif wid == "m_host":
+            findmatch.stop(self)
             self.screen = "select"
             self.sel_world = 0 if self.worlds else -1
         elif wid == "m_back":
+            findmatch.stop(self)
             self.screen = "title"
         elif wid == "j_cancel":
             self.net_close()
@@ -302,6 +315,7 @@ class LobbyMixin:
         return True
 
     def _join(self) -> None:
+        findmatch.stop(self)  # (one way in at a time)
         addr = self.net_fields["f_addr"]
         if not addr.strip():
             self.net_error = "Type an address or a join code, or pick a game from the list"
@@ -323,6 +337,7 @@ class LobbyMixin:
     def net_escape(self) -> bool:
         page = self._page()
         if self.screen == "multi":
+            findmatch.stop(self)
             self.screen = "title"
         elif self.screen == "joining":
             self.net_close()
@@ -418,7 +433,7 @@ class LobbyMixin:
     def _paint_multi(self, p: QPainter, gw: int, gh: int) -> None:
         cx = gw // 2
         G.draw_text(p, cx, 8, "Multiplayer", align="center")
-        top, bottom = 22, gh - 108
+        top, bottom = 22, gh - 136
         p.fillRect(QRect(0, top, gw + 1, bottom - top), QColor(0, 0, 0, 140))
         mx, my = self.mouse_gui
         if not self.lan:
@@ -450,6 +465,10 @@ class LobbyMixin:
                 count = "?"
             G.draw_text(p, r.right() - 3, r.y() + 3, count, align="right")
             G.draw_text(p, r.right() - 3, r.y() + 13, _shown(g.get("address"), 24), (120, 120, 120), align="right")
+        text, colour = findmatch.status(self)
+        lines = wrap(text, 300)[:2]
+        for i, line in enumerate(lines):
+            G.draw_text(p, cx, gh - 136 - 10 * (len(lines) - i), line, colour, align="center")
         G.draw_text(p, cx - 150, gh - 104, "A friend's game: address or join code", DIM)
         G.draw_text(p, cx - 150, gh - 70, "Your name", DIM)
         G.draw_text(p, cx + 5, gh - 70, "Password", DIM)
@@ -510,7 +529,8 @@ class LobbyMixin:
             G.draw_text(p, x, y, "Password: " + ("yes" if h.password else "none"), (140, 140, 140))
         else:
             c = self.net
-            for line in wrap(f"Playing in {c.host_name or 'a friend'}'s world", lw):
+            world = _shown(c.info.get("world") if isinstance(c.info, dict) else "", 28)
+            for line in wrap(f"Playing in {c.host_name or 'a friend'}'s world" + (f" '{world}'" if world else ""), lw):
                 G.draw_text(p, x, y, line, YELLOW)
                 y += 9
             G.draw_text(p, x, y + 3, f"Ping {int(c.ping * 1000)} ms", DIM)
