@@ -1835,6 +1835,8 @@ class OnlineMixin:
             nid = _i(m["m"], 0, 1 << 40)
             self._ride_nid = nid
             if nid == 0:
+                if self.riding is not None:  # (the copy here is free again: it can be aimed at, got into again)
+                    self.riding.ridden = False
                 self.riding, self._ride_sent = None, []
                 self.ride_zoom, self._lean = 1.0, 0.0
                 if _is_place(m.get("p")):

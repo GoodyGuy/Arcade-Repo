@@ -28,6 +28,7 @@ from app.arcade.games.blockcraft import signals as SG
 from app.arcade.games.blockcraft.entities import TICK, Mob
 from app.arcade.games.blockcraft.life import realm_key
 from app.arcade.games.blockcraft.machines2 import give
+from app.arcade.games.blockcraft.play import CREATIVE_REACH, REACH, _ray_box
 from app.arcade.games.blockcraft.water2 import flow
 
 CARTS = ("cart", "chest_cart", "furnace_cart", "hopper_cart")
@@ -42,6 +43,10 @@ VMAX = 1.4  # blocks a tick (28 blocks a second)
 BOOST_TO = 0.8  # a powered rail drives a cart no faster than this
 FURNACE_TO, FUEL_TICKS = 0.35, 1800  # a furnace cart's own speed, and what a piece of coal gives it
 BOAT_ACCEL, BOAT_DRAG, BOAT_TURN = 0.02, 0.95, 4.0
+# the most a player walking into an empty vehicle gives it (blocks a tick; walking is about 0.21): a cart on its
+# rail, a boat on the water, either one on land
+PUSH_CART, PUSH_BOAT, PUSH_LAND = 0.22, 0.12, 0.04
+COAST = 0.8  # the share of its way a cart only pushed keeps each tick once the push stops: a little way, then it stands
 _RISE = ((1, 0), (-1, 0), (0, 1), (0, -1))  # the way a slope of state k rises
 _DIRS = _RISE
 _CURVE = (((0, 1), (1, 0)), ((-1, 0), (0, 1)), ((0, -1), (-1, 0)), ((1, 0), (0, -1)))
@@ -444,6 +449,13 @@ class VehicleMixin:
             if m.fuel % 6 == 0:
                 self.particles.puff(m.x, m.y + 1.3, m.z, (70, 70, 70), 1, 0.02)
         s = min(VMAX, max(0.0, s * FRICTION - DRAG))
+        if getattr(m, "shoved", 0):  # pushed by hand: it rolls a little way on, then stands
+            if s > PUSH_CART * 1.25 or b in POWER or u[1] or m.fuel > 0:
+                m.shoved = 0  # (a slope, a powered rail or its own fire has it now)
+            elif m.shoved != self.tick_count + 1:
+                s = s * COAST if s > 0.004 else 0.0
+                if s == 0.0:
+                    m.shoved = 0
         t = m.t + s
         for _ in range(4):
             if t <= n:
@@ -608,7 +620,67 @@ class VehicleMixin:
 
     # --- every tick -------------------------------------------------------------------------------------------------
 
+    def _stride(self) -> tuple:
+        """How the player in hand is walking (blocks a tick): from the last two places they were seen at, so the same
+        for a joined player, whose place comes over the network a few ticks at a time, as for the one at the keys."""
+        p, now = self.player, self.tick_count
+        memo = self.__dict__.setdefault("_strides", {})
+        if len(memo) > 64:
+            memo.clear()
+        x, z, seen, vx, vz, last = memo.get(id(p), (p.x, p.z, now, 0.0, 0.0, now - 1))
+        if last == now:
+            return vx, vz
+        if p.x != x or p.z != z:
+            gap = max(1, now - seen)
+            vx, vz = (p.x - x) / gap, (p.z - z) / gap
+            if gap > 6 or math.hypot(p.x - x, p.z - z) > 2.0 or math.hypot(vx, vz) > 0.6:
+                vx = vz = 0.0  # (a jump: a teleport, a respawn; or the first step from a stand, too soon to tell)
+            x, z, seen = p.x, p.z, now
+        elif now - seen > 6:
+            vx = vz = 0.0  # (not seen to move for a while: standing)
+        memo[id(p)] = (x, z, seen, vx, vz, now)
+        return vx, vz
+
+    def _nudge(self, m: Mob, vx: float, vz: float) -> None:
+        """A player walking into an empty vehicle pushes it gently: a cart along its rail (the push laid on the track),
+        a boat over the water; on land a boat, or a cart off the rails, hardly moves. Standing against it does not."""
+        p = self.player
+        if self.riding is not None or m.rider2 is not None or getattr(self, "joined", False):
+            return
+        hw = (p.width + m.width) / 2
+        dx, dz = m.x - p.x, m.z - p.z
+        if abs(dx) >= hw or abs(dz) >= hw or p.y >= m.y + m.height or p.y + p.height <= m.y:
+            return
+        if vx * (dx + vx * 4) + vz * (dz + vz * 4) <= 0:
+            return  # (going away from it: it was not ahead of them a few ticks ago, when a joined player last showed)
+        get = self.world.get
+        b = get(*m.rail) if m.kind in CARTS and m.rail is not None else 0
+        if b in ENDS:
+            _a, u, n = path(m.rail, b, m.to)
+            flat = math.hypot(u[0], u[2])
+            if flat < 1e-6:
+                return
+            push = max(-PUSH_CART, min(PUSH_CART, (vx * u[0] + vz * u[2]) / flat))
+            s = m.speed
+            if (push > 0 and s < push) or (push < 0 and s > push):
+                s += (push - s) * 0.5
+                if s < 0:  # pushed back the way it came
+                    m.to, m.t, s = 1 - m.to, n - m.t, -s
+                m.speed = s
+            if abs(push) > 0.01:
+                m.shoved = self.tick_count + 1  # (still leaning on it: it does not slow as one let go of)
+            return
+        sp = math.hypot(vx, vz)
+        afloat = m.kind in BOATS and B.FLUID[get(math.floor(m.x), math.floor(m.y + 0.3), math.floor(m.z))]
+        want = min(sp, PUSH_BOAT if afloat else PUSH_LAND)
+        ux, uz = vx / sp, vz / sp
+        along = m.vx * ux + m.vz * uz
+        if along < want:
+            m.vx += ux * (want - along) * 0.5
+            m.vz += uz * (want - along) * 0.5
+
     def _mob_tick(self) -> None:
+        stride = self._stride() if self.player is not None else (0.0, 0.0)
         mine = [m for m in self.mobs if m.kind in VEHICLES]
         if not mine:
             super()._mob_tick()
@@ -629,6 +701,8 @@ class VehicleMixin:
             if not m.ridden:
                 m.remember()
                 m.age += TICK
+                if abs(stride[0]) + abs(stride[1]) > 0.01:  # (walking: a shuffle on the spot pushes nothing)
+                    self._nudge(m, *stride)
                 if m.kind in BOATS:
                     self._boat_tick(m)
                 else:
@@ -735,6 +809,63 @@ class VehicleMixin:
                 return True
             return item in B.BOATS or (self.target is not None and self.world.get(*self.target[0]) in ENDS)
         return super().use_special(fresh)
+
+    def _update_target(self) -> None:
+        """A vehicle is aimed at as far off as a block, and ahead of the rail it stands in: a rail is flat, so the
+        cell (its own, or the next one the eye looks over) does not hide what is in it."""
+        super()._update_target()
+        t = self.target
+        if t is not None and self.world.get(*t[0]) not in ENDS and not any(m.kind in VEHICLES for m in self.mobs):
+            return
+        eye, d = self.eye(), self.look_dir()
+        reach = CREATIVE_REACH if self.creative else REACH
+        best = self._rail_sight(eye, d, reach)
+        near = 5.0 if self.creative else 3.0
+        found = None
+        for m in self.mobs:
+            if m.dead or m.ridden:
+                continue
+            h = _ray_box(eye, d, m.box())
+            if h is not None and h < min(best, reach if m.kind in VEHICLES else near):
+                best, found = h, m
+        self.target_mob = found
+
+    def _rail_sight(self, eye: tuple, d: tuple, reach: float) -> float:
+        """How far the eye sees along a ray: to the first block, where a rail counts only as the flat thing it is."""
+        get, gone, o = self.world.get, 0.0, eye
+        for _ in range(8):
+            hit = self.world.raycast(o, d, reach - gone)
+            if hit is None:
+                return reach
+            (x, y, z), _n, t = hit
+            b = get(x, y, z)
+            if b not in ENDS:
+                return gone + t
+            h = _ray_box(o, d, [x, y, z, x + 1, y + (0.5 if any(e[1] for e in ENDS[b]) else 0.125), z + 1])
+            if h is not None:
+                return gone + h
+            out = min(((c + (d[k] > 0) - o[k]) / d[k] for k, c in enumerate((x, y, z)) if abs(d[k]) > 1e-9))
+            gone += out + 1e-4
+            o = (eye[0] + d[0] * gone, eye[1] + d[1] * gone, eye[2] + d[2] * gone)
+        return gone
+
+    def feeds_mob(self, item: int) -> bool:
+        m = self.target_mob  # a vehicle looked at: the use button is for it (in you get), not for eating what is held
+        return (m is not None and m.kind in VEHICLES and not m.dead) or super().feeds_mob(item)
+
+    def vehicle_hint(self, m: Mob) -> str:
+        """The line under the crosshair while it is on a vehicle: what the use button does with that one."""
+        if m.kind not in VEHICLES:
+            return ""
+        if m.kind in ("chest_cart", "hopper_cart"):
+            return "Right-click to open"
+        if m.kind == "furnace_cart":
+            return "Right-click with coal to start it"
+        if m.kind == "cart" and getattr(m, "rider2", None) is not None:  # (a joined player's copy does not know)
+            return "Right-click to let it out"
+        if m.kind == "chest_boat":
+            return "Right-click to get in, Shift-right-click to open"
+        return "Right-click to get in"
 
     def use_mob(self, m: Mob, fresh: bool) -> bool:
         if m.kind not in VEHICLES:

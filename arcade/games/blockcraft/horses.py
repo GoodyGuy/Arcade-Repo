@@ -471,6 +471,10 @@ class HorseMixin:
         t = self.target_mob
         if t is not None and t.kind in MOUNTS and not t.dead and self.overlay is None:
             G.draw_text(p, cx, gh // 2 + 10, stats_line(t), (230, 230, 230), align="center")
+        elif t is not None and not t.dead and self.overlay is None and m is None:
+            hint = self.vehicle_hint(t)  # (a cart or a boat: how to get in, or open it: vehicles.py)
+            if hint:
+                G.draw_text(p, cx, gh // 2 + 10, hint, (230, 230, 230), align="center")
 
     def more_tick(self) -> None:
         super().more_tick()

@@ -536,8 +536,8 @@ class ScreensMixin:
         if not self.hide_hud:
             self._hand_models()
         outline = None
-        if self.target is not None and self.overlay is None and not self.hide_hud:
-            pos = self.target[0]
+        if self.target is not None and self.target_mob is None and self.overlay is None and not self.hide_hud:
+            pos = self.target[0]  # (not while a creature or a vehicle is aimed at: the hand is for that, not the block)
             outline = H.outline_segments(self.world.get(*pos), pos, Renderer.origin(eye))
         img = self.renderer.render(self.world, eye, yaw, pitch, roll, fov, rw, rh, env, chunks, boxes, dots, crack,
                                    samples=4 if self.opts.get("aa", True) and level else 0, level=level,
