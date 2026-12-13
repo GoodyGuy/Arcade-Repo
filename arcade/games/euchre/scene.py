@@ -48,6 +48,16 @@ FP_GRIP = (0.14, 0.065, -0.012)  # my hands on my fan: wrist along the outer car
 FP_ELBOW = (0.2, 0.25, 1.0)  # my elbows from my wrists while I hold the fan: back, down and out (the sleeves show)
 FP_HAND = 0.85  # my own hands a little smaller (so near the eyes, the full size hides the cards)
 OV_BODY = 0.35  # how far the camera has left your eyes before your whole body is drawn (before, it is inside your head)
+# the view from straight above the table (V): your cards stay at the bottom of the picture, in front of the camera
+TOP_EYE = (0.0, 2.37, 0.24)
+TOP_F = (0.0, -1.0, -0.02)  # (a hair off straight down: "up" on the screen is the far side of the table)
+TOP_FOV = math.radians(60.0)
+TOP_GROW = 0.45  # cards on the table are drawn this much larger again, seen from up there
+TOP_LIFT = 1.25  # the room's fill light from above (x the usual)
+LAMP_UP = 1.25  # m the lamp is drawn raised from above, out of the way (its light stays where it is)
+# the deal: the packets go round the table one after another, 3-2 then 2-3 (rules.py), as at a real table
+DEAL_START, DEAL_CARD, DEAL_PACKET, DEAL_FLY = 0.6, 0.08, 0.42, 0.5
+TRICK_HOLD = 1.6  # s a finished trick lies there, its last card down and the winner's marked, before it is gathered
 CREATOR_AT = np.array([0.0, 1.02, -CHAIR_R])  # what the creator's camera turns round: the North chair's sitter
 
 
@@ -246,6 +256,12 @@ class Scene:
         self.orbit = [0.35, 0.12, 1.35, 0.3, 0.0]  # creator: yaw, pitch, distance, how far right, how high
         self.ov = 0.0  # 0 your own eyes .. 1 the view over the table (between hands)
         self.ov_goal = 0.0
+        self.top = 0.0  # 0 your own eyes .. 1 straight above the table (the player's choice)
+        self.top_goal = 0.0
+        self.fov = FOV
+        self.pending: list = []  # (when, card, slot, duration, arc): moves that wait for the card to land first
+        self.take: tuple | None = None  # the trick being shown: (winner, its card, when it lay still, when gathered)
+        self.gather_end = 0.0
         self.sources: dict = {}  # mesh key -> rows (gfx uploads the ones it lacks)
         self.fp_R, self.fp_U, self.fp_F = self.cam_R, self.cam_U, self.cam_F
         self.fp_eye = np.array(EYE)
@@ -304,7 +320,12 @@ class Scene:
     def _trick_pose(self, seat: int, order: int) -> tuple:
         d = self.pos(seat)
         p = sdir(d) * 0.19 + np.array([0.0, TABLE_Y + 0.0012 * (order + 1), 0.0])
-        return flat(p, -sdir(d), True, self.trick_jitter[seat])
+        turn = self.trick_jitter[seat]
+        if self.top > 0.0:  # from above, every card turns to read the right way up for you
+            u = -sdir(d)
+            a = (math.pi - math.atan2(u[0], u[2]) + math.pi) % (2 * math.pi) - math.pi
+            turn += (a - turn) * ease(self.top)
+        return flat(p, -sdir(d), True, turn)
 
     def _won_pose(self, seat: int, k: int, j: int) -> tuple:
         d = self.pos(seat)
@@ -400,6 +421,8 @@ class Scene:
         """One event, as the table told it (``view``: this seat's view after it)."""
         k = ev.get("k")
         self.serial = max(self.serial, int(ev.get("i", 0) or 0))
+        if k in ("turn_down", "pickup", "discard", "play_start"):
+            self._flush(True)  # (a deal's flights still waiting start now, so this event's moves come after them)
         if k == "deal":
             self._deal(ev, view)
         elif k == "bid":
@@ -444,7 +467,7 @@ class Scene:
             team = ev.get("team", -1)
             for b in self.bodies:
                 if b.seat != self.me and team in (0, 1):
-                    b.react = (self.t + 0.6, 1 if rules.team(b.seat) == team else -1)
+                    b.react = (max(self.t + 0.6, self.gather_end), 1 if rules.team(b.seat) == team else -1)
 
 
     def _deal(self, ev: dict, view: dict) -> None:
@@ -456,13 +479,15 @@ class Scene:
             b.out, b.dim, b.react = False, 1.0, None
         self.trick_jitter = [self.rng.uniform(-0.25, 0.25) for _ in range(4)]
         self.hand = self.order(view.get("hand", []))
+        self._flush(True)
+        self.take = None
         for i, c in enumerate(self.cards):
             c.face = BACK
             c.glow = 0.0
             c.dim = 1.0
             self.move(c, ("deck", i), dur=0.35, arc=0.03)
-        # the packets, in the order they are dealt
-        at, t = 0, 0.45
+        # the packets, in the order they are dealt (a packet's cards close together, a pause between packets)
+        at, t = 0, DEAL_START
         held = {s: 0 for s in range(4)}
         mine = list(self.hand)
         for seat, n in ev.get("packets", []):
@@ -474,18 +499,30 @@ class Scene:
                 c = self.cards[23 - at]
                 if seat == self.me and mine:
                     c.face = mine.pop(0)
-                self.move(c, ("hand", seat, held[seat], 5), delay=t, dur=0.38, arc=0.08)
+                # (queued, not delayed: a delayed move would leave from where the card lies now, not from the deck)
+                self.pending.append((self.t + t, c, ("hand", seat, held[seat], 5), DEAL_FLY, 0.08))
                 held[seat] += 1
                 at += 1
-                t += 0.035
-            t += 0.1
-        for i in range(4):
-            self.move(self.cards[3 - i], ("kitty", i), delay=0.05, dur=0.3, arc=0.0)
+                t += DEAL_CARD
+            t += DEAL_PACKET
+        for i in range(4):  # what is left of the deck is the kitty, its top card turned up
+            self.pending.append((self.t + t - 0.2, self.cards[3 - i], ("kitty", i), 0.3, 0.0))
         up = self.cards[0]
         up.face = int(ev.get("up", 0)) % 24
-        self.move(up, ("up",), delay=t + 0.1, dur=0.45, arc=0.05)
-        self.deal_until = self.t + t + 0.55
-        self.bodies[self.dealer].reach = (self.t + 0.4, t - 0.3, "deal", None)
+        self.pending.append((self.t + t + 0.15, up, ("up",), 0.55, 0.05))
+        self.deal_until = self.t + t + 0.75
+        self.bodies[self.dealer].reach = (self.t + DEAL_START - 0.1, t - DEAL_START, "deal", None)
+
+    def skip_deal(self) -> bool:
+        """The deal finished at once (a click or Space while it runs). False when no deal is running."""
+        if self.t >= self.deal_until:
+            return False
+        self._flush(True)
+        for c in self.cards:
+            c.dur = 0.0  # (each card is put in its place on the next update)
+        self.bodies[self.dealer].reach = None
+        self.deal_until = self.t
+        return True
 
     def _restack_kitty(self) -> None:
         ks = [c for c in self.cards if c.slot[0] == "kitty"]
@@ -540,6 +577,7 @@ class Scene:
         pick.face = card
         pick.glow = 0.0
         pick.dim = 1.0
+        self._flush(True)  # (events came in a rush: the last trick goes to its winner first)
         order = sum(1 for c in self.cards if c.slot[0] == "trick")
         if seat == self.me:
             self.hand = self.order(view.get("hand", [f for f in self.hand if f != card]))
@@ -554,17 +592,39 @@ class Scene:
         win = int(ev.get("winner", -1))
         if not 0 <= win < 4:
             return
+        self._flush(True)
         k = self.won_n[win]
         self.won_n[win] += 1
         trick = [c for c in self.cards if c.slot[0] == "trick"]
         trick.sort(key=lambda c: c.slot[2])
+        # the last card lands first; the trick lies there a moment, the winner's card marked, then it is gathered
+        land = max([c.t0 + c.dur for c in trick] + [self.t])
+        start = land + TRICK_HOLD
         for j, c in enumerate(trick):
-            self.move(c, ("won", win, k, j), delay=1.05 + j * 0.03, dur=0.45, arc=0.03)
+            self.pending.append((start + j * 0.03, c, ("won", win, k, j), 0.45, 0.03))
+        self.gather_end = start + 0.45 + 0.03 * len(trick)
+        self.take = (win, next((c for c in trick if c.slot[1] == win), None), land, start)
         if win != self.me:
-            self.bodies[win].reach = (self.t + 0.95, 0.7, "gather", None)
+            self.bodies[win].reach = (start - 0.1, 0.7, "gather", None)
+
+    def _flush(self, everything: bool = False) -> None:
+        """Start the waiting moves whose time has come (or all of them now)."""
+        due = [m for m in self.pending if everything or m[0] <= self.t]
+        if not due:
+            return
+        self.pending = [m for m in self.pending if m not in due]
+        for _when, c, slot, dur, arc in due:
+            self.move(c, slot, dur=dur, arc=arc)
+
+    def trick_now(self) -> list:
+        """The cards lying in the middle now: (seat, card) in the order played."""
+        out = sorted((c for c in self.cards if c.slot[0] == "trick"), key=lambda c: c.slot[2])
+        return [(c.slot[1], c) for c in out]
 
     def check(self, view: dict) -> None:
         """If what is drawn and the view disagree (a missed event), lay everything out again from the view."""
+        if any(m[2][0] == "hand" for m in self.pending):
+            return  # (the deal is still handing cards out: they are not in the hands yet)
         try:
             counts = list(view.get("counts", []))
             if len(counts) != 4:
@@ -587,6 +647,8 @@ class Scene:
         self.trump, self.maker, self.out = view.get("trump", -1), view.get("maker", -1), view.get("out", -1)
         self.alone = bool(view.get("alone"))
         self.turn = view.get("turn", -1)
+        self.pending.clear()
+        self.take = None
         self.hand = self.order(view.get("hand", [])) if self.me != self.out else []
         for b in self.bodies:
             b.out = b.seat == self.out
@@ -650,6 +712,16 @@ class Scene:
             e = ease(self.ov)
             eye = eye + (np.array(OV_EYE) - eye) * e
             F = _n(F + (_n(np.array(OV_AT) - np.array(OV_EYE)) - F) * e)
+        self.fov = FOV
+        if self.top > 1e-3 and self.mode != "creator":  # up over the table; my cards come along in front of me
+            e = ease(self.top)
+            eye = eye + (np.array(TOP_EYE) - eye) * e
+            F = _n(F + (_n(np.array(TOP_F)) - F) * e)
+            self.fov = FOV + (TOP_FOV - FOV) * e
+            self.fp_eye = self.fp_eye + (eye - self.fp_eye) * e
+            self.fp_F = _n(self.fp_F + (F - self.fp_F) * e)
+            self.fp_R = _n(np.cross(self.fp_F, [0.0, 1.0, 0.0]))
+            self.fp_U = np.cross(self.fp_R, self.fp_F)
         self.cam_F = F
         self.cam_R = _n(np.cross(F, [0.0, 1.0, 0.0]))
         self.cam_U = np.cross(self.cam_R, F)
@@ -669,10 +741,15 @@ class Scene:
             self.look[i] += (self.look_goal[i] - self.look[i]) * k
         step = dt / 1.3
         self.ov = min(self.ov + step, self.ov_goal) if self.ov < self.ov_goal else max(self.ov - step, self.ov_goal)
+        step = dt / 0.9
+        self.top = min(self.top + step, self.top_goal) if self.top < self.top_goal else max(self.top - step,
+                                                                                               self.top_goal)
         self._camera()
+        self._flush()
         grow = min(1.0, dt * 7.0)
+        big = TABLE_SCALE + TOP_GROW * ease(self.top)
         for c in self.cards:
-            c.size += ((1.0 if c.slot[0] == "hand" else TABLE_SCALE) - c.size) * grow
+            c.size += ((1.0 if c.slot[0] == "hand" else big) - c.size) * grow
             target_p, target_q = self.pose_of(c.slot)
             if c.dur <= 0 or self.t >= c.t0 + c.dur:
                 if c.slot[0] == "hand" and c.slot[1] == self.me:  # my own cards follow softly (the hover lift)
@@ -691,10 +768,14 @@ class Scene:
         for b in self.bodies:
             if self.mode == "creator" and self.pos(b.seat) != 2:
                 continue
-            if b.seat != self.me or self.ov > OV_BODY:
+            if b.seat != self.me or self.away() > OV_BODY:
                 self._pose(b)
             else:
                 self._pose_fp(b)
+
+    def away(self) -> float:
+        """How far the camera has left my eyes (the overview between hands, or the view from above)."""
+        return max(self.ov, self.top)
 
     # --- a player's body ---------------------------------------------------------------------------------------------------
 
@@ -737,7 +818,7 @@ class Scene:
         Mt = C @ T
         # where to look: whoever is playing (or the cards in their own hand)
         tgt = b.look_at
-        if self.turn == b.seat and not b.out:
+        if self.turn == b.seat and not b.out or b.seat == self.me and self.top > 0.0:  # (me, from above: at my hands)
             tgt = Mt[:3, :3] @ np.array([0.0, 0.32, 0.3]) + Mt[:3, 3]
         elif 0 <= self.turn < 4:
             tgt = sdir(self.pos(self.turn)) * 0.95 + np.array([0.0, 1.1, 0.0])
@@ -879,13 +960,15 @@ class Scene:
 
     def frame(self, fr) -> None:  # noqa: ANN001 - gfx.Frame
         ident = np.eye(4, dtype=F32).reshape(-1)
+        lamp = np.eye(4, dtype=F32)
+        lamp[1, 3] = LAMP_UP * ease(self.top)  # (raised out of the way of the view from above)
         meshes = [("room", ident, (1.0, 1.0, 1.0), 1.0), ("table", ident, (1.0, 1.0, 1.0), 1.0),
-                  ("lamp", ident, (1.0, 1.0, 1.0), 1.0)]
+                  ("lamp", lamp.reshape(-1), (1.0, 1.0, 1.0), 1.0)]
         for b in self.bodies:
             d = self.pos(b.seat)
             if self.mode == "creator" and d != 2 or not b.key:
                 continue
-            if b.seat == self.me and self.ov <= OV_BODY:
+            if b.seat == self.me and self.away() <= OV_BODY:
                 meshes.append((b.fp, b.mats, (1.0, 1.0, 1.0), 1.0, b.col2))
                 continue
             meshes.append(("chair", chair_mat(d).astype(F32).reshape(-1), (1.0, 1.0, 1.0), 1.0))
@@ -896,20 +979,31 @@ class Scene:
         rows = []
         legal_on = bool(self.legal)
         mine = [c for c in self.cards if c.slot[0] == "hand" and c.slot[1] == self.me]
+        lit_flat = ease(self.top)  # my cards seen from above are over the lamp: lit evenly instead
+        won = self.take_mark()
         for c in self.cards:
             r, u, n = axes(c.q)
             bright = c.dim
             glow = 0.0
+            p = c.p
+            flat_ = 0.0
             if c in mine:
                 if legal_on and c.face not in self.legal:
                     bright = 0.45
                 if c.face == self.hint:
                     glow = 1.0
+                flat_ = lit_flat
             if c.slot[0] == "down" and c.slot[1] == self.out:
                 bright = 0.75
             k = c.size
-            rows.append([*c.p, float(c.face), *(r * CARD_W / 2 * k), float(BACK), *(u * CARD_H / 2 * k), bright, glow,
-                         0, 0, 0])
+            if won > 0.0 and c is self.take[1]:  # the card that takes the trick: lifted, a little larger, glowing
+                glow = won
+                p = p + np.array([0.0, 0.014 * won, 0.0])
+                k *= 1.0 + 0.12 * won
+            elif won > 0.0 and c.slot[0] == "trick":  # (the others step back a little)
+                bright *= 1.0 - 0.22 * won
+            rows.append([*p, float(c.face), *(r * CARD_W / 2 * k), float(BACK), *(u * CARD_H / 2 * k), bright, glow,
+                         flat_, 0, 0])
         # the dealer's chip, and the trump token in front of the maker
         d = self.pos(self.dealer)
         p, q = flat(sdir(d) * 0.5 - sright(d) * 0.3 + np.array([0.0, TABLE_Y + 0.004, 0.0]), -sdir(d))
@@ -924,20 +1018,30 @@ class Scene:
             rows.append([*p, float(TOKEN + self.trump), *(r * size / 2), float(TOKEN + self.trump),
                          *(u * size / 2 * 720 / 512), 1.0, 0, 0, 0, 0])
         fr.cards = np.asarray(rows, F32)
-        fr.eye, fr.R, fr.U, fr.F, fr.fov = self.eye, self.cam_R, self.cam_U, self.cam_F, FOV
-        fr.fill = 1.0 + (OV_LIFT - 1.0) * self.ov
+        fr.eye, fr.R, fr.U, fr.F, fr.fov = self.eye, self.cam_R, self.cam_U, self.cam_F, self.fov
+        fr.fill = max(1.0 + (OV_LIFT - 1.0) * self.ov, 1.0 + (TOP_LIFT - 1.0) * ease(self.top))
         fr.time = self.t
+
+    def take_mark(self) -> float:
+        """How strongly the winning card of the trick on show is marked now (0..1): from when the last card lies
+        still until the trick is gathered."""
+        if self.take is None or self.take[1] is None:
+            return 0.0
+        _w, _c, land, start = self.take
+        if self.t < land or self.t > start + 0.3:
+            return 0.0
+        return ease((self.t - land) / 0.25) * (1.0 - ease((self.t - start) / 0.3))
 
     # --- the screen --------------------------------------------------------------------------------------------------------
 
     def set_view(self, w: float, h: float) -> None:
         self.aspect = w / max(h, 1.0)
         self.vw, self.vh = w, h
-        self._vp = look(self.eye, self.cam_F, self.cam_U, FOV, self.aspect)
+        self._vp = look(self.eye, self.cam_F, self.cam_U, self.fov, self.aspect)
 
     def project(self, p) -> tuple | None:  # noqa: ANN001
         """Widget (x, y) of a point, or None behind the eye."""
-        self._vp = look(self.eye, self.cam_F, self.cam_U, FOV, self.aspect)
+        self._vp = look(self.eye, self.cam_F, self.cam_U, self.fov, self.aspect)
         q = self._vp @ np.array([p[0], p[1], p[2], 1.0])
         if q[3] <= 1e-4:
             return None
@@ -945,7 +1049,7 @@ class Scene:
 
     def head_at(self, seat: int) -> tuple | None:
         b = self.bodies[seat]
-        if seat == self.me and self.ov <= OV_BODY:
+        if seat == self.me and self.away() <= OV_BODY:
             return None
         return self.project(b.head + np.array([0.0, 0.0, 0.0]))
 
@@ -967,6 +1071,18 @@ class Scene:
             if len(pts) == 4 and _inside(pts, x, y):
                 return c.slot[2]
         return -1
+
+    def screen_box(self, cards: list) -> tuple | None:
+        """(left, top, right, bottom) in the widget round these cards as drawn, or None."""
+        xs, ys = [], []
+        for c in cards:
+            r, u, n = axes(c.q)
+            for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                pt = self.project(c.p + (r * CARD_W / 2 * sx + u * CARD_H / 2 * sy) * c.size)
+                if pt is not None:
+                    xs.append(pt[0])
+                    ys.append(pt[1])
+        return (min(xs), min(ys), max(xs), max(ys)) if xs else None
 
     def hand_cards(self) -> list:
         """My cards as drawn, left to right: (card, widget polygon)."""
@@ -996,4 +1112,4 @@ def _inside(pts: list, x: float, y: float) -> bool:
     return True
 
 
-__all__ = ["CARD_H", "CARD_W", "Scene", "sdir", "sright"]
+__all__ = ["CARD_H", "CARD_W", "TABLE_Y", "TRICK_HOLD", "Scene", "sdir", "sright"]

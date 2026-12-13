@@ -17,6 +17,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainte
 from app.arcade.base import font
 
 from . import ai, cardart, findmatch, rules
+from .scene import TABLE_Y, ease, sdir
 
 GOLD = QColor(226, 182, 92)
 CREAM = QColor(244, 236, 220)
@@ -66,10 +67,14 @@ def suit_colour(s: int) -> QColor:
     return QColor(214, 58, 52) if rules.is_red(s) else QColor(30, 30, 34)
 
 
+TAG_R = 0.7  # m from the table's middle: where a seat's name tag sits in the view from above (the table's edge)
+
+
 class Hud:
     def __init__(self) -> None:
         self.buttons: list = []
         self.hover = ""
+        self._faces: dict = {}  # (card, width) -> its picture at that size (the last-trick panel)
 
     # --- buttons ---------------------------------------------------------------------------------------------------------
 
@@ -198,7 +203,7 @@ class Hud:
         rows = [
             ("Game to", [(f"target:{t}", f"{t} points", st["target"] == t) for t in (5, 7, 10)]),
             ("Stick the dealer", [("stick:1", "On", st["stick"]), ("stick:0", "Off", not st["stick"])]),
-            ("Computer speed", [("fast:0", "Relaxed", not st["fast"]), ("fast:1", "Fast", st["fast"])]),
+            ("Computer speed", [(f"pace:{k}", k.capitalize(), st["pace"] == k) for k in ("relaxed", "normal", "quick")]),
             ("Hints", [("hints:1", "On", st["hints"]), ("hints:0", "Off", not st["hints"])]),
             ("Graphics", [(f"quality:{i}", n, st["quality"] == i) for i, n in enumerate(("Low", "Medium", "High"))]),
         ]
@@ -305,8 +310,9 @@ class Hud:
         me = g.me
         ph = v["phase"]
         cy = h * 0.63
+        out += self._view_buttons(g, w, h, s)
         if g.summary_shown():
-            return self._summary_buttons(g, w, h, s)
+            return out + self._summary_buttons(g, w, h, s)
         if ph in ("done", "over"):
             return out
         if v["turn"] != me or v.get("busy") or g.scene_busy():
@@ -339,6 +345,16 @@ class Hud:
                 x += bw + 12 * s
             out.append(Button(QRectF(x, cy, bw, 52 * s), "bid:alone", "Alone  (A)" + ("  ✓" if g.alone else ""),
                               "toggle", g.alone))
+        return out
+
+    def _view_buttons(self, g, w, h, s) -> list:  # noqa: ANN001
+        """Bottom right (online: above the chat): the view from above, and the last trick."""
+        bw, bh = 200 * s, 38 * s
+        x = w - 18 * s - bw
+        y = h - 18 * s - bh - (236 * s if g.link is not None else 0)
+        out = [Button(QRectF(x, y, bw, bh), "top", "View from above  (V)", "opt", g.settings["top"])]
+        if g.can_peek():
+            out.append(Button(QRectF(x, y - bh - 8 * s, bw, bh), "peek", "Last trick  (L)", "opt", g.peek_click))
         return out
 
     def _summary_buttons(self, g, w, h, s) -> list:  # noqa: ANN001
@@ -510,13 +526,97 @@ class Hud:
         me = g.me
         self._score(p, g, v, w, h, s)
         self._tags(p, g, v, w, h, s)
+        self._trick_words(p, g, v, w, h, s)
         self._bubbles(p, g, v, w, h, s)
         self._status(p, g, v, w, h, s)
         if g.summary_shown():
             self._summary(p, g, v, w, h, s)
         if g.link is not None:  # who is at the table, and their ping, above the score
             self._people(p, g, 18 * s, h - (18 + 132 + 10 + 64 + 10) * s, s)
+        self._peek(p, g, v, w, h, s)
         del me
+
+    def _pill(self, p: QPainter, cx: float, cy: float, words: str, f: QFont, col: QColor, edge: QColor,
+              s: float) -> None:
+        tw = QFontMetricsF(f).horizontalAdvance(words) + 26 * s
+        th = QFontMetricsF(f).height() + 10 * s
+        r = QRectF(cx - tw / 2, cy - th / 2, tw, th)
+        rounded(p, r, th / 2, QColor(24, 19, 15, 225), QPen(edge, 1.5 * s))
+        text(p, r, words, f, col)
+
+    def _trick_words(self, p: QPainter, g, v, w, h, s) -> None:  # noqa: ANN001
+        """Who played each card of the trick (from above), and who takes it while the finished trick is shown."""
+        sc = g.scene
+        names = v["names"]
+        e = ease(sc.top)
+        mark = sc.take_mark()
+        win = sc.take[0] if mark > 0.0 else -1
+        lying = sc.trick_now()
+        if e > 0.05:
+            p.setOpacity(e)
+            for seat, c in lying:
+                if seat == win:
+                    continue
+                pt = sc.project(c.p + sdir(sc.pos(seat)) * 0.105)
+                if pt is not None:
+                    self._pill(p, pt[0], pt[1], "You" if seat == g.me else names[seat], font(14 * s, True), CREAM,
+                               QColor(150, 118, 64, 200), s)
+            p.setOpacity(1.0)
+        if win < 0:
+            return
+        words = "You take it" if win == g.me else f"{names[win]} takes it"
+        f = font(19 * s, True)
+        card = sc.take[1]
+        if e >= 0.5:  # from above: in place of the winner's name, by its card
+            pt = sc.project(card.p + sdir(sc.pos(win)) * 0.135)  # (its card is drawn larger now)
+            if pt is None:
+                return
+            cx, cy = pt
+        else:  # seated: just over the trick (it hides no card)
+            box = sc.screen_box([c for _seat, c in lying] + [card])
+            if box is None:
+                return
+            cx, cy = (box[0] + box[2]) / 2, box[1] - 26 * s
+        p.setOpacity(mark)
+        self._pill(p, cx, cy, words, f, GOLD, GOLD, s)
+        p.setOpacity(1.0)
+
+    def _face(self, c: int, cw: float) -> object:
+        key = (c, int(cw))
+        img = self._faces.get(key)
+        if img is None:
+            if len(self._faces) > 48:
+                self._faces.clear()
+            img = cardart.face(c).scaledToWidth(max(int(cw * 2), 8), Qt.TransformationMode.SmoothTransformation)
+            self._faces[key] = img
+        return img
+
+    def _peek(self, p: QPainter, g, v, w, h, s) -> None:  # noqa: ANN001
+        """The last trick (L held, or its button): its cards as they were played, and who played each."""
+        got = g.peek()
+        if not got:
+            return
+        cards, win = got
+        names = v["names"]
+        cw, ch = 100 * s, 140 * s
+        gap = 22 * s
+        pw = len(cards) * cw + (len(cards) - 1) * gap + 64 * s
+        P = QRectF((w - pw) / 2, h * 0.13, pw, ch + 126 * s)
+        rounded(p, P, 14 * s, QColor(24, 19, 15), QPen(GOLD, 1.6 * s))
+        who = "you" if win == g.me else names[win]
+        text(p, QRectF(P.left(), P.top() + 10 * s, P.width(), 34 * s), f"Last trick: {who} took it", font(20 * s, True),
+             GOLD)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        for i, (seat, c) in enumerate(cards):
+            r = QRectF(P.left() + 32 * s + i * (cw + gap), P.top() + 50 * s, cw, ch)
+            if seat == win:
+                rounded(p, r.adjusted(-5 * s, -5 * s, 5 * s, 5 * s), 10 * s, QColor(226, 182, 92, 90), QPen(GOLD, 2.2 * s))
+            p.drawImage(r, self._face(c, cw))
+            name = "You" if seat == g.me else names[seat]
+            text(p, QRectF(r.left() - gap / 2, r.bottom() + 8 * s, cw + gap, 24 * s), name, font(16 * s, True),
+                 GOLD if seat == win else CREAM)
+            text(p, QRectF(r.left() - gap / 2, r.bottom() + 32 * s, cw + gap, 20 * s), "led" if i == 0 else f"{i + 1}.",
+                 font(13 * s), DIM)
 
     def _people(self, p: QPainter, g, x: float, bottom: float, s: float) -> None:  # noqa: ANN001
         names = g.people()
@@ -579,7 +679,11 @@ class Hud:
         elif v["phase"] in ("bid1", "bid2"):
             rounded(p, QRectF(tx, ty, tw, th), 10 * s, PANEL, QPen(QColor(150, 118, 64, 160), 1.2 * s))
             dn = "you" if v["dealer"] == me else names[v["dealer"]]
-            if v["phase"] == "bid1":
+            if v["phase"] == "bid1" and g.scene_busy():  # (the up-card is not turned yet)
+                line1 = f"{dn.capitalize() if dn == 'you' else dn} deal{'' if dn == 'you' else 's'}"
+                line2 = "Click or Space: skip the deal"
+                sym, col = "?", CREAM
+            elif v["phase"] == "bid1":
                 up = v["up"]
                 line1 = f"Up-card: {rules.long_name(up)}"
                 line2 = f"{dn.capitalize() if dn == 'you' else dn} dealt  ·  order it up, or pass"
@@ -600,10 +704,12 @@ class Hud:
 
     def _tags(self, p: QPainter, g, v, w, h, s) -> None:  # noqa: ANN001
         sc = g.scene
+        e = ease(sc.top)
         for seat in range(4):
             pt = sc.head_at(seat)  # (your own only at the overview, where your whole body is drawn)
-            if pt is None:
-                continue
+            rim = sc.seat_point(seat, TAG_R, TABLE_Y) if e > 0.0 else None  # (from above: the table's edge)
+            if pt is None and (rim is None or e < 0.5) or seat == g.me and e > 0.0:
+                continue  # (from above, your own cards at the bottom say where you are)
             name = v["names"][seat]
             human = v["humans"][seat]
             f = font(17 * s, True)
@@ -615,7 +721,11 @@ class Hud:
                 extra.append("sitting out")
             if v["away"][seat]:
                 extra.append("away: computer plays")
-            turn = v["turn"] == seat and v["phase"] in ("bid1", "bid2", "discard", "play")
+            if e >= 0.5 and v["phase"] in ("play", "done"):  # from above: the tricks each player has taken
+                n = sum(1 for t in v.get("played", []) if t[2] == seat)
+                extra.append(f"{n} trick{'' if n == 1 else 's'}")
+            turn = v["turn"] == seat and v["phase"] in ("bid1", "bid2", "discard", "play") and not g.scene_busy() \
+                and sc.t >= sc.gather_end  # (not while the deal or a finished trick is shown)
             label = ""
             if turn:
                 left = v.get("turn_left", -1)
@@ -625,8 +735,12 @@ class Hud:
             tw = max(fm.horizontalAdvance(name) + (22 * s if human else 0),
                      QFontMetricsF(font(13 * s)).horizontalAdvance(sub)) + 28 * s
             th = 30 * s + (18 * s if sub else 0)
-            x, y = pt[0] - tw / 2, pt[1] - 74 * s - th  # just above the head
-            y = max(y, 8 * s)
+            xy = (pt[0] - tw / 2, pt[1] - 74 * s - th) if pt is not None else None  # just above the head
+            xe = (rim[0] - tw / 2, rim[1] - th / 2) if rim is not None else None
+            if xy is not None and xe is not None:
+                xy = (xy[0] + (xe[0] - xy[0]) * e, xy[1] + (xe[1] - xy[1]) * e)
+            x, y = xy if xy is not None else xe
+            y = min(max(y, 8 * s), h - th - 8 * s)
             x = min(max(x, 8 * s), w - tw - 8 * s)
             edge = GOLD if turn else QColor(150, 118, 64, 150)
             rounded(p, QRectF(x, y, tw, th), 8 * s, QColor(24, 19, 15, 200), QPen(edge, (2.2 if turn else 1.0) * s))
@@ -650,7 +764,7 @@ class Hud:
             if seat == g.me:
                 pt = (w / 2, h * 0.6)
             else:
-                pt = g.scene.head_at(seat)
+                pt = g.scene.head_at(seat) if g.scene.top < 0.5 else g.scene.seat_point(seat, TAG_R, TABLE_Y)
                 if pt is None:
                     continue
             f = serif(24 * s)

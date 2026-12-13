@@ -276,18 +276,19 @@ _CARD_VS = """#version 330 core
 layout(location = 0) in vec4 i0; layout(location = 1) in vec4 i1; layout(location = 2) in vec4 i2;
 layout(location = 3) in vec4 i3;
 uniform mat4 u_vp;
-out vec2 v_uv; out vec3 v_pos; flat out vec3 v_n; flat out vec4 v_info;
+out vec2 v_uv; out vec3 v_pos; flat out vec3 v_n; flat out vec4 v_info; flat out float v_even;
 void main() {
     float sx = float(gl_VertexID & 1) * 2.0 - 1.0, sy = float(gl_VertexID >> 1) * 2.0 - 1.0;
     vec3 p = i0.xyz + i1.xyz * sx + i2.xyz * sy;
     v_uv = vec2(sx * 0.5 + 0.5, 0.5 - sy * 0.5);
     v_pos = p; v_n = normalize(cross(i1.xyz, i2.xyz));
     v_info = vec4(i0.w, i1.w, i2.w, i3.x);
+    v_even = i3.y;
     gl_Position = u_vp * vec4(p, 1.0);
 }
 """
 _CARD_FS = "#version 330 core\n" + _LIGHT + """
-in vec2 v_uv; in vec3 v_pos; flat in vec3 v_n; flat in vec4 v_info;
+in vec2 v_uv; in vec3 v_pos; flat in vec3 v_n; flat in vec4 v_info; flat in float v_even;
 uniform sampler2DArray u_cards; uniform float u_a2c; uniform float u_time;
 out vec4 o;
 void main() {
@@ -306,6 +307,7 @@ void main() {
     }
     float sh = shadow(v_pos, n);
     vec3 lit = c * lighting(v_pos, n, 1.0, 0.0, sh) + gloss(v_pos, n, 60.0, sh) * 0.12;
+    lit = mix(lit, c * 1.05, v_even);  // my cards held up over the lamp (the view from above): lit evenly
     lit *= v_info.z;
     if (glow > 0.0) lit += vec3(0.5, 0.32, 0.08) * glow * smoothstep(0.06, 0.0, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y) * 1.406)) * 0.5;
     o = vec4(lit, u_a2c > 0.5 ? t.a : 1.0);

@@ -23,7 +23,7 @@ from app.arcade.base import ArcadeGame, font
 
 from . import ai, avatar, cast, findmatch, gfx, hud, online, rules, screens, sounds
 from .scene import Scene
-from .table import TURN_TIMES, Seat, Table
+from .table import PACES, TURN_TIMES, Seat, Table, pace_of
 
 K = Qt.Key
 log = logging.getLogger(__name__)
@@ -34,7 +34,9 @@ ACT_PHASES = ("bid1", "bid2", "discard", "play")
 
 
 def default_settings() -> dict:
-    return {"name": "You", "level": "normal", "target": 10, "stick": True, "fast": False, "hints": True, "quality": 1}
+    # pace: how quickly the computer plays (table.PACES); top: the view from above the table (this computer only)
+    return {"name": "You", "level": "normal", "target": 10, "stick": True, "pace": "normal", "hints": True, "quality": 1,
+            "top": False}
 
 
 class EuchreGame(ArcadeGame):
@@ -47,7 +49,8 @@ class EuchreGame(ArcadeGame):
                    "and how boldly. Play friends online too: the computer fills the empty chairs.")
     controls = (("Mouse", "Click a card to play it"), ("1-5", "Play a card (1-6 to discard)"), ("P", "Pass"),
                 ("O", "Order up / pick it up"), ("C D H S", "Name trump"), ("A", "Go alone (on / off)"),
-                ("Space", "Next hand"), ("T", "Chat (online)"), ("Esc", "Menu"))
+                ("V", "View from above (on / off)"), ("L", "Hold: the last trick"),
+                ("Space", "Next hand / skip the deal"), ("T", "Chat (online)"), ("Esc", "Menu"))
     accent = "#2f8a5b"
     _thumb: dict = {}
 
@@ -106,6 +109,8 @@ class EuchreGame(ArcadeGame):
         self._asked = -1
         self._flick = 0
         self._hint_rng = random.Random(7)
+        self.peek_key = False  # L held: the last trick is shown
+        self.peek_click = False  # ... or its button clicked (until clicked again)
         sounds.build(self.sfx)
         self._bg_last = time.perf_counter()
         self._bg = QTimer(self)  # online, the game goes on for the others while the arcade has it paused
@@ -141,6 +146,7 @@ class EuchreGame(ArcadeGame):
             st["level"] = "normal"
         if st["target"] not in rules.TARGETS:
             st["target"] = 10
+        st["pace"] = pace_of(st["pace"] if "pace" in sett else sett.get("fast", False))  # (old saves: "fast")
         st["quality"] = min(max(st["quality"], 0), 2)
         self.renderer.quality = st["quality"]
         stats = data.get("stats") if isinstance(data.get("stats"), dict) else {}
@@ -201,6 +207,8 @@ class EuchreGame(ArcadeGame):
     def new_scene(self, seat: int = 0) -> None:
         """A new 3D scene for the screen as it is (the table seen from ``seat``, or the creator's character)."""
         self.scene = Scene(seat)
+        if self.screen == "table" and self.settings["top"]:
+            self.scene.top = self.scene.top_goal = 1.0  # (sitting down: already above the table)
         if self.screen == "creator":
             self.scene.mode = "creator"
             self.scene.sync({"counts": [0, 0, 5, 0], "hand": [], "phase": "title"})
@@ -252,7 +260,7 @@ class EuchreGame(ArcadeGame):
     def new_game(self) -> None:
         st = self.settings
         self._leave_link()
-        self.table = Table(self._seats(), st["target"], st["stick"], st["fast"], hints=st["hints"])
+        self.table = Table(self._seats(), st["target"], st["stick"], st["pace"], hints=st["hints"])
         self.saved_table = None
         self._sit(0)
         self.progress_changed.emit()
@@ -266,7 +274,7 @@ class EuchreGame(ArcadeGame):
             self.saved_table = None
             self.toast("That saved game could not be read")
             return
-        self.table.fast = self.settings["fast"]
+        self.table.pace = self.settings["pace"]
         self.table.seats[0].name = self.settings["name"]
         self.table.seats[0].look = self.my_look()
         self.saved_table = None
@@ -329,6 +337,7 @@ class EuchreGame(ArcadeGame):
         self.net_name = online.clean_name(self.net_name)
         link = online.HostLink(self.net_name, port=self.net_port, internet=self.net_internet, password=self.net_pass,
                                look=self.my_look(self.net_name))
+        link.set_opt("pace", self.settings["pace"])  # (the host's pace is everybody's)
         if link.error:
             self.net_error = f"Could not host: {link.error}"
             link.close()
@@ -454,6 +463,7 @@ class EuchreGame(ArcadeGame):
             self._feed()
             self._ui_state()
             self.scene.ov_goal = 1.0 if self.summary_shown() else 0.0  # the whole table, you too, between hands
+            self.scene.top_goal = 1.0 if self.settings["top"] else 0.0
         self._looks_now()
         if self.screen == "creator" and self._react_until and self.scene.t > self._react_until:
             self._react_until = 0.0  # the cards back in hand
@@ -487,6 +497,7 @@ class EuchreGame(ArcadeGame):
 
     def on_pause(self) -> None:
         self._sound_upkeep()
+        self.peek_key = False  # (L may be let go while the menu is up)
         if self.link is not None or self.mm is not None:
             self._bg_last = time.perf_counter()
             self._bg.start()
@@ -535,10 +546,10 @@ class EuchreGame(ArcadeGame):
             self.result_at = None
             self.alone = False
             self.bubbles.clear()
-            for c in sc.cards:
-                if c.slot[0] == "hand" and c.t0 > sc.t:
+            for when, _c, slot, _d, _a in sc.pending:
+                if slot[0] == "hand":
                     self._flick += 1
-                    self._later(c.t0 - sc.t + 0.05, f"flick{self._flick % 3}")
+                    self._later(when - sc.t + 0.05, f"flick{self._flick % 3}")
         elif k == "bid":
             seat = ev.get("seat", 0)
             self.bubbles[seat] = (ev.get("say", "Pass"), sc.t)
@@ -554,11 +565,12 @@ class EuchreGame(ArcadeGame):
             self._flick += 1
             self._later(0.34 if ev.get("seat") == self.me else 0.48, f"place{self._flick % 3}")
         elif k == "trick":
-            self._later(1.08, "gather")
+            take = sc.take
+            self._later((take[3] - sc.t if take else 1.0) + 0.03, "gather")
         elif k == "hand":
-            self.result_at = sc.t + 1.7
+            self.result_at = max(sc.t + 1.7, sc.gather_end + 0.35)  # (after the last trick is gathered)
             mine = ev.get("team") == rules.team(self.me)
-            self._later(1.6, "win" if mine else "lose")
+            self._later(self.result_at - sc.t - 0.1, "win" if mine else "lose")
         elif k == "game":
             hand_no = v.get("hand_no", 0)
             if self._counted != hand_no:
@@ -600,6 +612,33 @@ class EuchreGame(ArcadeGame):
 
     def scene_busy(self) -> bool:
         return self.scene.t < self.scene.deal_until
+
+    def peek(self) -> list | None:
+        """The last trick, when it is asked for (L held, or its button): [(seat, card), ...] as played, and who took
+        it. Only cards everybody saw (a finished trick is public)."""
+        v = self.view
+        if not (self.peek_key or self.peek_click) or not self.can_peek():
+            return None
+        last = v["played"][-1]
+        return [[(int(sc), int(c)) for sc, c in last[1]], int(last[2])]
+
+    def can_peek(self) -> bool:
+        v = self.view
+        return v is not None and v["phase"] == "play" and bool(v.get("played")) and not self.summary_shown()
+
+    def toggle_top(self) -> None:
+        self.settings["top"] = not self.settings["top"]  # (kept in the save; nothing is sent online)
+        self.sfx.play("tick")
+        self.progress_changed.emit()
+
+    def skip_deal(self) -> bool:
+        """The deal shown at once (alone at the table, play goes on at once; online only the picture skips)."""
+        if not self.scene.skip_deal():
+            return False
+        self._sched = [(t, n) for t, n in self._sched if not n.startswith("flick")]
+        if self.link is None and self.table is not None:
+            self.table.skip_deal()
+        return True
 
     def summary_shown(self) -> bool:
         v = self.view
@@ -792,8 +831,14 @@ class EuchreGame(ArcadeGame):
             elif kind == "quality" and 0 <= n <= 2:
                 st["quality"] = n
                 self.renderer.quality = n
-        elif kind in ("stick", "fast", "hints"):
+        elif kind in ("stick", "hints"):
             st[kind] = arg == "1"
+        elif kind == "pace" and arg in PACES:
+            st["pace"] = arg
+        elif kind == "top":
+            self.toggle_top()
+        elif kind == "peek":
+            self.peek_click = not self.peek_click
         elif kind == "deal":
             self.new_game()
         elif kind == "continue":
@@ -837,7 +882,7 @@ class EuchreGame(ArcadeGame):
                     self.mm.ended()  # (the lobby takes new players again; its countdown starts over)
             else:
                 self.leave_online()
-        if kind in ("lvl", "target", "quality", "stick", "fast", "hints"):
+        if kind in ("lvl", "target", "quality", "stick", "pace", "hints"):
             self.progress_changed.emit()
 
     def _lobby_button(self, kind: str, arg: str) -> None:
@@ -932,6 +977,9 @@ class EuchreGame(ArcadeGame):
         if self.lobby_pick >= 0:
             self.lobby_pick = -1
             return True
+        if self.peek_click and self.screen == "table":
+            self.peek_click = False
+            return True
         if self.screen == "creator" and self.edit is not None:
             if self.edit.pick:
                 self.edit.pick = ""
@@ -979,9 +1027,17 @@ class EuchreGame(ArcadeGame):
             if key in (K.Key_Return, K.Key_Enter, K.Key_Space):
                 self.new_game()
             return
+        if self.screen == "table" and key == K.Key_V:
+            self.toggle_top()
+            return
         if self.screen != "table" or self.view is None:
             return
         v = self.view
+        if key == K.Key_L:
+            self.peek_key = True
+            return
+        if key in (K.Key_Space, K.Key_Return, K.Key_Enter) and self.skip_deal():
+            return
         if self.summary_shown():
             if key in (K.Key_Space, K.Key_Return, K.Key_Enter, K.Key_N):
                 if v["phase"] == "done":
@@ -999,6 +1055,10 @@ class EuchreGame(ArcadeGame):
             self._bid("alone")
         elif key in (K.Key_C, K.Key_D, K.Key_H, K.Key_S):
             self._call((K.Key_C, K.Key_D, K.Key_H, K.Key_S).index(key))
+
+    def key_released(self, key: int, event) -> None:  # noqa: ANN001
+        if key == K.Key_L:
+            self.peek_key = False
 
     def mouse_moved(self, pos: QPointF) -> None:
         x, y = pos.x(), pos.y()
@@ -1042,6 +1102,8 @@ class EuchreGame(ArcadeGame):
             elif x > screens.creator_panel(self.width(), self.height(), self.ui_scale()).right():
                 self.drag = "orbit"  # turn the character round
                 self._drag_at = (x, y)
+            return
+        if self.screen == "table" and self.skip_deal():
             return
         if self.screen == "table" and self.my_turn() and self.view["phase"] in ("play", "discard"):
             i = self.scene.pick(x, y)

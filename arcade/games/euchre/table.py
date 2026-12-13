@@ -16,14 +16,26 @@ import random
 from . import ai, avatar
 from .rules import Euchre
 
-THINK = (0.4, 1.2)  # s: how long the computer looks at its cards before it acts
-THINK_FAST = (0.1, 0.25)
-# s the table waits after an event before anybody acts again (the screen shows it meanwhile)
-PACE = {"deal": 2.5, "bid": 0.5, "order": 0.9, "pickup": 0.9, "discard": 0.6, "play_start": 0.35, "play": 0.5,
-        "trick": 1.75, "hand": 0.8, "misdeal": 0.8, "turn_down": 0.6}
+PACES = ("relaxed", "normal", "quick")  # the computer's pace (the title screen's choice; online: the host's)
+# s: how long the computer looks at its cards before it bids or plays, by pace; THINK_FORCED when it has one card it
+# may play (quicker, never at once). Quick is the pace of the first version.
+THINK = {"relaxed": (1.6, 2.6), "normal": (1.0, 1.8), "quick": (0.4, 1.2)}
+THINK_FORCED = {"relaxed": (1.0, 1.5), "normal": (0.6, 1.0), "quick": (0.3, 0.5)}
+# s the table waits after an event before anybody acts again (the screen shows it meanwhile). "deal": the cards go
+# round in packets (scene.py's deal); "trick": the last card lands, the trick is held up to read, then gathered.
+PACE = {"deal": 6.6, "bid": 0.5, "order": 0.9, "pickup": 0.9, "discard": 0.6, "play_start": 0.35, "play": 0.5,
+        "trick": 2.75, "hand": 0.8, "misdeal": 0.8, "turn_down": 0.6}
+PACE_X = {"relaxed": 1.3, "normal": 1.0, "quick": 1.0}  # x the pause after a bid or a card
 READY_AUTO = 15.0  # s online before the next hand is dealt without everybody's word
 TURN_TIMES = (30, 60, 90, 120)
 LOG_KEEP = 300
+
+
+def pace_of(v) -> str:  # noqa: ANN001 - a setting, a save's or a peer's
+    """A pace from anything: an old save's "fast" (True: quick, else normal) or a pace's name."""
+    if isinstance(v, bool):
+        return "quick" if v else "normal"
+    return v if v in PACES else "normal"
 
 
 class Seat:
@@ -48,10 +60,10 @@ class Seat:
 
 
 class Table:
-    def __init__(self, seats: list, target: int = 10, stick: bool = True, fast: bool = False, online: bool = False,
+    def __init__(self, seats: list, target: int = 10, stick: bool = True, pace: str = "normal", online: bool = False,
                  turn_time: int = 60, hints: bool = True, seed: int | None = None, game: Euchre | None = None) -> None:
         self.seats = seats
-        self.fast, self.online, self.hints = bool(fast), bool(online), bool(hints)
+        self.pace, self.online, self.hints = pace_of(pace), bool(online), bool(hints)
         self.turn_time = turn_time if turn_time in TURN_TIMES else 60
         self.rng = random.Random(seed)
         self.log: list = []
@@ -81,7 +93,7 @@ class Table:
         ev = dict(ev, i=self.serial)
         self.log.append(ev)
         del self.log[:-LOG_KEEP]
-        self.wait = max(self.wait, PACE.get(ev["k"], 0.0) * (0.6 if self.fast and ev["k"] in ("bid", "play") else 1.0))
+        self.wait = max(self.wait, PACE.get(ev["k"], 0.0) * (PACE_X[self.pace] if ev["k"] in ("bid", "play") else 1.0))
         if ev["k"] == "bid" and (ev.get("order") or "call" in ev):
             self.wait = max(self.wait, PACE["order"])
 
@@ -129,6 +141,11 @@ class Table:
             return "That move is not allowed"
         return ""
 
+    def skip_deal(self) -> None:
+        """The deal shown at once (alone at the table: the player clicked through it)."""
+        if self.log and self.log[-1]["k"] == "deal":
+            self.wait = 0.0
+
     def set_ready(self, seat: int) -> None:
         if 0 <= seat < 4 and self.game.phase == "done":
             self.ready.add(seat)
@@ -170,7 +187,7 @@ class Table:
         st = self.seats[seat]
         if st.computer:
             if self.think is None:
-                self.think = self.rng.uniform(*(THINK_FAST if self.fast else THINK))
+                self.think = self.rng.uniform(*(THINK_FORCED if len(g.legal()) == 1 else THINK)[self.pace])
             self.think -= dt
             if self.think <= 0:
                 self._do(seat, ai.choose(g.view(seat), seat, st.level, self.rng, st.style))
@@ -199,7 +216,7 @@ class Table:
     # --- saving (games alone at the table only) -----------------------------------------------------------------------
 
     def to_dict(self) -> dict:
-        return {"game": self.game.to_dict(), "seats": [s.to_dict() for s in self.seats], "fast": self.fast,
+        return {"game": self.game.to_dict(), "seats": [s.to_dict() for s in self.seats], "pace": self.pace,
                 "hints": self.hints}
 
     @classmethod
@@ -220,10 +237,10 @@ class Table:
             seats.append(Seat(name, bool(s.get("human", False)), str(s.get("level", "normal")),
                               style=str(s.get("style", "balanced")),
                               look=avatar.clean_look(look) if isinstance(look, dict) else None))
-        t = cls(seats, game.target, game.stick, bool(d.get("fast", False)), hints=bool(d.get("hints", True)),
-                game=game)
+        t = cls(seats, game.target, game.stick, pace_of(d.get("pace", d.get("fast", False))),
+                hints=bool(d.get("hints", True)), game=game)
         t._emit({"k": "resume"})
         return t
 
 
-__all__ = ["PACE", "READY_AUTO", "Seat", "THINK", "THINK_FAST", "TURN_TIMES", "Table"]
+__all__ = ["PACE", "PACES", "READY_AUTO", "Seat", "THINK", "THINK_FORCED", "TURN_TIMES", "Table", "pace_of"]

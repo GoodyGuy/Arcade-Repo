@@ -30,7 +30,7 @@ from app.arcade import net
 
 from . import ai, avatar, rules
 from .rules import Euchre
-from .table import TURN_TIMES, Seat, Table
+from .table import PACES, TURN_TIMES, Seat, Table
 
 log = logging.getLogger(__name__)
 GAME_ID = "euchre"
@@ -300,7 +300,7 @@ class HostLink:
         self.seats: list = [{"pid": 0, "name": self.name}, {"pid": -1, "name": ""}, {"pid": -1, "name": ""},
                             {"pid": -1, "name": ""}]  # pid 0: the host itself; -1: the computer
         self.levels = ["normal"] * 4
-        self.opts = {"target": 10, "stick": True, "hints": True, "turn": 60}
+        self.opts = {"target": 10, "stick": True, "hints": True, "turn": 60, "pace": "normal"}
         self.looks: dict = {0: avatar.clean_look(look)}  # pid -> the character a person sent (checked)
         self.looks[0]["name"] = self.name
         self.roster: dict = {cid: avatar.built_in(cid) for cid in avatar.ROSTER_ORDER}  # the computer's choices
@@ -375,7 +375,7 @@ class HostLink:
             if isinstance(ch, dict) and ch.get("who") in self.roster:
                 self.ai[i] = self._ai(ch["who"], ch.get("style") if ch.get("style") in ai.STYLES else "balanced")
                 self.set_level(i, ch.get("level"))
-        for key in ("target", "stick", "hints"):
+        for key in ("target", "stick", "hints", "pace"):
             self.set_opt(key, opts.get(key))
 
     def _rid_of(self, pid: int) -> str:
@@ -395,7 +395,8 @@ class HostLink:
         return out
 
     def set_opt(self, key: str, value) -> None:  # noqa: ANN001
-        ok = {"target": rules.TARGETS, "turn": TURN_TIMES, "stick": (True, False), "hints": (True, False)}
+        ok = {"target": rules.TARGETS, "turn": TURN_TIMES, "stick": (True, False), "hints": (True, False),
+              "pace": PACES}
         if self.table is None and key in ok and value in ok[key]:
             self.opts[key] = value
 
@@ -407,7 +408,7 @@ class HostLink:
                  if s["pid"] >= 0 else
                  Seat(self.ai[i]["look"]["name"], False, self.levels[i], style=self.ai[i]["style"],
                       look=self.ai[i]["look"]) for i, s in enumerate(self.seats)]
-        self.table = Table(seats, self.opts["target"], self.opts["stick"], False, True, self.opts["turn"],
+        self.table = Table(seats, self.opts["target"], self.opts["stick"], self.opts["pace"], True, self.opts["turn"],
                            self.opts["hints"])
         self.seat_rids = [self._rid_of(s["pid"]) for s in self.seats]
         self.mirrors.clear()
@@ -470,7 +471,7 @@ class HostLink:
         target = opts.get("target") if opts.get("target") in rules.TARGETS else self.opts["target"]
         if game is not None and max(game[0]) >= target:
             return False  # a finished game is not carried on
-        for key in ("target", "stick", "hints", "turn"):
+        for key in ("target", "stick", "hints", "turn", "pace"):
             self.set_opt(key, opts.get(key))
         # this host sits where its matchmaking id (else its name) is, or in the first seat nobody has
         mine = next((i for i in range(4) if human[i] and self.rid and rids[i] == self.rid), -1)
@@ -505,7 +506,7 @@ class HostLink:
         self.seat_rids = [self.rid if i == mine else rids[i] if human[i] else "" for i in range(4)]
         g = Euchre(self.opts["target"], self.opts["stick"], seed=random.randrange(1 << 30), dealer=dealer)
         g.scores, g.hand_no = scores, hand_no  # the deal above is this hand again, under its own number
-        self.table = Table(seats, self.opts["target"], self.opts["stick"], False, True, self.opts["turn"],
+        self.table = Table(seats, self.opts["target"], self.opts["stick"], self.opts["pace"], True, self.opts["turn"],
                            self.opts["hints"], game=g)
         self.table.announce_deal()
         self.table.say(f"{self.name} is the host now: the hand is dealt again")
