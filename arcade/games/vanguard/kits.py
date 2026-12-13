@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import math
 
+from .data import HEROES
+
 ULT_ACTIVE = frozenset({"melt", "deadline", "rush", "monsoon"})  # no ultimate charge while your own is running
 HEAL_COL = (120, 255, 180)
 
@@ -462,7 +464,7 @@ def impact(m, p, target, wall, head: bool) -> None:  # noqa: ANN001
                 continue
             if t.team == a.team:
                 m.heal(a, t, 60.0)
-                t.fx["hot"] = 3.0
+                t.fx["hot"] = HEROES["tonic"].a1.dur  # (the thrower may have changed hero since)
                 t.hot_hps, t.hot_src = 25.0, a
             else:
                 m.damage(a, t, 30.0, "hit", False, "Draught Flask")

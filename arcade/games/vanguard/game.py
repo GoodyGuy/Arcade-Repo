@@ -9,13 +9,13 @@ import random
 import time
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
 from app.arcade.base import ArcadeGame
 
 from . import chat as CH
-from . import findmatch, hud, maps, online, scene
+from . import findmatch, herocard, hud, maps, online, scene
 from . import models as M
 from .data import ALLY_RGB, DIFFICULTIES, ENEMY_RGB, HERO_ORDER, HEROES, MODES, SKILL
 from .gfx import Renderer
@@ -62,15 +62,16 @@ class VanguardGame(ArcadeGame):
                    "hero has a weapon, two abilities and an ultimate that charges from damage and healing.")
     controls = (("WASD", "Move"), ("Mouse", "Look / aim"), ("LMB", "Fire"), ("RMB", "Steady the sight (Flint)"),
                 ("Shift", "Ability 1"), ("E", "Ability 2"), ("Q", "Ultimate"), ("Space", "Jump"), ("R", "Reload"),
-                ("V", "Melee"), ("H", "Change hero (in spawn)"), ("Tab", "Scoreboard"), ("← →", "Turn"),
-                ("Esc", "Menu (Controls...)"))
+                ("V", "Melee"), ("H", "Change hero (in spawn)"), ("Tab", "Scoreboard"), ("F2", "Hero info (hold)"),
+                ("← →", "Turn"), ("Esc", "Menu (Controls...)"))
     accent = "#3fb0ff"
     uses_mouse_look = False  # captured while playing only (handled in tick)
     uses_key_turn = True
     bindings = (("Move forward", K.Key_W), ("Move back", K.Key_S), ("Strafe left", K.Key_A),
                 ("Strafe right", K.Key_D), ("Turn left", K.Key_Left), ("Turn right", K.Key_Right),
                 ("Jump", K.Key_Space), ("Ability 1", K.Key_Shift), ("Ability 2", K.Key_E), ("Ultimate", K.Key_Q),
-                ("Reload", K.Key_R), ("Melee", K.Key_V), ("Change hero", K.Key_H), ("Scoreboard", K.Key_Tab))
+                ("Reload", K.Key_R), ("Melee", K.Key_V), ("Change hero", K.Key_H), ("Scoreboard", K.Key_Tab),
+                ("Hero info", K.Key_F2))
 
     def __init__(self, parent=None) -> None:  # noqa: ANN001
         super().__init__(parent)
@@ -481,6 +482,42 @@ class VanguardGame(ArcadeGame):
         self.fire = self.alt = False
 
     # --- input ------------------------------------------------------------------------------------------------
+    # --- the hero card (hold Hero info) --------------------------------------------------------------------------
+    def _card_screen(self) -> bool:
+        """Hero info means the hero card here (a match, the hero picker, a menu page showing a hero)."""
+        return self.screen == "match" or (self.screen == "menu" and self.menu.featured() is not None)
+
+    def card_hero(self):  # noqa: ANN201 - data.Hero | None
+        """The hero whose card is up: Hero info held, not typing chat, not paused; None when there is no card."""
+        if K.Key_F2 not in self.keys or self.chat.open or self._paused or not self._card_screen():
+            return None
+        m = self.match
+        if self.screen == "match" and m is not None:
+            if self.menu.paused:
+                return None
+            me = m.player
+            return HEROES[self.picker_hover or (me.next_hero or me.hero).id] if self.picker else me.hero
+        return HEROES[self.menu.featured()]
+
+    def card_keys(self) -> dict:
+        b = ("RMB", "LMB") if self.swap_buttons else ("LMB", "RMB")
+        return {"fire": b[0], "alt": b[1], "a1": self.key_name("Ability 1"), "a2": self.key_name("Ability 2"),
+                "ult": self.key_name("Ultimate"), "melee": self.key_name("Melee"), "info": self.key_name("Hero info")}
+
+    def apply_controls(self, cfg: dict) -> None:
+        super().apply_controls(cfg)
+        # the pause menu lists the class's controls: show the key Hero info is on now
+        info = self.key_name("Hero info")
+        type(self).controls = tuple((info, a) if a == "Hero info (hold)" else (k, a) for k, a in type(self).controls)
+
+    def event(self, ev) -> bool:  # noqa: ANN001
+        # a program shortcut on the Hero info key (F1 is Help, an application shortcut) gives way to the card here
+        if ev.type() == QEvent.Type.ShortcutOverride and self.map_key(ev.key()) == K.Key_F2 and not self._paused \
+                and not self.chat.open and self._card_screen():
+            ev.accept()
+            return True
+        return super().event(ev)
+
     def playing(self) -> bool:
         m = self.match
         return self.screen == "match" and m is not None and not self.menu.paused and not self.picker \
@@ -754,6 +791,9 @@ class VanguardGame(ArcadeGame):
             else:
                 self._paint_showroom(p, w, h)
                 self.menu.paint(p, w, h, self.time)
+            card = self.card_hero()
+            if card is not None:
+                herocard.paint(p, w, h, self, card, self.card_keys())
             if self.paused:
                 p.fillRect(self.rect(), QColor(0, 0, 0, 90))
         finally:
@@ -850,6 +890,12 @@ class VanguardGame(ArcadeGame):
             hud.hero_picker(p, w, h, self, (me.next_hero or me.hero).id, self.picker_hover, note)
         elif self.show_scores:
             hud.scoreboard(p, w, h, self)
+        elif me.alive and K.Key_F2 not in self.keys:
+            s = h / 780.0
+            hud.text(p, QRectF(w - 326 * s, h - 25 * s, 300 * s, 18 * s),
+                     f"HOLD {self.key_name('Hero info')}  ·  HERO INFO", 10 * s,
+                     QColor(255, 255, 255, 120), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                     bold=False)
 
     def fly_in(self) -> float | None:
         """Control: how far (0-1) the fly-in over this round's place has got, or None when there is none."""

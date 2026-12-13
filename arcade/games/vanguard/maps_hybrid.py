@@ -104,7 +104,7 @@ def amberfield() -> MapData:
     # ------------------------------------------------------------------------- the lane behind, the second room ---
     b.fill(46, 44, 63, 50, 0.0, dirt)
     hall(2, 64, 40, 72, 47, [(66.0, 45.0, -math.pi / 2), (68.0, 45.0, -math.pi / 2), (70.0, 45.0, -math.pi / 2),
-                             (67.0, 43.0, -math.pi / 2), (69.0, 43.0, -math.pi / 2)], (120, 78, 60), "x")
+                             (67.0, 46.4, -math.pi / 2), (69.0, 46.4, -math.pi / 2)], (120, 78, 60), "x")  # 15 m+ off
     b.door(2, 66, 39, 70, 40, plank)
     b.door(2, 63, 44, 64, 47, plank)
     b.door(2, 72, 42, 73, 45, plank)
@@ -130,7 +130,7 @@ def amberfield() -> MapData:
     b.fill(96, 14, 125, 46, 0.0, road)
     b.path([track[3], track[4]], 9.0, 0.0, road)
     hall(3, 98, 5, 106, 13, [(100.0, 7.0, math.pi / 2), (102.0, 7.0, math.pi / 2), (104.0, 7.0, math.pi / 2),
-                             (101.0, 9.0, math.pi / 2), (103.0, 9.0, math.pi / 2)], (96, 84, 76), "x")
+                             (101.0, 5.6, math.pi / 2), (103.0, 5.6, math.pi / 2)], (96, 84, 76), "x")  # the rails
     b.door(3, 100, 13, 104, 14, plank)
     b.door(3, 97, 8, 98, 11, plank)
     b.door(3, 106, 8, 107, 11, plank)

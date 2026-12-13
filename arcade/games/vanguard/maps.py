@@ -289,7 +289,8 @@ def sundown_spur() -> MapData:
     conc = (CONCRETE, (176, 170, 164))
     metal = (METAL, (120, 134, 150))
     ledge = (ROCK, (220, 150, 104))
-    track = [(13.0, 27.0), (40.0, 27.0), (52.0, 17.0), (78.0, 17.0), (90.0, 33.0), (113.0, 33.0)]
+    # (the cart starts 15 m out of the attackers' room: a hero who dies comes back there, never at the cart)
+    track = [(22.0, 27.0), (40.0, 27.0), (52.0, 17.0), (78.0, 17.0), (90.0, 33.0), (113.0, 33.0)]
     # --- the depot yard ---
     b.fill(10, 20, 46, 35, 0.0, sand)
     b.fill(3, 14, 12, 21, 0.0, dirt)
@@ -324,9 +325,9 @@ def sundown_spur() -> MapData:
     b.fill(57, 10, 60, 11, 0.0, wood)
     b.fill(72, 10, 75, 11, 0.0, wood)
     b.slab(56, 6, 76, 10, 3.2, 3.6, (WOOD, (150, 100, 70)))
-    b.room(2, 58, 28, 66, 35, 1.0, wood, [(60.0, 33.0, -math.pi / 2), (62.0, 33.0, -math.pi / 2),
-                                          (64.0, 33.0, -math.pi / 2), (61.0, 31.0, -math.pi / 2),
-                                          (63.0, 31.0, -math.pi / 2)])
+    b.room(2, 58, 28, 66, 35, 1.0, wood, [(60.0, 34.4, -math.pi / 2), (62.0, 34.4, -math.pi / 2),  # (15 m+ off
+                                          (64.0, 34.4, -math.pi / 2), (61.0, 33.0, -math.pi / 2),  # the rails)
+                                          (63.0, 33.0, -math.pi / 2)])
     b.door(2, 60, 27, 64, 28, wood)
     b.door(2, 66, 30, 67, 33, wood)
     b.door(2, 57, 30, 58, 33, wood)  # a third way out: the alley west of the room, up to the boardwalk

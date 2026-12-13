@@ -228,7 +228,8 @@ _add(Hero(
            "A cone of mist: heals every ally it touches and hurts every enemy, both at once.",
            rng=12.0, cone=12.0, use=14.0, heal=65.0, tracer=(130, 255, 200), sound="mist"),
     Ability("flask", "Draught Flask", 10.0,
-            "Lob a flask that bursts: allies are healed at once and for 3 s after, enemies are hurt and slowed."),
+            "Lob a flask that bursts: allies are healed at once and for 3 s after, enemies are hurt and slowed.",
+            dur=3.0),  # (the healing after the burst)
     Ability("adrenal", "Adrenal Shot", 13.0,
             "The ally you are looking at (or you) deals 30% more damage and moves faster for 5 s.", dur=5.0),
     Ability("monsoon", "Monsoon", 0.0,

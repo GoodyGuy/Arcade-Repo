@@ -204,7 +204,8 @@ def frostline_halt() -> MapData:
     ice = (ICE, (170, 214, 238))
     metal = (METAL, (128, 140, 160))
     timber = ((150, 104, 74), (128, 88, 66), (170, 122, 84), (120, 96, 84))
-    track = [(13.0, 28.0), (44.0, 28.0), (56.0, 40.0), (78.0, 40.0), (98.0, 40.0), (108.0, 28.0), (119.0, 28.0)]
+    # (the cart starts 15 m out of the attackers' room: a hero who dies comes back there, never at the cart)
+    track = [(22.0, 28.0), (44.0, 28.0), (56.0, 40.0), (78.0, 40.0), (98.0, 40.0), (108.0, 28.0), (119.0, 28.0)]
 
     def house(x0: int, y0: int, x1: int, y1: int, h: float, k: int, along: str = "x",
               roof: tuple = (150, 70, 60)) -> None:
@@ -247,9 +248,9 @@ def frostline_halt() -> MapData:
     b.fill(76, 21, 82, 27, 3.0, plank, wall)
     house(58, 20, 75, 27, 9.0, 2, roof=(124, 60, 66))
     _disc(b, 66.0, 45.0, 2.3, 0.6, (ICE, (190, 226, 246)), stone)
-    b.room(2, 60, 50, 68, 56, 0.0, plank, [(62.0, 54.0, -math.pi / 2), (64.0, 54.0, -math.pi / 2),
-                                           (66.0, 54.0, -math.pi / 2), (63.0, 52.0, -math.pi / 2),
-                                           (65.0, 52.0, -math.pi / 2)])
+    b.room(2, 60, 50, 68, 56, 0.0, plank, [(61.0, 55.3, -math.pi / 2), (62.5, 55.3, -math.pi / 2),  # (along
+                                           (64.0, 55.3, -math.pi / 2), (65.5, 55.3, -math.pi / 2),  # the back:
+                                           (67.0, 55.3, -math.pi / 2)])  # 15 m+ off the rails)
     b.door(2, 62, 49, 66, 50, plank)
     b.door(2, 68, 52, 69, 55, plank)
     b.door(2, 59, 52, 60, 55, plank)
