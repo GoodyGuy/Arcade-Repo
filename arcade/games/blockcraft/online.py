@@ -530,7 +530,7 @@ class OnlineMixin:
             h.flush()
         except Exception:  # noqa: BLE001 - closing must not fail
             log.debug("blockcraft bye", exc_info=True)
-        self._closing = (*self._closing, (h, time.perf_counter() + 0.6))
+        self._closing = (*self._closing, (h, 0.0))  # (the 0.6 s are counted from the next poll: see ``_bye_poll``)
 
     def _bye_poll(self, now: bool = False) -> None:
         """Close the hosts whose players have gone (``now``: all of them, after a last short wait)."""
@@ -538,6 +538,8 @@ class OnlineMixin:
         for h, end in self._closing:
             try:
                 h.poll()
+                if not end:  # (stage 4: going to the title builds its land first; a host busy that long must not
+                    end = time.perf_counter() + 0.6  # close the lines before its players had a moment to read 'bye')
                 last = time.perf_counter() + 0.3
                 while now and h.peers and time.perf_counter() < last:
                     time.sleep(0.01)
@@ -2258,17 +2260,16 @@ class OnlineMixin:
         slots = self._box_slots()
         if slots is None:
             return
+        now = _dense(slots)
+        rows = [[k, now[k]] for k in range(len(now)) if now[k] != self._view_sent[k]]
+        if rows:  # (before the word that it is shut: a slot changed just before it was closed is not lost)
+            self._view_sent = now
+            self._say_host({"t": "vset", "c": rows})
         if self.overlay not in ("chest", "furnace", "brew", "pack"):
             kind, pos = self._view
             self._view = None
             {"che": self.chests, "fur": self.furnaces, "alc": self.alembics, "pak": self._pack_views}[kind].pop(pos, None)
             self._say_host({"t": "vend"})
-            return
-        now = _dense(slots)
-        rows = [[k, now[k]] for k in range(len(now)) if now[k] != self._view_sent[k]]
-        if rows:
-            self._view_sent = now
-            self._say_host({"t": "vset", "c": rows})
 
     # --- the joined side: the world is the host's ---------------------------------------------------------------
 

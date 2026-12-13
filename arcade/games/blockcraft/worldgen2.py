@@ -351,7 +351,7 @@ class Generator2(Generator):
         filler[m] = B.BASALT
         m = (biome == CANYON) & under
         top[m], filler[m] = B.GRAVEL, B.TERRACOTTA
-        col.update({"h": h, "biome": biome, "crater": crater, "fine": fine, "w": w})
+        col.update({"h": h, "biome": biome, "crater": crater, "fine": fine, "w": w, "old": old})
         if X.shape == (RSIZE + 2 * MARGIN, RSIZE + 2 * MARGIN):
             self._tl.col = col
         return col

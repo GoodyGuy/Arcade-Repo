@@ -566,9 +566,9 @@ class LobbyMixin:
         if not self.others or self.hide_hud:
             return
         w, h = self.width(), self.height()
-        eye, yaw, pitch, roll = self.camera()
+        eye, yaw, pitch, roll, fov = getattr(self, "shown_cam", None) or (*self.camera(), float(self.opts.get("fov", 70)) *
+                                                                         self.renderer.fov_scale)  # (stage 4: the picture's)
         M = Renderer.basis(yaw, pitch, roll)
-        fov = float(self.opts.get("fov", 70)) * self.renderer.fov_scale
         tan, aspect = math.tan(math.radians(fov) / 2), w / h
         o3 = np.array(eye)
         s = self.gs()

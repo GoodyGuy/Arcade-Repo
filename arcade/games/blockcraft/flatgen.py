@@ -16,7 +16,8 @@ import numpy as np
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft.worldgen import BIOME_NAMES, HAMLET_REACH, HEIGHT, RSIZE, SEA, Generator
 
-GEN_NOW = 5  # the generator new worlds get (3: villages; 4: every trade in them, emerald ore; 5: stage 3's lands)
+GEN_NOW = 6  # the generator new worlds get (3: villages; 4: every trade in them, emerald ore; 5: stage 3's lands;
+# 6: stage 4, each biome reading as itself, the odd lands rare, soft borders)
 MAX_LAYERS, MAX_THICK = 16, 100
 # the blocks a layer may be made of (whole blocks that stay where they are put, and water)
 LAYER_BLOCKS = (B.BEDROCK, B.STONE, B.DIRT, B.GRASS, B.SAND, B.SANDSTONE, B.GRAVEL, B.CLAY, B.COBBLE, B.STONE_BRICKS,

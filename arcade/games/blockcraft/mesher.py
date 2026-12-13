@@ -70,6 +70,7 @@ for _x0, _x1, _z0, _z1 in ((0, 1, 6.5 / 16, 9.5 / 16), (0, 3 / 16, 0, 1), (6.5 /
                ((_x1, 0, _z0), (-_dx, 0, 0), (0, 1, 0), (0, 0, _dx, 1), 0.8),
                ((_x0, 1, _z1), (_dx, 0, 0), (0, 0, -_dz), (0, 0, _dx, _dz), 1.0)]
 F_FLIP, F_ANIM, F_WAVE, F_GLOW = 1, 2, 4, 8  # flag bits of a face
+F_TINT = 128  # (stage 4) grass, ferns and leaves take their biome's green (render.py)
 F_FLOW, F_FLUID, F_SLOW = 16, 32, 64  # ... a fluid's: it runs (its picture moves), its corners stand at the fluid's
 # heights (render.py), it is lava (that moves more slowly)
 
@@ -148,6 +149,10 @@ _FLAGS[B.GLOWSTONE] |= F_GLOW
 _FLAGS[B.FLUID] = F_ANIM | F_FLUID
 _FLAGS[B.LAVAS] = F_ANIM | F_GLOW | F_FLUID | F_SLOW
 _FLAGS[_FL_FACES & (B.AMOUNT < 8)] |= F_FLOW
+_TINT_FACE = np.zeros((B.NB, 6), np.uint8)  # (stage 4) the faces that take the biome's green: grass on top, leaves
+_TINT_FACE[B.GRASS, 2] = F_TINT
+_TINT_FACE[[B.OAK_LEAVES, B.BIRCH_LEAVES, B.SPRUCE_LEAVES, B.ACACIA_LEAVES, B.KAPOK_LEAVES, B.MANGROVE_LEAVES,
+            *(b for b in B.LEAVES[-2:])], :] = F_TINT
 _COST = (B.LIGHT_ATT.astype(np.int16) + 1)
 _PLANT_SHAPES = np.array([6, 7, 8, 9], np.uint8)
 _TORCH_SHAPES = np.array([10, 11, 12, 13, 14], np.uint8)
@@ -201,6 +206,7 @@ for _name, _faces in B.SHAPES2.items():
 for _b, _name in B.THIN2.items():
     _PLANT_GROUP[_b] = _named[_name]
 _PLANT_FLAGS[list(B.ANIMATED2)] = F_ANIM | F_GLOW
+_PLANT_FLAGS[[B.TALL_GRASS, B.FERN, B.VINE]] |= F_TINT
 assert len(SHAPES) < 512 and len(_GROUP_SHAPES) < 256  # (a shape's number: a byte, and the top bit of y's byte)
 
 
@@ -409,7 +415,7 @@ def build_mesh(blk: np.ndarray, sky: np.ndarray, bl: np.ndarray, x0: int, z0: in
         out[:, 0], out[:, 1], out[:, 2], out[:, 3] = xs, ys, zs, shape
         tex = B.FACE_TEX[b, face]
         out[:, 4], out[:, 7] = tex & 255, tex >> 8  # (the picture's number: 16 bits)
-        out[:, 5] = _FLAGS[b] | flip
+        out[:, 5] = _FLAGS[b] | flip | _TINT_FACE[b, face]
         out[:, 6] = ao[:, 0] | (ao[:, 1] << 2) | (ao[:, 2] << 4) | (ao[:, 3] << 6)
         fl = _FL_FACES[b]
         if fl.any():  # a fluid's faces carry the heights of its corners in place of ao and a high picture byte

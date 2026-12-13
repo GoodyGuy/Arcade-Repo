@@ -323,6 +323,10 @@ def make_generator(seed: int, dim: str = "over", rules: str = ""):  # noqa: ANN2
         from app.arcade.games.blockcraft.flatgen import FlatGenerator
 
         return FlatGenerator(seed, r)
+    if gen >= 6:  # (stage 4) each biome reading as itself, the odd lands rare, soft borders
+        from app.arcade.games.blockcraft.worldgen6 import Generator6
+
+        return Generator6(seed)
     if gen >= 5:  # the reworked lands, caves, strongholds (stage 3)
         from app.arcade.games.blockcraft.worldgen5 import Generator5
 

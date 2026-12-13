@@ -459,14 +459,20 @@ class MoreMixin:
         w = self.world
         if self.dim == "deep":
             return self._landing(x, z)
+        rough = (*I.LOGS, B.ICE)
+        near = ((0, 0), (4, 0), (-4, 0), (0, 4), (0, -4), (4, 4), (-4, -4), (8, 0), (0, 8), (-8, 0), (0, -8))
         if self.dim == "isles":
             from app.arcade.games.blockcraft.realms import ISLE_TOP
 
+            for dx, dz in near:  # (stage 4) on an isle's ground near by, not on a tree's crown
+                top = w.top_y(x + dx, z + dz)
+                b = w.get(x + dx, top, z + dz)
+                if top > 8 and b not in rough and B.KIND[b] == B.K_OPAQUE:
+                    return x + dx, top + 1, z + dz
             top = w.top_y(x, z)
             return x, (top + 1 if top > 8 else ISLE_TOP + 1), z
-        rough = (*I.LOGS, B.ICE)
         best = None
-        for dx, dz in ((0, 0), (4, 0), (-4, 0), (0, 4), (0, -4), (4, 4), (-4, -4), (8, 0), (0, 8), (-8, 0), (0, -8)):
+        for dx, dz in near:
             top = w.top_y(x + dx, z + dz)
             if top < 1:
                 continue

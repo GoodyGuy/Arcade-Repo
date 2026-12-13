@@ -38,6 +38,28 @@ GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_UNSIGNED_BYTE, GL_FLOAT = 0x0004, 0x0005, 0x
 GL_DEPTH_TEST, GL_CULL_FACE, GL_BLEND, GL_POLYGON_OFFSET_FILL = 0x0B71, 0x0B44, 0x0BE2, 0x8037
 GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT, GL_NEAREST = 0x4000, 0x0100, 0x2600
 GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_CW, GL_LEQUAL, GL_LESS, GL_RGB8 = 0x0302, 0x0303, 0x0900, 0x0203, 0x0201, 0x8051
+LEVELS = ("Fast", "Fancy", "Fabulous")  # (stage 4) the Graphics option: what each level draws is in Renderer.render
+TINT_SIZE = 1024  # (stage 4) the biome colour map: one texel a column, the world wrapped round it (render distance
+# 16 chunks at most: 33 chunks across fit)
+# (stage 4) each biome's own green: what its grass, ferns and leaves are multiplied by (1: the pack's colour; the
+# colours of neighbouring biomes blend over a few blocks in the chunk shader); realms and unknown names keep 1
+BIOME_TINT = {
+    "forest": (0.9, 1.0, 0.82), "birch_forest": (1.06, 1.06, 0.84), "flower_forest": (0.98, 1.06, 0.84),
+    "sparse_forest": (0.98, 1.02, 0.86), "wooded_plateau": (0.9, 1.0, 0.8), "forest_hills": (0.86, 0.98, 0.8),
+    "mossy_hills": (0.8, 0.98, 0.74), "taiga": (0.8, 0.94, 0.9), "old_growth_forest": (0.76, 0.9, 0.82),
+    "giant_forest": (0.78, 0.92, 0.84), "snowy_taiga": (0.82, 0.94, 1.0), "snowy_forest": (0.84, 0.95, 1.0),
+    "snowy_plains": (0.86, 0.96, 1.0), "tundra": (0.9, 0.96, 0.98), "ice_spires": (0.86, 0.96, 1.02),
+    "mountains": (0.84, 0.98, 0.9), "windswept_hills": (0.86, 0.96, 0.92), "high_peaks": (0.84, 0.96, 0.92),
+    "alpine_meadow": (0.92, 1.08, 0.84), "sunflower_meadow": (1.02, 1.08, 0.78), "flower_plains": (1.0, 1.08, 0.8),
+    "savanna": (1.3, 1.06, 0.56), "savanna_plateau": (1.28, 1.04, 0.56), "savanna_crags": (1.26, 1.02, 0.58),
+    "steppe": (1.22, 1.04, 0.62), "desert": (1.3, 1.04, 0.56), "dunes": (1.3, 1.04, 0.56),
+    "painted_mesa": (1.24, 0.98, 0.6), "mesa_woodland": (1.2, 1.0, 0.6), "mesa_spires": (1.24, 0.98, 0.6),
+    "eroded_mesa": (1.24, 0.98, 0.6), "canyon": (1.22, 1.0, 0.6), "volcanic_badlands": (1.1, 0.96, 0.66),
+    "rainforest": (0.74, 1.14, 0.58), "jungle": (0.7, 1.16, 0.52), "bamboo_jungle": (0.78, 1.16, 0.5),
+    "marsh": (0.86, 0.9, 0.62), "mangrove_swamp": (0.8, 0.9, 0.6), "peat_bog": (0.84, 0.86, 0.62),
+    "blossom_grove": (1.04, 1.06, 0.9), "mushroom_glade": (0.9, 0.92, 1.0), "beach": (1.04, 1.04, 0.84),
+    "rocky_coast": (0.92, 1.0, 0.9),
+}
 
 _GAMMA = [0.5]  # the Brightness option: 0 moody .. 1 bright
 
@@ -49,12 +71,12 @@ def set_gamma(gamma: float) -> None:
 def brightness(level: float) -> float:
     """How bright a light level 0..15 is drawn (the same curve as the block shader), lifted by Brightness."""
     f = min(max(level / 15.0, 0.0), 1.0)
-    b = f / (4.0 - 3.0 * f)
+    b = f / (4.0 - 3.0 * f) * 0.96 + 0.04  # (the floor before the lift: Brightness lightens the dark too, stage 4)
     g = _GAMMA[0]
     if g:
         inv = (1.0 - b) ** 2
         b += (1.0 - inv * inv - b) * g
-    return b * 0.96 + 0.04
+    return b
 
 
 def basis(yaw: float, pitch: float, roll: float = 0.0) -> np.ndarray:
@@ -96,7 +118,7 @@ class Env:
         self.fog = fog_night + (fog_day - fog_night) * day
         self.sunset = max(0.0, 1.0 - abs(math.sin(a)) / 0.38)
         # the stars come out once dusk is all but over, and a full moon outshines the faint ones
-        self.stars = max(0.0, 1.0 - day / 0.12) ** 1.5 * (0.55 + 0.45 * abs(4 - self.moon % 8) / 4.0)
+        self.stars = max(0.0, 1.0 - day / 0.12) ** 1.5 * (1.0 - 0.45 * abs(4 - self.moon % 8) / 4.0)  # (a full moon dims them)
         self.ambient = 0.0  # the least light anything gets
         self.flat_sky = False  # one colour all round instead of a sky
         self.fog_range: tuple | None = None
@@ -119,7 +141,7 @@ class Env:
             self.fog = self.fog + (np.array([126, 134, 146], F32) * k - self.fog) * (0.92 * r)
             self.daylight = F32(float(self.daylight) * (1.0 - 0.36 * r))
             self.sunset *= 1.0 - r
-            self.stars *= 1.0 - r
+            self.stars *= max(0.0, 1.0 - 1.5 * r)  # (stage 4: an overcast sky hides them all well before the rain is at its height)
             if self.flash > 0.0:
                 fl = min(float(self.flash), 1.0)
                 self.sky_top = self.sky_top + (np.array([236, 240, 255], F32) - self.sky_top) * (0.75 * fl)
@@ -460,10 +482,10 @@ vec3 fogged(vec3 rgb, vec3 rel) {
 _LIGHT_GLSL = """
 uniform float u_day; uniform float u_gamma; uniform vec3 u_skytint;
 float curve(float f) {
-    float b = f / (4.0 - 3.0 * f);
+    float b = f / (4.0 - 3.0 * f) * 0.96 + 0.04;
     float inv = (1.0 - b) * (1.0 - b);
     b += (1.0 - inv * inv - b) * u_gamma;
-    return b * 0.96 + 0.04;
+    return b;
 }
 """
 
@@ -529,9 +551,16 @@ layout(location = 0) in vec4 a_pos; layout(location = 1) in vec4 a_dat;
 layout(location = 2) in vec4 a_sky; layout(location = 3) in vec4 a_blk;
 uniform mat4 u_vp; uniform vec3 u_off; uniform float u_time; uniform vec3 u_cam;
 uniform float u_fx; uniform vec3 u_light; uniform float u_lightpow; uniform float u_amb; uniform mat4 u_shvp;
+uniform sampler2D u_tint; uniform vec2 u_org;
 out vec2 v_uv; flat out float v_layer; out vec3 v_light; out vec3 v_rel; out vec3 v_sun; out vec3 v_sh;
 const int FLIP[4] = int[4](1, 3, 0, 2);
 const float AO[4] = float[4](0.42, 0.6, 0.8, 1.0);
+const float TINT_SIZE = 1024.0;
+vec3 biomeTint(vec2 w) {  // (stage 4) the biome's green here: four looks 1.6 blocks off, so borders blend softly
+    vec2 q = w / TINT_SIZE, k = vec2(1.6 / TINT_SIZE);
+    return (textureLod(u_tint, q + k, 0.0).rgb + textureLod(u_tint, q - k, 0.0).rgb +
+            textureLod(u_tint, q + vec2(k.x, -k.y), 0.0).rgb + textureLod(u_tint, q + vec2(-k.x, k.y), 0.0).rgb) * 0.5;
+}
 void main() {
     vec4 P = floor(a_pos * 255.0 + 0.5);
     vec4 D = floor(a_dat * 255.0 + 0.5);
@@ -576,6 +605,10 @@ void main() {
             v_sh = (u_shvp * vec4(p + (plant ? vec3(0.0, 0.05, 0.0) : n * 0.07), 1.0)).xyz * 0.5 + 0.5;
         }
         v_light = max(max(skyc * s, vec3(1.0, 0.88, 0.66) * b), vec3(u_amb)) * shade * ao;
+        if ((flags & 128) != 0) {  // grass, ferns, leaves: the biome's own green
+            vec3 tn = biomeTint(p.xz + u_org);
+            v_light *= tn; v_sun *= tn;
+        }
     }
 }
 """
@@ -723,17 +756,20 @@ void main() {
     vec3 d = normalize(u_f + u_r * v_ndc.x - u_u * v_ndc.y);
     vec3 c = skyColor(d);
     if (u_flat.a < 0.5) {
-        if (u_stars > 0.01 && d.y > -0.02) {  // faint points of many sizes that twinkle; a few stand out
-            vec3 a = abs(d); float m = max(a.x, max(a.y, a.z));
-            vec2 uv = (m == a.y ? d.xz / m : (m == a.x ? d.yz / m : d.xy / m)) * 150.0;
-            float h = hash(floor(uv) + (m == a.y ? 7.0 : (m == a.x ? 19.0 : 31.0)) * sign(dot(d, vec3(1.0))));
-            if (h > 0.978) {  // (stage 3: fewer and dimmer, as the owner asked; a rare few still stand out)
+        if (u_stars > 0.01 && d.y > -0.02) {  // (stage 4) a few hundred faint points in view, a handful brighter,
+            vec3 s = vec3(d.x * u_sun.x + d.y * u_sun.y, d.y * u_sun.x - d.x * u_sun.y, d.z);  // all twinkling; the
+            vec3 a = abs(s); float m = max(a.x, max(a.y, a.z));  // sky turns with the sun (round the same axis)
+            vec2 uv = (m == a.y ? s.xz / m : (m == a.x ? s.yz / m : s.xy / m)) * 150.0;
+            float h = hash(floor(uv) + (m == a.y ? 7.0 : (m == a.x ? 19.0 : 31.0)) * sign(dot(s, vec3(1.0))));
+            if (h > 0.9935) {
                 float h2 = fract(h * 937.13), h3 = fract(h * 5711.7);
-                vec2 f = fract(uv) - 0.5 - (vec2(h2, h3) - 0.5) * 0.4;
-                float size = 0.14 + 0.2 * h2 * h2;
-                float core = step(max(abs(f.x), abs(f.y)), size);
-                float bright = 0.07 + 0.33 * h3 * h3 * h3 * h3;
-                float tw = 0.75 + 0.25 * sin(u_time * (1.1 + 2.6 * h2) + h * 700.0);
+                vec2 f = fract(uv) - 0.5 - (vec2(h2, h3) - 0.5) * 0.36;
+                bool big = h3 > 0.94;  // (no glow round any of them: the brightest stay under the bloom's threshold)
+                float sig = big ? 0.2 : 0.11 + 0.05 * h2;  // (a soft dot a pixel or two across: no crawl as it turns)
+                float core = exp(-dot(f, f) / (2.0 * sig * sig));
+                float bright = big ? 0.7 + 0.04 * h2 : 0.38 + 0.22 * h3;  // (the bright ones twinkle less deeply,
+                float tw = big ? 0.86 + 0.14 * sin(u_time * (1.1 + 1.6 * h2) + h * 700.0)  // so they stay bright)
+                               : 0.68 + 0.32 * sin(u_time * (1.3 + 2.4 * h2) + h * 700.0);
                 c += mix(vec3(1.0, 0.9, 0.78), vec3(0.78, 0.88, 1.0), h2) * core * bright * tw * u_stars
                     * clamp(d.y * 5.0 + 0.1, 0.0, 1.0);
             }
@@ -763,7 +799,7 @@ void main() {
             }
         }
     }
-    o = vec4(c, 1.0);
+    o = vec4(c + (hash(gl_FragCoord.xy) - 0.5) / 255.0, 1.0);  // (a speck of noise: no bands in the night sky)
 }
 """
 
@@ -840,6 +876,13 @@ class Renderer:
         self.stats = {"chunks": 0, "faces": 0, "drawn": 0, "ms": 0.0}
         self.smooth = True
         self.fov_scale = 1.0  # eased toward the sprint zoom by the game
+        self.tint = None  # (stage 4) the biome colour map (a texture) and its world
+        self.pipelined = False  # (stage 4) give back the frame before this one (see render): the game turns it on
+        self._held = None  # (the target the last frame was drawn into, its size, and its camera)
+        self.shown_view = None  # the camera of the picture render() last gave back: (eye, yaw, pitch, roll, fov)
+        self._frame = 0
+        self._shadow_key = None  # (the last sun's depth picture: when, from where, its matrix)
+        self._tint_lut = np.full((256, 4), 128, np.uint8)
 
     # --- set-up -------------------------------------------------------------------------------------------------
 
@@ -899,6 +942,16 @@ class Renderer:
         skin.setMinMagFilters(QOpenGLTexture.Filter.NearestMipMapLinear, QOpenGLTexture.Filter.Nearest)
         skin.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
         self.skin = skin
+        tint = QOpenGLTexture(QOpenGLTexture.Target.Target2D)  # (stage 4) the biome colour map
+        tint.setFormat(QOpenGLTexture.TextureFormat.RGBA8_UNorm)
+        tint.setSize(TINT_SIZE, TINT_SIZE)
+        tint.setMipLevels(1)
+        tint.allocateStorage(QOpenGLTexture.PixelFormat.RGBA, QOpenGLTexture.PixelType.UInt8)
+        tint.setData(0, QOpenGLTexture.PixelFormat.RGBA, QOpenGLTexture.PixelType.UInt8,
+                     np.full((TINT_SIZE, TINT_SIZE, 4), 128, np.uint8).tobytes())
+        tint.setMinMagFilters(QOpenGLTexture.Filter.Linear, QOpenGLTexture.Filter.Linear)
+        tint.setWrapMode(QOpenGLTexture.WrapMode.Repeat)
+        self.tint = tint
         # an empty vertex array for the sky, and the instance buffers of the moving things
         self.sky_vao = QOpenGLVertexArrayObject()
         self.sky_vao.create()
@@ -959,6 +1012,7 @@ class Renderer:
                 self.sky_vao.destroy()
                 self.tex.destroy()
                 self.skin.destroy()
+                self.tint.destroy()
                 self.fbo = self.resolve = self.final = self.shadow = None
                 self.ctx.doneCurrent()
         except Exception:  # noqa: BLE001 - closing must never fail
@@ -1000,6 +1054,11 @@ class Renderer:
             self.meshes.clear()
             self._keys = []
             self._world_id = world.wid
+            names = getattr(world.gen, "names", ())
+            lut = np.full((256, 4), 128, np.uint8)
+            for i, name in enumerate(names[:256]):
+                lut[i, :3] = np.clip(np.round(np.array(BIOME_TINT.get(name, (1.0, 1.0, 1.0))) * 127.5), 0, 255)
+            self._tint_lut = lut
         out = world.meshes_out
         if not out:
             return
@@ -1021,6 +1080,12 @@ class Renderer:
             if entry is None:
                 entry = self.meshes[key] = [None, None, 1]
                 changed = True
+                c = world.chunks.get(key)
+                if c is not None and getattr(c, "biome", None) is not None:  # (stage 4) its colours on the map
+                    cols = self._tint_lut[np.asarray(c.biome, np.int64).T & 255]
+                    self.tint.setData((key[0] * 16) % TINT_SIZE, (key[1] * 16) % TINT_SIZE, 0, 16, 16, 1, 0,
+                                      QOpenGLTexture.PixelFormat.RGBA, QOpenGLTexture.PixelType.UInt8,
+                                      np.ascontiguousarray(cols).tobytes())
             for i in (0, 1):
                 raw = data[i]
                 m = entry[i]
@@ -1075,16 +1140,32 @@ class Renderer:
 
     def render(self, world, eye: tuple, yaw: float, pitch: float, roll: float, fov: float, w: int, h: int,  # noqa: ANN001
                env: Env, chunks: int = 10, boxes: np.ndarray | None = None, dots: np.ndarray | None = None,
-               crack: tuple | None = None, fancy: bool = True, samples: int = 4, shaders: bool = False) -> QImage:
+               crack: tuple | None = None, fancy: bool = True, samples: int = 4, shaders: bool = False,
+               level: int | None = None, clouds: bool = True) -> QImage:
         """One frame. ``chunks``: the render distance; ``boxes`` (n, 28) and ``dots`` (n, 8) float32 instances
-        (positions relative to ``origin(eye)``); ``crack`` = (x, y, z, stage 0..9) of the block being broken."""
+        (positions relative to ``origin(eye)``); ``crack`` = (x, y, z, stage 0..9) of the block being broken.
+        ``level`` (stage 4, the Graphics option; older callers give ``fancy`` and ``shaders``): 0 Fast (flat light,
+        plain water, no clouds, no last pass: cheap for a laptop's graphics), 1 Fancy (the sun's light on what faces
+        it, waves and the sky mirrored in water, clouds, glow and a colour grade; no shadow map), 2 Fabulous (Fancy
+        with sun shadows from a shadow map and rays from the sun)."""
         t0 = time.perf_counter()
+        if level is None:
+            level = 2 if shaders else (1 if fancy else 0)
+        level = min(max(int(level), 0), 2)
+        fancy, shaders = level >= 1 and clouds, level >= 2
+        post = level >= 1
         if self.ctx is None:
             self._init()
         elif not self.ctx.makeCurrent(self.surface):
             raise RuntimeError("BlockCraft lost its graphics context")
         f = self.f
-        self._size(max(w, 16), max(h, 16), samples, shaders)
+        self._frame += 1
+        self._size(max(w, 16), max(h, 16), samples, post)
+        early = shown = None  # (stage 4) pipelined: the last frame's picture is read now, before this frame is drawn
+        held = self._held     # over it; the card has had the time between frames to finish it, so nothing waits on
+        if self.pipelined and held is not None and held[1] == (w, h, post, samples) and \
+                any(held[0] is t for t in (self.fbo, self.resolve, self.final)):  # it (the picture is a frame late)
+            early, shown = held[0].toImage(False), held[2]
         self._upload(world)
         ox, oz = self.origin(eye)[0], self.origin(eye)[2]
         cam = np.array([eye[0] - ox, eye[1], eye[2] - oz], F32)
@@ -1177,7 +1258,11 @@ class Renderer:
             f.glBindTexture(0x0DE1, self.shadow.texture())
             f.glActiveTexture(0x84C0)
         f.glUniform1f(self._u(prog, "u_amb"), float(env.ambient))
-        f.glUniform1f(self._u(prog, "u_fx"), 1.0 if shaders else 0.0)
+        f.glUniform1f(self._u(prog, "u_fx"), 1.0 if post else 0.0)
+        self.tint.bind(3)  # (stage 4) the biome colours
+        prog.setUniformValue1i(self._u(prog, "u_tint"), 3)
+        f.glActiveTexture(0x84C0)
+        f.glUniform2f(self._u(prog, "u_org"), float(ox), float(oz))
         f.glUniform3f(self._u(prog, "u_light"), float(light[0]), float(light[1]), float(light[2]))
         f.glUniform1f(self._u(prog, "u_lightpow"), power if not (env.underwater or env.in_lava) else power * 0.3)
         off = self._u(prog, "u_off")
@@ -1240,9 +1325,15 @@ class Renderer:
         if self.resolve is not None:
             QOpenGLFramebufferObject.blitFramebuffer(self.resolve, self.fbo)
             source = self.resolve
-        if shaders and self.final is not None:
-            source = self._finish(source, M, fov, w, h, env)
-        img = source.toImage(False)
+        if post and self.final is not None:
+            source = self._finish(source, M, fov, w, h, env, shaders)
+        view = (tuple(eye), yaw, pitch, roll, fov)
+        if early is None:
+            img, self.shown_view = source.toImage(False), view
+        else:
+            f.glFlush()  # (the card draws this frame while the game paints the last one)
+            img, self.shown_view = early, shown
+        self._held = (source, (w, h, post, samples), view) if self.pipelined else None
         self.ctx.doneCurrent()
         self.stats = {"chunks": len(meshes), "drawn": len(visible), "faces": faces,
                       "ms": (time.perf_counter() - t0) * 1000}
@@ -1250,8 +1341,16 @@ class Renderer:
 
     def _shadow_pass(self, light: np.ndarray, eye: tuple, ox: float, oz: float, t: float) -> np.ndarray:
         """Shaders: draw the chunks around the camera as the sun (or moon) sees them, keeping only how far each
-        point is from it. Returns the matrix that takes a position to that picture."""
+        point is from it. Returns the matrix that takes a position to that picture. (Stage 4: drawn again every third
+        frame, or at once when the camera has gone far or the light has turned; between, the last picture serves,
+        its matrix moved to this frame's origin: the sun's picture is of the world, not of the camera.)"""
         f = self.f
+        k = self._shadow_key
+        if self.shadow is not None and k is not None and k[0] == self._world_id and self._frame - k[1] < 3 and \
+                float(np.abs(light - k[2]).max()) < 0.01 and abs(eye[0] - k[3]) < 16 and abs(eye[2] - k[4]) < 16:
+            T = np.eye(4, dtype=F32)
+            T[0, 3], T[2, 3] = ox - k[5], oz - k[6]
+            return (k[7] @ T).astype(F32)
         if self.shadow is None:
             fmt = QOpenGLFramebufferObjectFormat()
             fmt.setAttachment(QOpenGLFramebufferObject.Attachment.Depth)
@@ -1300,11 +1399,13 @@ class Renderer:
             mesh.vao.bind()
             f.glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, mesh.count)
         self.shadow.release()
+        self._shadow_key = (self._world_id, self._frame, np.array(light, F32), eye[0], eye[2], ox, oz, m)
         return m
 
     def _finish(self, source: QOpenGLFramebufferObject, M: np.ndarray, fov: float, w: int, h: int, env: Env,
-                ) -> QOpenGLFramebufferObject:
-        """Shaders: the last pass over the whole picture (glow, sun rays, colour, darker corners)."""
+                rays_on: bool = True) -> QOpenGLFramebufferObject:
+        """Fancy and Fabulous: the last pass over the whole picture (glow, colour, darker corners; Fabulous: rays from
+        the sun)."""
         f, prog = self.f, self.p_post
         self.final.bind()
         f.glViewport(0, 0, w, h)
@@ -1325,7 +1426,7 @@ class Renderer:
         rays = 0.0 if (env.underwater or env.in_lava) else float(env.day) * (0.55 + 0.45 * float(env.sunset))
         if env.realm == "over":
             rays *= 1.0 - min(max(float(env.rain), 0.0), 1.0)
-        f.glUniform1f(self._u(prog, "u_rays"), rays)
+        f.glUniform1f(self._u(prog, "u_rays"), rays if rays_on else 0.0)
         self.sky_vao.bind()
         f.glDrawArrays(GL_TRIANGLES, 0, 3)
         self.sky_vao.release()

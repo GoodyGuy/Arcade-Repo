@@ -404,13 +404,24 @@ class LifeMixin:
         from app.arcade.games.blockcraft.realms import ISLE_TOP
 
         p = self.player
-        if self.record.get("wyrm_dead") or math.hypot(p.x, p.z) > 34 or any(m.kind == "wyrm" for m in self.mobs):
+        if self.record.get("wyrm_dead") and self._plume_about() or math.hypot(p.x, p.z) > 34 or \
+                any(m.kind == "wyrm" for m in self.mobs):
             return
         wyrm = Mob("wyrm", 0.5, ISLE_TOP + 34.0, 30.5, self.rng)
         wyrm.home = (0.5, ISLE_TOP + 1.0, 0.5, 0)
         self.mobs.append(wyrm)
         self.say("The Sky Wyrm wakes!", 5.0)
         self.sfx.play("guardian")
+
+    def _plume_about(self) -> bool:
+        """Is the Wyrm's Plume still in the world (carried, or lying on the ground)? Lost (with a player who fell into
+        the void, or left to despawn) the Wyrm wakes once more for it, else the Verge Gate could never open (stage 4)."""
+        if any(s is not None and s[0] == B.WYRM_PLUME for s in self.inv.slots):
+            return True
+        if any(d.item[0] == B.WYRM_PLUME for d in self.drops):
+            return True
+        return any(s is not None and s[0] == B.WYRM_PLUME for c in self.chests.values() for s in c) \
+            if isinstance(getattr(self, "chests", None), dict) else False
 
     # --- who appears where --------------------------------------------------------------------------------------
 

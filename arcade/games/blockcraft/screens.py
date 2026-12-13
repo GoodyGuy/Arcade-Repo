@@ -19,7 +19,7 @@ from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen, QPoly
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import gui as G
 from app.arcade.games.blockcraft import items as I
-from app.arcade.games.blockcraft.render import (WARM, Env, Renderer, block_box, brightness, hazard_boxes, item_boxes,
+from app.arcade.games.blockcraft.render import (LEVELS, WARM, Env, Renderer, block_box, brightness, hazard_boxes, item_boxes,
                                                 mob_boxes, set_gamma, shot_box)
 
 log = logging.getLogger(__name__)
@@ -31,7 +31,9 @@ SPLASHES = ("Also try Tank Design Studio!", "Now with 100% more blocks!", "Engin
             "Pixel perfect!", "Stack to 64!", "Diamonds below 12!", "Also has lava!", "Moo!", "Oink!",
             "One more block!", "Mind the gap!", "Works offline!", "Contains no creepers!", "Voxel-tastic!")
 RES_NAMES = {"auto": "Auto", "full": "Full", "half": "Half"}
-AUTO_PIXELS = 2_600_000  # "Auto" draws the 3D view at the window's own pixels up to this many (then a little fewer)
+AUTO_PIXELS = 4_000_000  # "Auto" draws the 3D view at the window's own pixels up to this many (then a little fewer;
+# stage 4: 2560 x 1440 is drawn at its own pixels)
+TITLE_SPEED = 3.2  # (stage 4) blocks a second the title screen's camera flies
 MIN_CHUNKS, MAX_CHUNKS = 3, 20  # the render distance
 PANO_CHUNKS = 7  # the land around the title screen's camera
 CONTAINERS = ("inventory", "crafting", "furnace", "chest", "runes", "brew", "smith", "whet", "trade", "pack")  # with slots
@@ -82,7 +84,12 @@ class ScreensMixin:
     # --- geometry -----------------------------------------------------------------------------------------------
 
     def gs(self) -> int:
-        return G.gui_scale(self.width(), self.height(), int(self.opts.get("gui", 0)))
+        s = G.gui_scale(self.width(), self.height(), int(self.opts.get("gui", 0)))
+        dpr = self.devicePixelRatioF()
+        if abs(s * dpr - round(s * dpr)) > 1e-3:  # (stage 4) a GUI pixel is always whole device pixels (at 150 %:
+            fit = [k for k in range(s, 0, -1) if abs(k * dpr - round(k * dpr)) < 1e-3]  # 2, three device pixels
+            s = fit[0] if fit else s  # each), so text and icons stay crisp at any display scaling
+        return s
 
     def gui_size(self) -> tuple[int, int]:
         s = self.gs()
@@ -140,7 +147,7 @@ class ScreensMixin:
             ch = int(o.get("chunks", 10))
             out.append(Widget("slider", "dist", QRect(cx + 5, y0 - 12, 150, 20), f"Render Distance: {ch} chunks",
                               value=(ch - MIN_CHUNKS) / (MAX_CHUNKS - MIN_CHUNKS)))
-            button("graphics", cx - 155, y0 + 12, 150, f"Graphics: {'Fancy' if o.get('fancy', True) else 'Fast'}")
+            button("graphics", cx - 155, y0 + 12, 150, f"Graphics: {LEVELS[min(max(int(o.get('gfx', 1)), 0), 2)]}")
             button("smooth", cx + 5, y0 + 12, 150, f"Smooth Lighting: {'ON' if o.get('smooth', True) else 'OFF'}")
             button("res", cx - 155, y0 + 36, 150, f"Resolution: {RES_NAMES.get(o.get('res', 'auto'), 'Auto')}")
             button("aa", cx + 5, y0 + 36, 150, f"Smooth Edges: {'ON' if o.get('aa', True) else 'OFF'}")
@@ -154,7 +161,7 @@ class ScreensMixin:
             glabel = "Moody" if gamma <= 0.01 else ("Bright" if gamma >= 0.99 else f"+{int(gamma * 100)}%")
             out.append(Widget("slider", "gamma", QRect(cx - 155, y0 + 108, 150, 20), f"Brightness: {glabel}",
                               value=gamma))
-            button("shaders", cx + 5, y0 + 108, 150, f"Shaders: {'ON' if o.get('shaders', False) else 'OFF'}")
+            button("clouds", cx + 5, y0 + 108, 150, f"Clouds: {'ON' if o.get('clouds', True) else 'OFF'}")
             button("controls", cx - 100, y0 + 136, 200, "Controls...")
             button("done", cx - 100, y0 + 168, 200, "Done")
         elif scr == "menu":
@@ -314,17 +321,20 @@ class ScreensMixin:
         w, h = self.width(), self.height()
         img = None
         tw = self.title_world
-        if tw is not None:
-            sx, sy, sz = self.title_spawn
+        cam = getattr(self, "title_cam", None)
+        if tw is not None and cam is not None:
+            sx, sy, sz, yaw = cam[:4]
             if tw.loaded_fraction(sx, sz, 3) >= 1.0:
                 if not self.title_since:
                     self.title_since = time.perf_counter()
                 env = self.__dict__.setdefault("_title_env", Env(0.17, 0.0))
                 env.time = self.time
                 rw, rh = self.render_resolution()
-                img = self.renderer.render(tw, (sx, sy + 15.0, sz), self.time * 2.4, 10.0, 0.0, 75.0, rw, rh, env,
-                                           PANO_CHUNKS, fancy=True, samples=4 if self.opts.get("aa", True) else 0,
-                                           shaders=bool(self.opts.get("shaders", False)))
+                level = self.gfx_level()
+                self.renderer.pipelined = not getattr(self, "_grabbing", False)
+                img = self.renderer.render(tw, (sx, sy, sz), yaw, 13.0, 0.0, 75.0, rw, rh, env, PANO_CHUNKS,
+                                           samples=4 if self.opts.get("aa", True) and level else 0, level=level,
+                                           clouds=bool(self.opts.get("clouds", True)))
         fade = min(1.0, (time.perf_counter() - self.title_since) / 0.8) if img is not None else 0.0
         if fade < 1.0:
             g = QLinearGradient(0, 0, 0, h)
@@ -427,6 +437,39 @@ class ScreensMixin:
             G.draw_text(p, r.x() + 34, r.y() + 22, f"{mode}, Day {days}", (128, 128, 128))
         p.restore()
 
+    def grab(self, *args):  # noqa: ANN002, ANN201 - QWidget.grab's
+        """(stage 4) A picture of the widget shows this very frame (the renderer holds none back for it)."""
+        self._grabbing = True
+        try:
+            return super().grab(*args)
+        finally:
+            self._grabbing = False
+
+    def gfx_level(self) -> int:
+        """(stage 4) The Graphics option: 0 Fast, 1 Fancy, 2 Fabulous."""
+        return min(max(int(self.opts.get("gfx", 1)), 0), 2)
+
+    def title_fly(self, dt: float) -> None:
+        """(stage 4) The title screen's camera: a slow flight over the land a little above its tops, curving now
+        and then; it waits where the land ahead is not built yet."""
+        tw = self.title_world
+        cam = getattr(self, "title_cam", None)
+        if cam is None:
+            sx, sy, sz = self.title_spawn
+            cam = self.title_cam = [sx, sy + 16.0, sz, 0.0, 0.0]  # x, y, z, heading (degrees), seconds flown
+        x, y, z, yaw, t = cam
+        dt = min(max(dt, 0.0), 0.1)
+        r = math.radians(yaw)
+        fx, fz = -math.sin(r), math.cos(r)
+        if tw.loaded_fraction(x + fx * 40, z + fz * 40, 2) >= 1.0:
+            x, z, t = x + fx * TITLE_SPEED * dt, z + fz * TITLE_SPEED * dt, t + dt
+            yaw = (yaw + math.sin(t * 0.045) * 4.0 * dt) % 360.0
+            tops = [tw.top_y(math.floor(x + fx * d), math.floor(z + fz * d)) for d in (0, 10, 20, 32)]
+            want = max(max(tops), tw.sea) + 15.0
+            y += (want - y) * min(1.0, dt * 0.5)
+        cam[:] = [x, y, z, yaw, t]
+        tw.pump(x, z, PANO_CHUNKS)
+
     # --- the world view -----------------------------------------------------------------------------------------
 
     def render_resolution(self) -> tuple[int, int]:
@@ -497,10 +540,11 @@ class ScreensMixin:
         fall = self.weather_dots(eye)  # rain or snow around the camera (None under a clear sky)
         if fall is not None:
             dots = fall if dots is None else np.concatenate([dots, fall])
+        level = self.gfx_level()  # (stage 4: Fast draws no smoothed edges either)
+        r.pipelined = not getattr(self, "_grabbing", False)  # (a picture taken of the widget: this very frame)
         img = self.renderer.render(self.world, eye, yaw, pitch, roll, fov, rw, rh, env, chunks, boxes, dots, crack,
-                                   fancy=bool(self.opts.get("fancy", True)),
-                                   samples=4 if self.opts.get("aa", True) else 0,
-                                   shaders=bool(self.opts.get("shaders", False)))
+                                   samples=4 if self.opts.get("aa", True) and level else 0, level=level,
+                                   clouds=bool(self.opts.get("clouds", True)))
         self._blit_view(p, img)
         if self._last_paint:
             self.frame_ms = self.frame_ms * 0.85 + min((now - self._last_paint) * 1000, 250) * 0.15
@@ -510,6 +554,9 @@ class ScreensMixin:
             self.fps = self._fps_frames / (now - self._fps_t0)
             self._fps_frames = 0
             self._fps_t0 = now
+        if r.shown_view is not None:  # (stage 4) what is drawn over the picture follows the camera it was drawn from
+            eye, yaw, pitch, roll, fov = r.shown_view
+        self.shown_cam = (eye, yaw, pitch, roll, fov)
         M = Renderer.basis(yaw, pitch, roll)
         if self.target is not None and self.overlay is None and not self.hide_hud:
             self._paint_outline(p, eye, M, fov, w, h)

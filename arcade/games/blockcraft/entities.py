@@ -654,6 +654,7 @@ LOVE_TIME = 30.0  # seconds a fed animal looks for another
 BREED_REST = 300.0  # seconds before it may have young again
 BABY_SCALE = 0.55
 SUN_BURNS = {"zombie"}  # the light of day sets these on fire (they make for shade or water)
+DAY_CALM = {"spider", "prowler"}  # out in the light of day these hunt no one; struck, they strike back (stage 4)
 SWIMMERS = {"fish"}  # these live under water like a fish
 SWIM_SPEED: dict = {}  # ... and push so hard a tick (0.014 where nothing is said)
 GRUDGE = {"polar_bear"}  # struck, these strike back
@@ -868,7 +869,8 @@ class Mob(Body):
             hx, hz = self.shade[0] - self.x, self.shade[1] - self.z
             self.target_yaw = math.degrees(math.atan2(-hx, hz))
             forward, speed = (1.0 if math.hypot(hx, hz) > 0.7 else 0.0), 0.3
-        elif (self.hostile or self.angry > 0) and dist < player.seen and abs(player.y - self.y) < 8:
+        elif (self.hostile and not self._day_calm(world, day) or self.angry > 0) and dist < player.seen and \
+                abs(player.y - self.y) < 8:
             if self.angry > 0:
                 self.angry -= TICK
                 speed = 0.3
@@ -1051,10 +1053,17 @@ class Mob(Body):
         self.vx += (self.x - from_x) / d * 0.4
         self.vz += (self.z - from_z) / d * 0.4
         self.vy = 0.36
-        if self.kind in GRUDGE:
-            self.angry = 20.0  # a struck bear strikes back
+        if self.kind in GRUDGE or self.kind in DAY_CALM:
+            self.angry = 20.0  # a struck bear strikes back (and a spider or prowler struck by day)
         elif not self.hostile:
             self.panic = 5.0
+
+    def _day_calm(self, world, day: float) -> bool:  # noqa: ANN001
+        """A spider or a prowler under the open sky by day: it leaves the player be (the playtest of stage 4: a
+        pack left over from the night hunted a new player all morning)."""
+        if self.kind not in DAY_CALM or day <= 0.5:
+            return False
+        return world.light_at(math.floor(self.x), math.floor(self.y + 0.5), math.floor(self.z))[0] >= 12
 
     def boxes(self, a: float, light: np.ndarray) -> list:
         pos = self.lerp(a)

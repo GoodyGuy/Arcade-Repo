@@ -40,9 +40,12 @@ from app.arcade.games.blockcraft.worldtype import RulesMixin
 from app.arcade.games.blockcraft.world import World
 
 PANO_SEED = 20261119  # the world turning behind the title screen
+_TITLE_SPAWN: list = []  # its start, found once (the search plans villages: about 3 s, so on the loading screen)
 PARALLEL = True  # build the world with helper processes (tests turn this off: helper threads)
 DEFAULT_OPTS = {"fov": 70, "chunks": 10, "fancy": True, "smooth": True, "res": "auto", "aa": True, "shaders": False,
-                "bob": True, "music": True, "gui": 0, "gamma": 0.5, "particles": True}
+                "bob": True, "music": True, "gui": 0, "gamma": 0.5, "particles": True, "gfx": 1, "clouds": True}
+# (stage 4) "gfx": the Graphics level, 0 Fast, 1 Fancy, 2 Fabulous (render.LEVELS); "fancy" and "shaders" follow it
+# (older saves had only those two)
 RES_MODES = ("auto", "full", "half")
 SAVE_FORMAT = 2  # 1: the first BlockCraft's walled worlds (their terrain is made anew)
 _thumb_cache: dict = {}
@@ -133,6 +136,10 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMix
                 if k in opts and isinstance(opts[k], type(v)) or k in opts and isinstance(v, float) and \
                         isinstance(opts[k], int):
                     self.opts[k] = opts[k]
+        if isinstance(opts, dict) and not isinstance(opts.get("gfx"), int):  # (stage 4) a save from before the levels
+            self.opts["gfx"] = 2 if self.opts.get("shaders") else (1 if self.opts.get("fancy", True) else 0)
+        self.opts["gfx"] = int(min(max(int(self.opts.get("gfx", 1)), 0), 2))
+        self.opts["fancy"], self.opts["shaders"] = self.opts["gfx"] >= 1, self.opts["gfx"] == 2
         self.opts["fov"] = int(min(max(self.opts["fov"], 30), 110))
         self.opts["chunks"] = int(min(max(self.opts["chunks"], MIN_CHUNKS), MAX_CHUNKS))
         if self.opts["res"] not in RES_MODES:
@@ -238,7 +245,7 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMix
         elif self.screen == "game" and self.player is not None:
             self.update_world(dt)
         elif self.screen == "title" and self.title_world is not None:
-            self.title_world.pump(self.title_spawn[0], self.title_spawn[2], PANO_CHUNKS)
+            self.title_fly(dt)  # (stage 4) a slow flight over the land
         self.net_after(dt)
 
     def step_loading(self) -> None:
@@ -265,6 +272,8 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMix
         yield 0.85
         for item in B.CREATIVE_ITEMS[:12]:
             G.item_icon(item, 16 * self.gs())
+        yield 0.9
+        self._start_title_world()  # (stage 4: here, not on the title screen, where it froze the menu 3 s)
         yield 1.0
 
     def _start_title_world(self) -> None:
@@ -274,8 +283,13 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMix
         try:
             from app.arcade.games.blockcraft.world import World
 
-            self.title_world = World(PANO_SEED, self.pool)
-            self.title_spawn = self.title_world.gen.find_spawn()
+            from app.arcade.games.blockcraft.flatgen import GEN_NOW, clean_rules, rules_text
+
+            self.title_world = World(PANO_SEED, self.pool, rules=rules_text(clean_rules({"gen": GEN_NOW})))  # (stage 4:
+            if not _TITLE_SPAWN:  # the lands new worlds get; quitting to the title later finds it at once)
+                _TITLE_SPAWN.append(self.title_world.gen.find_spawn())
+            self.title_spawn = _TITLE_SPAWN[0]
+            self.title_cam = None
             self.title_since = 0.0
         except Exception:  # noqa: BLE001 - the title just keeps its plain sky
             log.info("BlockCraft title world not made", exc_info=True)
@@ -556,8 +570,11 @@ class BlockCraftGame(RulesMixin, OnlineMixin, Stage3Mixin, Stage2Mixin, LobbyMix
             self.screen = "select"
         elif wid == "cancel_delete":
             self.screen = "select"
-        elif wid in ("graphics", "smooth", "bob", "music", "particles", "aa", "shaders"):
-            key = "fancy" if wid == "graphics" else wid
+        elif wid == "graphics":  # (stage 4) Fast, Fancy, Fabulous, round again
+            self.opts["gfx"] = (int(self.opts.get("gfx", 1)) + 1) % 3
+            self.opts["fancy"], self.opts["shaders"] = self.opts["gfx"] >= 1, self.opts["gfx"] == 2
+        elif wid in ("smooth", "bob", "music", "particles", "aa", "clouds"):
+            key = wid
             self.opts[key] = not self.opts.get(key, DEFAULT_OPTS.get(key, True))
             if wid == "smooth":
                 for world in (self.world, self.title_world):

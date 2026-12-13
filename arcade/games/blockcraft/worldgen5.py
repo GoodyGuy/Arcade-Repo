@@ -63,6 +63,8 @@ _WOOD = {W.FOREST: (B.OAK_LOG, B.OAK_LEAVES), W.BIRCH_FOREST: (B.BIRCH_LOG, B.BI
          W2.JUNGLE: (B.KAPOK_LOG, B.KAPOK_LEAVES), W.SAVANNA: (B.ACACIA_LOG, B.ACACIA_LEAVES),
          W.PLAINS: (B.OAK_LOG, B.OAK_LEAVES), W2.BLOSSOM: (B.OAK_LOG, W2.B.BLOSSOM_LEAVES),
          W.MEADOW: (B.OAK_LOG, B.OAK_LEAVES), W.MARSH: (B.OAK_LOG, B.OAK_LEAVES)}
+_MILD = (W.PLAINS, W.FOREST, W.BIRCH_FOREST, W.MEADOW, W2.FLOWER_PLAINS, W2.FOREST_HILLS, W2.ALPINE)
+_DARK_WOODS = (W.TAIGA, W.OLD_GROWTH, W2.GIANTS, W2.SNOWY_TAIGA, W2.FOREST_HILLS, W.FOREST)
 _FLOWERS = np.array([B.DANDELION, B.POPPY, B.ORCHID, B.LUPINE, B.HEATHER, B.EDELWEISS, B.DANDELION, B.POPPY], np.uint16)
 
 
@@ -425,10 +427,13 @@ class Generator5(Generator4):
         flower_kind = _FLOWERS[(np.abs(n.fbm2(X / 40 + 6800, Z / 40 + 6800, 1)) * 16).astype(np.int64) % 8]
         flowery = (face == FLOWER_FOREST) | np.isin(base, (W.MEADOW, W2.FLOWER_PLAINS))
         put(empty & grassy & flowery & (roll < 0.30), flower_kind)
-        put(empty & grassy & (patch > 0.42) & (roll < 0.35) & ~np.isin(base, (W.DESERT, W2.DUNES)), flower_kind)
+        g6 = self.version >= 6  # (generator 6: flower patches only on mild green land, fewer; the mushrooms below)
+        mild = np.isin(base, _MILD) | (face == SPARSE_FOREST) if g6 else ~np.isin(base, (W.DESERT, W2.DUNES))
+        put(empty & grassy & (patch > 0.42) & (roll < (0.2 if g6 else 0.35)) & mild, flower_kind)
         put(empty & grassy & woods & (roll2 < 0.10), B.FERN)
         put(empty & grassy & np.isin(base, (W.TAIGA, W.OLD_GROWTH, W2.GIANTS, W2.SNOWY_TAIGA)) & (roll2 > 0.92), B.FERN)
-        put(empty & grassy & woods & (roll > 0.988), np.where(roll2 > 0.5, B.RED_MUSHROOM, B.BROWN_MUSHROOM))
+        mush = (roll > 0.994) & np.isin(base, _DARK_WOODS) if g6 else roll > 0.988
+        put(empty & grassy & woods & mush, np.where(roll2 > (0.85 if g6 else 0.5), B.RED_MUSHROOM, B.BROWN_MUSHROOM))
         mossy = np.isin(base, (W.OLD_GROWTH, W.RAINFOREST, W2.JUNGLE)) | (face == MOSSY_HILLS)
         put(empty & grassy & mossy & (patch > 0.0) & (roll2 > 0.82), B.MOSS_CARPET)
         stony = np.isin(ground, (B.STONE, B.GRAVEL, B.DIRT, B.SAND, B.RED_SAND, B.SLATE, B.GRANITE))

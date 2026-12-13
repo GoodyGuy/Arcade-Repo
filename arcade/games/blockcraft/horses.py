@@ -419,10 +419,8 @@ class HorseMixin:
                 p.fillRect(QRect(ox + 8, y, 16, 16), QColor(139, 139, 139, 190))
 
     def pack_closed(self) -> None:
-        self.pack_mob = None
-        if getattr(self, "joined", False):
-            self._pack_views.pop(self.pack_pos, None)
-        self.pack_pos = None
+        self.pack_mob = None  # (a joined player's copy of the pack is let go by online.py once the host has been told
+        self.pack_pos = None  # the last slots changed and that it is shut: dropped here, a change made just before was lost)
 
     def _packs_tick(self) -> None:
         """The pack screen shuts when its mount is gone or left behind."""

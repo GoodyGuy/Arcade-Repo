@@ -35,6 +35,9 @@ ENTER_CHUNKS = 3  # the land that must stand around the player before the world 
 SKY_LIMIT = 220.0  # no flying above this
 REPLACEABLE = {B.AIR, B.WATER, B.TALL_GRASS, B.FERN, B.LAVA, B.DEAD_BUSH, B.SEAGRASS, B.DRY_TUFT} | \
     set(range(B.FLOW + 1, B.FLOW + 8)) | set(B.LAVA_SET)
+SMALL_FLOWERS = {*B.FLOWERS, B.WISP_BLOOM}  # (stage 4) a block set on one of these takes its place (the flower drops)
+RELICS = (B.WYRM_PLUME, B.EMBER_HEART, B.WARDEN_BOUGH, B.CROWN)  # (stage 4) a boss's relic lands where it can be picked
+# up, and stays (the Crown too: the Sovereign never rises again)
 PLANTS = {B.TORCH, B.TALL_GRASS, B.FERN, B.DEAD_BUSH, B.SUGAR_CANE, B.OAK_SAPLING, B.RED_MUSHROOM, B.BROWN_MUSHROOM,
           B.SEAGRASS, B.KELP, *B.FLOWERS, *B.CROPS, B.STALAGMITE, B.SUNFLOWER, B.SUNFLOWER_TOP, B.DRY_TUFT,
           B.WISP_BLOOM, B.SULFUR_CRYSTAL}  # they go when the block under them goes
@@ -212,12 +215,15 @@ class PlayMixin:
             for _ in range(8):
                 self._spawn_animals(8.0, 44.0)
         self._load_riders(r)
+        first = not r.get("visited")
         self.record["visited"] = True
         self.screen = "game"
         self.overlay = None
         self.acc = 0.0
         self.env = Env(self.tod, self.time, self.dim)
         self.capture_if_playing()
+        if first and not self.creative and self.dim == "over":  # (stage 4, from the playtest: a new player's first step)
+            self.say("Hold the left mouse button on a tree for wood.  R: recipes", 10.0)
         self.progress_changed.emit()
 
     def _unbury(self, body) -> None:  # noqa: ANN001 - a Body
@@ -531,6 +537,7 @@ class PlayMixin:
             return
         self._teleport_spawn()
         self.overlay = None
+        self.hurt_cool = 3.0  # (three seconds' grace: monsters waiting at the spawn do not kill again at once)
         self.capture_if_playing()
 
     # --- mobs, drops, falling blocks, furnaces ------------------------------------------------------------------
@@ -624,7 +631,12 @@ class PlayMixin:
         for item, lo, hi in MOB_DROPS.get(m.kind, []):
             n = int(self.rng.integers(lo, hi + 1))
             if n > 0 and m.baby <= 0:
-                self._spawn_drop(m.x, m.y + 0.5, m.z, I.stack(item, n))
+                x, y, z = m.x, m.y + 0.5, m.z
+                if item in RELICS and not self._ground_below(x, y, z):  # (a Wyrm beaten over the void: the plume
+                    x, y, z = self.player.x, self.player.y + 0.5, self.player.z  # comes down at the player's feet)
+                    if not self._ground_below(x, y, z) and m.home is not None:  # (both over the void: at its home)
+                        x, y, z = m.home[0], m.home[1] + 0.5, m.home[2]
+                self._spawn_drop(x, y, z, I.stack(item, n))
         if m.saddled:
             self._spawn_drop(m.x, m.y + 0.5, m.z, I.stack(B.SADDLE, 1))
         self.gain_xp(5 if m.hostile else int(self.rng.integers(1, 4)))
@@ -636,6 +648,11 @@ class PlayMixin:
             self.sfx.play("levelup")
             self.say("The Sky Wyrm is beaten. The isles are quiet.", 8.0)
             self.award("wyrm")
+
+    def _ground_below(self, x: float, y: float, z: float) -> bool:
+        """Is there a floor somewhere under (x, y, z) for a thing dropped there to land on?"""
+        fx, fy, fz = math.floor(x), math.floor(y), math.floor(z)
+        return any(B.SOLID[self.world.get(fx, yy, fz)] for yy in range(fy, max(-1, fy - 96), -1))
 
     def _spawn_drop(self, x: float, y: float, z: float, s: list, scatter: float = 0.1, delay: float = 0.4,
                     v: tuple | None = None) -> None:
@@ -650,7 +667,7 @@ class PlayMixin:
         keep = []
         for d in self.drops:
             d.tick(self.world)
-            if d.age > 300 or d.y < -20:
+            if d.age > 300 and d.item[0] not in RELICS or d.y < -20:
                 continue
             if d.delay <= 0 and self.health > 0 and abs(d.x - p.x) < 1.3 and abs(d.z - p.z) < 1.3 and \
                     p.y - 0.5 < d.y < p.y + 2.2:
@@ -1073,11 +1090,12 @@ class PlayMixin:
     def place_block(self, pos: tuple, normal: tuple, item: int) -> bool:
         w = self.world
         target = w.get(*pos)
-        if target in (B.TALL_GRASS, B.FERN, B.DEAD_BUSH, B.SEAGRASS, B.DRY_TUFT):
-            x, y, z = pos
+        flower = target in SMALL_FLOWERS and B.is_block(item) and bool(B.SOLID[item])  # (stage 4, from the playtest:
+        if target in (B.TALL_GRASS, B.FERN, B.DEAD_BUSH, B.SEAGRASS, B.DRY_TUFT) or flower:  # a table set down in a
+            x, y, z = pos  # field of flowers stood on the flower, floating; now it takes the flower's place)
         else:
             x, y, z = pos[0] + normal[0], pos[1] + normal[1], pos[2] + normal[2]
-        if not w.inside(x, y, z) or w.get(x, y, z) not in REPLACEABLE:
+        if not w.inside(x, y, z) or (w.get(x, y, z) not in REPLACEABLE and not flower):
             return False
         block = item
         if item in (B.FURNACE, B.CHEST):
@@ -1090,6 +1108,8 @@ class PlayMixin:
             box = (x, y, z, x + 1, y + 1, z + 1)
             if _box_hit(self.player.box(), box) or any(_box_hit(m.box(), box) for m in self.mobs if not m.dead):
                 return False
+        if flower and not self.creative:
+            self._spawn_drop(x + 0.5, y + 0.2, z + 0.5, [target, 1, 0])
         self._set_blocks([(x, y, z, block)])
         if block == B.SUNFLOWER and w.get(x, y + 1, z) == B.AIR:
             self._set_blocks([(x, y + 1, z, B.SUNFLOWER_TOP)])  # its head, a block higher
