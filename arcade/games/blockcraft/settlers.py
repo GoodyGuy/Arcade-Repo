@@ -887,7 +887,7 @@ class SettlerMixin:
         ok = super().place_block(pos, normal, item)
         if ok and item in JOB_OF_STATION and self.dim == "over":
             w = self.world
-            at = tuple(int(a + b) for a, b in zip(pos, normal))
+            at = tuple(int(a + b) for a, b in zip(pos, normal, strict=False))
             self.station_set_down(at if w.get(*at) == item else tuple(pos))
         return ok
 

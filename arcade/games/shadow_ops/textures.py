@@ -3,7 +3,6 @@ warm highlights, a soft S curve) and the atlas: every texture of a map as the la
 
 from __future__ import annotations
 
-import math
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt

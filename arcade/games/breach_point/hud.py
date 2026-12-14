@@ -233,7 +233,7 @@ def weapon_pix(wid: str, w: int, h: int, col: tuple, accent: bool = True) -> QPi
         pm = _blank(w, h)
         q = QPainter(pm)
         base = QColor(*col)
-        for i, ((cx, cy, cz), (hx, hy, hz), c) in enumerate(parts):
+        for i, ((_cx, cy, cz), (_hx, hy, hz), c) in enumerate(parts):
             colr = base
             if accent and i == len(parts) - 1 or (accent and c[0] + c[1] + c[2] > 1.6 and c[1] != c[2]):
                 colr = QColor(int(c[0] * 255), int(c[1] * 255), int(c[2] * 255))

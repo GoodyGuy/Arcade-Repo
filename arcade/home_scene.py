@@ -31,11 +31,15 @@ def _hash(*xs: float) -> float:
 
 
 def neon_text_pixmap(text: str, size: float, color: QColor, family: str = "Segoe Script", bold: bool = True,
-                     lit: bool = True, italic: bool = False, pad: float = 0.5) -> QPixmap:
-    """Text drawn as a glowing neon tube (or the dark, unlit tube); ``pad``: the margin for the glow, of ``size``."""
+                     lit: bool = True, italic: bool = False, pad: float = 0.5,
+                     weight: QFont.Weight | None = None) -> QPixmap:
+    """Text drawn as a glowing neon tube (or the dark, unlit tube); ``pad``: the margin for the glow, of ``size``;
+    ``weight`` (instead of ``bold``): a light face gives single-tube capitals."""
     f = QFont(family)
     f.setPixelSize(max(int(size), 4))
     f.setBold(bold)
+    if weight is not None:
+        f.setWeight(weight)
     f.setItalic(italic)
     path = QPainterPath()
     path.addText(0, 0, f, text)
@@ -46,8 +50,14 @@ def neon_text_pixmap(text: str, size: float, color: QColor, family: str = "Segoe
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.translate(pad - box.x(), pad - box.y())
+    neon_stroke(p, path, color, max(size * 0.07, 1.5), lit)
+    p.end()
+    return pm
+
+
+def neon_stroke(p: QPainter, path: QPainterPath, color: QColor, tube: float, lit: bool = True) -> None:
+    """``path`` drawn as a neon tube ``tube`` px thick: lit (a glow about 2.75 tubes each side) or the dark tube."""
     p.setBrush(Qt.BrushStyle.NoBrush)
-    tube = max(size * 0.07, 1.5)
     if lit:
         for k, a in ((5.5, 18), (3.8, 30), (2.6, 55), (1.7, 110)):
             c = QColor(color)
@@ -64,8 +74,6 @@ def neon_text_pixmap(text: str, size: float, color: QColor, family: str = "Segoe
         c.setAlpha(200)
         p.setPen(QPen(c, tube, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         p.drawPath(path)
-    p.end()
-    return pm
 
 
 class NeonSign:

@@ -10,12 +10,12 @@ import time
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, \
-    QPolygonF, QRadialGradient, QTransform
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen, \
+    QPixmap, QPolygonF, QRadialGradient, QTransform
 from PySide6.QtWidgets import QWidget
 
 from app.arcade import pixelfont
-from app.arcade.home_scene import neon_text_pixmap
+from app.arcade.home_scene import neon_stroke, neon_text_pixmap
 
 _rng = random.Random()  # the arcade's own (the program's random numbers are not touched)
 NEON = ("#ff3fb4", "#29f3ff", "#ffe14d", "#7dff4a", "#a66bff", "#ff8a1f")
@@ -478,11 +478,17 @@ class CritterPen:
 # --- title logo ----------------------------------------------------------------------------------------------------
 
 class TitleLogo:
-    """'Break Room' in pink neon script over a chrome 'ARCADE'; the letters pop in, a shine sweeps across. Everything
-    it draws (the animation included) stays inside ``bounds``."""
+    """GOODYS ARCADE: 'GOODYS' in chrome letters over an 'ARCADE' marquee (cyan neon tube capitals spread out under
+    the name, a pink neon bar and a yellow neon star either side). The letters pop in, the marquee lights from the
+    middle out, a shine sweeps across the chrome, a sparkle twinkles on it and now and then a neon letter flickers.
+    Everything it draws (the animation included) stays inside ``bounds``."""
 
+    NAME, WORD = "GOODYS", "ARCADE"
     BOB = 0.025  # of the height, up and down
     OVERSHOOT = 0.06  # the pop-in grows a little past full size
+    SIGN = 0.3  # the marquee's lettering, of the height
+    SPARKLE = 0.16  # the sparkle's reach, of the height
+    TUBE, BAR, STAR = "#29f3ff", "#ff3fb4", "#ffe14d"
 
     def __init__(self, height: float) -> None:
         self.height = max(height, 20.0)
@@ -490,23 +496,30 @@ class TitleLogo:
         f = QFont("Impact")
         f.setPixelSize(int(size))
         f.setItalic(True)
-        self.letters: list[tuple[QPixmap, float]] = []
-        x = 0.0
-        for ch in "ARCADE":
+        self.pad = self.height * 0.12  # round each chrome letter (its glow)
+        self.letters: list[tuple[QPixmap, float, float]] = []  # the pixmap, its glyph's left and how far down
+        self.glyphs: list[QRectF] = []  # each chrome letter's outline box (from the word's left, the letters' top)
+        # typeset as a word (the font's advances and kerning, a little tracking), each letter its own pixmap
+        fm = QFontMetricsF(f)
+        boxes = []
+        for i, ch in enumerate(self.NAME):
             path = QPainterPath()
             path.addText(0, 0, f, ch)
-            box = path.boundingRect()
+            boxes.append((path, path.boundingRect(), fm.horizontalAdvance(self.NAME[:i]) + i * size * 0.05))
+        left0 = min(at + box.x() for _p, box, at in boxes)
+        top0 = min(box.y() for _p, box, _at in boxes)
+        self.word_w = 0.0
+        for path, box, at in boxes:
+            x, dy = at + box.x() - left0, box.y() - top0
             pm = self._chrome_letter(path, box)
-            self.letters.append((pm, x))
-            x += box.width() * 1.02 + size * 0.02
-        self.word_w = x
-        self.letter_h = self.letters[0][0].height() if self.letters else 0
-        self.script = neon_text_pixmap("Break Room", self.height * 0.42, QColor("#ff3fb4"), "Segoe Script", pad=0.24)
-        self.script_dark = neon_text_pixmap("Break Room", self.height * 0.42, QColor("#ff3fb4"), "Segoe Script",
-                                            lit=False, pad=0.24)
+            self.letters.append((pm, x, dy))
+            self.glyphs.append(QRectF(x, self.pad + dy, box.width(), box.height()))
+            self.word_w = max(self.word_w, x + box.width())
+        self.letter_h = max((dy + pm.height() for pm, _x, dy in self.letters), default=0)
+        self._build_marquee()
 
     def _chrome_letter(self, path: QPainterPath, box: QRectF) -> QPixmap:
-        pad = self.height * 0.12
+        pad = self.pad
         pm = QPixmap(int(box.width() + 2 * pad) + 2, int(box.height() + 2 * pad) + 2)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
@@ -533,84 +546,206 @@ class TitleLogo:
         p.end()
         return pm
 
+    # the marquee ----------------------------------------------------------------------------------------------------
+
+    def _build_marquee(self) -> None:
+        """The ARCADE marquee's neon letters (lit and dark), spread under the name, and its size."""
+        size = self.height * self.SIGN
+        self.sign_pad = size * 0.35
+        light = QFont.Weight.Light
+        self.sign_lit = [neon_text_pixmap(ch, size, QColor(self.TUBE), "Bahnschrift", False, pad=0.35, weight=light)
+                         for ch in self.WORD]
+        self.sign_dark = [neon_text_pixmap(ch, size, QColor(self.TUBE), "Bahnschrift", False, lit=False, pad=0.35,
+                                           weight=light) for ch in self.WORD]
+        widths = [pm.width() - 2 * self.sign_pad - 2 for pm in self.sign_lit]
+        n = len(widths)
+        gap = max((self.word_w * 0.8 - sum(widths)) / max(n - 1, 1), size * 0.25)
+        span = sum(widths) + gap * (n - 1)
+        self.tube = max(size * 0.07, 1.5)
+        self.bar = size * 1.5  # a bar's length
+        self.star_r = size * 0.32
+        self.bar_gap = gap * 0.9  # from the letters to a bar
+        edge = self.bar_gap + self.bar + 2.3 * self.star_r + self.sign_pad  # from the letters to the marquee's edge
+        self.marquee_size = (int(span + 2 * edge) + 2, max(pm.height() for pm in self.sign_lit))
+        self.sign_x: list[float] = []  # each letter's left, in the marquee
+        x = edge
+        for wdt in widths:
+            self.sign_x.append(x)
+            x += wdt + gap
+        self.sign_w = widths
+        cap = self.marquee_size[1] - 2 * self.sign_pad - 2
+        self.sign_cy = self.sign_pad + cap / 2  # the letters' middle, in the marquee
+        glyph_bottom = max(g.bottom() for g in self.glyphs)
+        self.sign_top = glyph_bottom + self.height * 0.1 - self.sign_pad  # the marquee's top, below the letters' top
+        self._marquees: dict[int, QPixmap] = {}
+
+    def _marquee(self, dark: int) -> QPixmap:
+        """The marquee: every tube lit (``dark`` -1), one letter out (its index) or all of it off (-2)."""
+        pm = self._marquees.get(dark)
+        if pm is not None:
+            return pm
+        pm = QPixmap(*self.marquee_size)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for i, x in enumerate(self.sign_x):
+            off = dark in (-2, i)
+            p.drawPixmap(QPointF(x - self.sign_pad, 0), (self.sign_dark if off else self.sign_lit)[i])
+        lit = dark != -2
+        cy = self.sign_cy
+        for side in (-1, 1):
+            inner = (self.sign_x[0] - self.bar_gap if side < 0
+                     else self.sign_x[-1] + self.sign_w[-1] + self.bar_gap)
+            outer = inner + side * self.bar
+            bar = QPainterPath(QPointF(inner, cy))
+            bar.lineTo(outer, cy)
+            neon_stroke(p, bar, QColor(self.BAR), self.tube, lit)
+            neon_stroke(p, _star_path(QPointF(outer + side * 1.3 * self.star_r, cy), self.star_r), QColor(self.STAR),
+                        self.tube * 0.9, lit)
+        p.end()
+        self._marquees[dark] = pm
+        return pm
+
+    # where it draws -------------------------------------------------------------------------------------------------
+
     def size(self) -> tuple[float, float]:
         b = self.bounds(0.0, 0.0)
         return b.width(), b.height()
 
-    def _script_transform(self, x0: float, top: float) -> QTransform:
-        tf = QTransform()
-        tf.translate(x0 + self.word_w * 0.02, top + self.height * 0.2)
-        tf.rotate(-7)
-        return tf
-
-    def _script_rect(self) -> QRectF:
-        pm = self.script
-        return QRectF(-pm.width() * 0.12, -pm.height() * 0.55, pm.width(), pm.height())
+    def _sparkle_at(self, i: int, x0: float, top: float) -> QPointF:
+        """The sparkle's middle on chrome letter ``i`` (its top right; the letter at rest)."""
+        g = self.glyphs[i]
+        return QPointF(x0 + g.left() + g.width() * 0.82, top + g.top() + g.height() * 0.12)
 
     def bounds(self, centre_x: float, top: float) -> QRectF:
         """Where the logo draws when painted at (``centre_x``, ``top``), whatever the animation does."""
         x0 = centre_x - self.word_w / 2
-        pad = self.height * 0.12
         grow = self.letter_h * self.OVERSHOOT / 2 + self.height * self.BOB
-        letters = QRectF(x0 - pad, top + self.height * 0.3 - pad, self.word_w + 2 * pad, self.letter_h)
-        letters = letters.adjusted(-grow, -grow, grow, grow)
-        return letters.united(self._script_transform(x0, top).mapRect(self._script_rect()))
+        out = QRectF(x0 - self.pad, top, self.word_w + 2 * self.pad, self.letter_h).adjusted(-grow, -grow, grow, grow)
+        mw, mh = self.marquee_size
+        out = out.united(QRectF(centre_x - mw / 2, top + self.sign_top, mw, mh))
+        r = self.height * (self.SPARKLE + self.BOB)
+        for i in range(len(self.glyphs)):
+            c = self._sparkle_at(i, x0, top)
+            out = out.united(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r))
+        return out
+
+    # drawing --------------------------------------------------------------------------------------------------------
 
     def paint(self, p: QPainter, centre_x: float, top: float, t: float, intro: float, party: float = 0.0) -> None:
-        """``intro``: seconds since the arcade appeared (the letters drop in)."""
+        """``intro``: seconds since the arcade appeared (the letters drop in, then the marquee lights)."""
         x0 = centre_x - self.word_w / 2
-        base_y = top + self.height * 0.3
-        pad = self.height * 0.12
-        for i, (pm, x) in enumerate(self.letters):
+        pad = self.pad
+        base_y = top + pad
+        sweep = (t % 6.0) / 0.9  # the shine every 6 s
+        shine = 0 < sweep < 1 and intro > 1.2
+        sx = x0 - self.height + (self.word_w + 2 * self.height) * sweep
+        for i, (pm, x, dy) in enumerate(self.letters):
             k = (intro - 0.12 * i) / 0.55
             if k <= 0:
                 continue
             grow = min(ease_out_back(k), 1 + self.OVERSHOOT)  # pops in where it stands (never past the bounds)
             bob = math.sin(t * 2.2 + i * 0.7) * self.height * self.BOB
             p.setOpacity(min(1.0, k * 3))
-            cx, cy = x0 + x - pad + pm.width() / 2, base_y + bob - pad + pm.height() / 2
+            cx, cy = x0 + x - pad + pm.width() / 2, base_y + dy + bob - pad + pm.height() / 2
             w, h = pm.width() * grow, pm.height() * grow
-            p.drawPixmap(QRectF(cx - w / 2, cy - h / 2, w, h), pm, QRectF(pm.rect()))
+            target = QRectF(cx - w / 2, cy - h / 2, w, h)
+            if shine and target.right() > sx - self.height * 0.5 and target.left() < sx + self.height * 0.4:
+                pm = self._shone(pm, target, sx, base_y)
+            p.drawPixmap(target, pm, QRectF(pm.rect()))
         p.setOpacity(1.0)
-        # the shine every 6 s
-        sweep = (t % 6.0) / 0.9
-        if 0 < sweep < 1 and intro > 1.2:
-            sx = x0 - self.height + (self.word_w + 2 * self.height) * sweep
-            g = QLinearGradient(QPointF(sx - self.height * 0.4, 0), QPointF(sx + self.height * 0.4, 0))
-            g.setColorAt(0.0, QColor(255, 255, 255, 0))
-            g.setColorAt(0.5, QColor(255, 255, 255, 120))
-            g.setColorAt(1.0, QColor(255, 255, 255, 0))
-            p.save()
-            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
-            band = QPolygonF([QPointF(sx - self.height * 0.2, base_y), QPointF(sx + self.height * 0.3, base_y),
-                              QPointF(sx + self.height * 0.05, base_y + self.letter_h - 2 * pad),
-                              QPointF(sx - self.height * 0.45, base_y + self.letter_h - 2 * pad)])
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(g)
-            p.drawPolygon(band)
-            p.restore()
-        # the neon script, tilted over the top left of the word
+        self._paint_sparkle(p, x0, top, t, intro)
         k = (intro - 0.9) / 0.4
         if k > 0:
-            flick = int(t * 13) % 37 == 0 or (intro < 1.6 and int(intro * 20) % 3 == 0)
-            pm = self.script_dark if flick else self.script
-            p.save()
-            p.setTransform(self._script_transform(x0, top), True)
-            if party > 0:
-                p.setOpacity(1.0)
-                hue = (t * 0.5) % 1.0
-                tint = QPixmap(pm.size())
-                tint.fill(Qt.GlobalColor.transparent)
-                q = QPainter(tint)
-                q.drawPixmap(0, 0, pm)
-                q.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
-                q.fillRect(tint.rect(), QColor.fromHsvF(hue, 0.8, 1.0, 0.55))
-                q.end()
-                pm = tint
-            p.setOpacity(min(1.0, k))
-            p.drawPixmap(QPointF(-pm.width() * 0.12, -pm.height() * 0.55), pm)
-            p.restore()
-            p.setOpacity(1.0)
+            self._paint_marquee(p, centre_x, top, t, intro, party, ease_out_cubic(k))
+
+    def _shone(self, pm: QPixmap, target: QRectF, sx: float, base_y: float) -> QPixmap:
+        """A chrome letter (drawn at ``target``) with the shine's band on it (on the letter only)."""
+        out = QPixmap(max(int(math.ceil(target.width())), 1), max(int(math.ceil(target.height())), 1))
+        out.fill(Qt.GlobalColor.transparent)
+        q = QPainter(out)
+        q.setRenderHint(QPainter.RenderHint.Antialiasing)
+        q.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        q.drawPixmap(QRectF(0, 0, target.width(), target.height()), pm, QRectF(pm.rect()))
+        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+        q.translate(-target.left(), -target.top())
+        hgt, low = self.height, base_y + self.letter_h - 2 * self.pad
+        g = QLinearGradient(QPointF(sx - hgt * 0.4, 0), QPointF(sx + hgt * 0.4, 0))
+        g.setColorAt(0.0, QColor(255, 255, 255, 0))
+        g.setColorAt(0.5, QColor(255, 255, 255, 170))
+        g.setColorAt(1.0, QColor(255, 255, 255, 0))
+        q.setPen(Qt.PenStyle.NoPen)
+        q.setBrush(g)
+        q.drawPolygon(QPolygonF([QPointF(sx - hgt * 0.2, base_y - hgt), QPointF(sx + hgt * 0.3, base_y - hgt),
+                                 QPointF(sx + hgt * 0.05, low + hgt), QPointF(sx - hgt * 0.45, low + hgt)]))
+        q.end()
+        return out
+
+    def _paint_sparkle(self, p: QPainter, x0: float, top: float, t: float, intro: float) -> None:
+        """Now and then a four-point sparkle twinkles on the top right of a chrome letter (following its bob)."""
+        period = 3.4
+        phase = (t % period) / 0.7
+        if intro < 1.8 or phase >= 1 or not self.glyphs:
+            return
+        i = (1, 4, 2, 5, 0, 3)[int(t / period) % 6] % len(self.glyphs)
+        c = self._sparkle_at(i, x0, top) + QPointF(0, math.sin(t * 2.2 + i * 0.7) * self.height * self.BOB)
+        r = self.height * self.SPARKLE * math.sin(math.pi * phase)
+        if r < 0.5:
+            return
+        p.save()
+        p.setPen(Qt.PenStyle.NoPen)
+        glow = QRadialGradient(c, r * 0.7)
+        glow.setColorAt(0.0, QColor(255, 255, 255, 200))
+        glow.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.setBrush(glow)
+        p.drawEllipse(c, r * 0.7, r * 0.7)
+        p.translate(c)
+        p.rotate(phase * 40)
+        waist = r * 0.16
+        p.setBrush(QColor("#ffffff"))
+        p.drawPolygon(QPolygonF([QPointF(0, -r), QPointF(waist, -waist), QPointF(r, 0), QPointF(waist, waist),
+                                 QPointF(0, r), QPointF(-waist, waist), QPointF(-r, 0), QPointF(-waist, -waist)]))
+        p.restore()
+
+    def _paint_marquee(self, p: QPainter, centre_x: float, top: float, t: float, intro: float, party: float,
+                       shown: float) -> None:
+        """The marquee lights from the middle out (``shown``, 0 to 1): the whole of it flickers as it comes on, then
+        a letter flickers now and then (a tired tube)."""
+        if intro < 1.6 and int(intro * 20) % 3 == 0:
+            dark = -2
+        else:
+            beat = int(t * 13)
+            dark = (beat // 41 * 5) % len(self.WORD) if beat % 41 in (0, 2) else -1
+        pm = self._marquee(dark)
+        if party > 0:  # the secret's rainbow
+            tint = QPixmap(pm.size())
+            tint.fill(Qt.GlobalColor.transparent)
+            q = QPainter(tint)
+            q.drawPixmap(0, 0, pm)
+            q.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+            q.fillRect(tint.rect(), QColor.fromHsvF((t * 0.5) % 1.0, 0.8, 1.0, 0.55))
+            q.end()
+            pm = tint
+        w = pm.width() * min(max(shown, 0.0), 1.0)
+        if w < 1:
+            return
+        src = QRectF((pm.width() - w) / 2, 0, w, pm.height())
+        p.drawPixmap(QRectF(centre_x - w / 2, top + self.sign_top, w, pm.height()), pm, src)
+
+
+def _star_path(c: QPointF, r: float) -> QPainterPath:
+    """A five-point star's outline (a neon sign's star)."""
+    path = QPainterPath()
+    for k in range(10):
+        a = math.radians(-90 + 36 * k)
+        rr = r if k % 2 == 0 else r * 0.45
+        pt = QPointF(c.x() + rr * math.cos(a), c.y() + rr * math.sin(a))
+        if k == 0:
+            path.moveTo(pt)
+        else:
+            path.lineTo(pt)
+    path.closeSubpath()
+    return path
 
 
 # --- the ticket counter --------------------------------------------------------------------------------------------

@@ -117,7 +117,7 @@ class Cast:
 
     def randomise(self, rng: random.Random) -> None:
         """Three different characters from the roster, each with a style of its own (the levels stay)."""
-        for ch, who in zip(self.chairs, rng.sample(self.ids(), 3)):
+        for ch, who in zip(self.chairs, rng.sample(self.ids(), 3), strict=False):
             ch["who"] = who
             ch["style"] = rng.choice(ai.STYLES)
 

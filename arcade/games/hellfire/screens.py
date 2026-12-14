@@ -524,10 +524,10 @@ class Intermission:
         n = max(len(marks), 1)
         pts = [QPointF(34 + i * (252 / max(n - 1, 1)), 132 + 18 * math.sin(i * 1.9)) for i in range(n)]
         p.setPen(QPen(QColor(200, 170, 140, 160), 1.2, Qt.PenStyle.DashLine))
-        for a, b in zip(pts, pts[1:]):
+        for a, b in zip(pts, pts[1:], strict=False):
             p.drawLine(a, b)
         rng = np.random.default_rng(4)
-        for i, (pt, key) in enumerate(zip(pts, marks)):
+        for i, (pt, key) in enumerate(zip(pts, marks, strict=False)):
             p.setPen(QPen(QColor(20, 10, 8), 1.0))
             p.setBrush(QColor(110, 120, 130))
             p.drawRoundedRect(QRectF(pt.x() - 5, pt.y() - 5, 10, 10), 1.5, 1.5)

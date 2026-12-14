@@ -13,7 +13,6 @@ from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import held as H
 from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft.bestiary import Shot
-from app.arcade.games.blockcraft.entities import TICK
 from app.arcade.games.blockcraft.render import Renderer, mob_boxes
 
 OFF = 36  # the inventory slot that is the off hand

@@ -26,7 +26,6 @@ from app.arcade.games.blockcraft.equines import SEAT
 from app.arcade.games.blockcraft.held import VERT as ITEM_VERT
 from app.arcade.games.blockcraft.held import item_mesh
 from app.arcade.games.blockcraft.mesher import FACE_BYTES, SHAPES
-from app.arcade.games.blockcraft.worldgen import HEIGHT
 
 log = logging.getLogger(__name__)
 F32 = np.float32
@@ -195,7 +194,7 @@ class Layers:
         codes = {None: 0, "a": 1, "b": 2, "head": 3, "arm": 4, "fist": 5}
         for kind, parts in E.MODELS.items():
             tmpl = np.zeros((len(parts), BOX_FLOATS), F32)
-            for i, (size, pivot, offset, part, tex) in enumerate(parts):
+            for i, (size, pivot, offset, _part, tex) in enumerate(parts):
                 base = seen.get(id(tex))
                 if base is None:
                     t = np.clip(np.asarray(tex), 0, 255).astype(np.uint8)

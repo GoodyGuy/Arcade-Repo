@@ -1168,7 +1168,7 @@ class Match:
         ab = a.agent.ability(slot)
         p = ab.p
         kind = ab.kind
-        yaw, pitch = a.yaw, a.pitch
+        yaw = a.yaw
         fx, fy = math.cos(yaw), math.sin(yaw)
         if kind in ("flash", "frag", "smoke", "slow", "fire", "static", "sonar", "concuss"):
             self._throw(a, ab, lob)

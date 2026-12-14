@@ -8,7 +8,7 @@ import math
 
 from . import models as M
 from .meshes import load as load_mesh
-from .maps import (BRICK, COBBLE, CONCRETE, GRASS, ICE, METAL, PAVING, PLASTER, ROCK, ROOF, SAND, SNOW, STONE, TIMBER,
+from .maps import (BRICK, COBBLE, CONCRETE, GRASS, ICE, METAL, PAVING, ROCK, ROOF, SAND, SNOW, STONE, TIMBER,
                    TRIM, WATER, WOOD, Builder, MapData, _h01, track_at)
 
 

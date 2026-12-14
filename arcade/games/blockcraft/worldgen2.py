@@ -93,7 +93,7 @@ def _blossom_tree(height: int, rng: np.random.Generator, hive: bool) -> tuple:
 
 def _oak_hive(height: int, rng: np.random.Generator) -> tuple:
     offs, blocks, is_log = W._round_tree(height, B.OAK_LOG, B.OAK_LEAVES, rng)
-    cells = {tuple(int(v) for v in o): int(b) for o, b in zip(offs, blocks)}
+    cells = {tuple(int(v) for v in o): int(b) for o, b in zip(offs, blocks, strict=False)}
     cells[1, height - 5 if height > 5 else 1, 0] = B.HIVE
     return _template(cells, B.OAK_LOG)
 
@@ -594,12 +594,12 @@ class Generator2(Generator):
                         cells[x + ax, y + 1, z + az] = B.TALL_GRASS
         if desert:  # palms about the water
             rng = np.random.default_rng([i & 0xFFFFFFFF, j & 0xFFFFFFFF, self.seed & 0xFFFFFFFF])
-            for k in range(3):
+            for _k in range(3):
                 a = rng.uniform(0, 6.283)
                 px, pz = int(round(np.cos(a) * (rad + 1))), int(round(np.sin(a) * (rad + 1)))
                 if abs(px) <= 7 and abs(pz) <= 7 and int(hh[px + 7, pz + 7]) == y:
                     offs, blocks, _ = TREES2["palm"][int(rng.integers(0, 6))]
-                    for (ox, oy, oz), b in zip(offs, blocks):
+                    for (ox, oy, oz), b in zip(offs, blocks, strict=False):
                         cells.setdefault((x + px + int(ox), y + 1 + int(oy), z + pz + int(oz)), int(b))
         elif liquid == B.WATER and s["roll2"] > 0.5:
             cells[x + int(rad), y + 1, z] = B.LILY_PAD if (x + int(rad), y, z) in cells else B.AIR

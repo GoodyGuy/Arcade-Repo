@@ -11,7 +11,7 @@ import numpy as np
 
 from .info import (AMMO_MAX, AUTO_ORDER, DECOR_INFO, ITEM_INFO, MELEERANGE, MISSILE_INFO, MISSILERANGE,
                    MONSTER_INFO, MAXSTEP, PLAYER_HEIGHT, PLAYER_RADIUS, POWER_TICS, USERANGE, VIEWHEIGHT,
-                   WEAPON_NAMES, WEAPON_ORDER, WEAPONS)
+                   WEAPON_ORDER, WEAPONS)
 from .level import CELL, MONSTERS, Grid, MapDef, parse
 
 DIRS = [(1.0, 0.0), (0.7071, -0.7071), (0.0, -1.0), (-0.7071, -0.7071), (-1.0, 0.0), (-0.7071, 0.7071),

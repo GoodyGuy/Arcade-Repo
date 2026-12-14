@@ -480,7 +480,7 @@ def is_block(item: int) -> bool:
 def max_stack(item: int) -> int:
     if tool_info(item) is not None or hoe_material(item) is not None or armor_info(item) is not None or \
             item in (FLINT_STEEL, WATER_BUCKET, BED, SADDLE, WYRM_PLUME, EMBER_HEART, WARDEN_BOUGH) or \
-            item in UNSTACKED2:
+            item in UNSTACKED2:  # noqa: F821 - set by blocks2.py / blocks3.py
         return 1
     return 16 if item == BUCKET else 64
 
@@ -495,7 +495,7 @@ def max_damage(item: int) -> int:
     arm = armor_info(item)
     if arm is not None:
         return ARMOR_USES[arm[0]][arm[1]]
-    return 64 if item in (FLINT_STEEL, WARDEN_BOUGH) else WEAR2.get(item, 0)
+    return 64 if item in (FLINT_STEEL, WARDEN_BOUGH) else WEAR2.get(item, 0)  # noqa: F821 - set by blocks2.py
 
 
 _BASE = {**{FURNACE + _i: FURNACE for _i in range(8)}, **{CHEST + _i: CHEST for _i in range(4)}, OLD_CHEST: CHEST,
@@ -529,14 +529,14 @@ def drops(b: int, tool: int, rng: np.random.Generator) -> list[tuple[int, int]]:
         return []  # the upper half of a door: the lower one is the door
     if PISTON_HEAD <= b < PISTON_HEAD + 6 or b in PORTALS:
         return []  # (a piston's arm goes with its piston)
-    if b in DROPS2:  # (the second page: blocks2.py)
-        return list(DROPS2[b])
+    if b in DROPS2:  # noqa: F821 - (the second page: blocks2.py)
+        return list(DROPS2[b])  # noqa: F821
     b = base_block(b)
     if 256 <= b < PAGE2:
         return [(b, 1)]  # signal dust laid on the ground
     table = {STONE: COBBLE, GRASS: DIRT, COAL_ORE: COAL, DIAMOND_ORE: DIAMOND, GLOWSTONE: GLOWSTONE,
              BOOKSHELF: OAK_PLANKS, SNOWY_GRASS: DIRT, FARMLAND: DIRT, DRY_GRASS: DIRT, MARSH_GRASS: DIRT}
-    if FLUID[b] or b == SEAGRASS or b in SEA_FANS and tool != SHEARS:
+    if FLUID[b] or b == SEAGRASS or b in SEA_FANS and tool != SHEARS:  # noqa: F821 - set by blocks2.py
         return []
     if b in (TALL_GRASS, FERN, DRY_TUFT):
         return [(WHEAT_SEEDS, 1)] if rng.random() < 0.14 else []

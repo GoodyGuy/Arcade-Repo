@@ -891,7 +891,7 @@ class IslesGenerator5(W2.IslesGenerator2):
         roll = hash01(gx, gz, self.salt + 151)
         ok = land & (roll < 0.01) & np.isin(b, (R.SKY_ISLES, CLOUD_FOREST, W2.SUN_MEADOWS, W2.VIOLET_GARDENS)) & \
             (col["r"] > 60)
-        for i, j in zip(*np.nonzero(ok)):
+        for i, j in zip(*np.nonzero(ok), strict=False):
             if not (1 <= i < n - 1 and 1 <= j < n - 1):
                 continue
             t = int(top[i, j])
@@ -931,7 +931,7 @@ class IslesGenerator5(W2.IslesGenerator2):
                     a, bb = int(np.argmax(land)), len(land) - 1 - int(np.argmax(land[::-1]))
                     lo = [k for k in range(len(land)) if land[k]]
                     # the gap: from the last land of the first isle to the first land of the next
-                    runs = [(k, k2) for k, k2 in zip(lo, lo[1:]) if k2 - k > 4]
+                    runs = [(k, k2) for k, k2 in zip(lo, lo[1:], strict=False) if k2 - k > 4]
                     if runs and a < bb:
                         k, k2 = runs[0]
                         y = int(max(tops[k], tops[k2]))

@@ -23,7 +23,8 @@ from app.arcade.saves import SaveStore
 log = logging.getLogger(__name__)
 
 AUTOSAVE_MS = 30_000
-TITLE = "BREAK ROOM ARCADE"
+INACTIVE_PAUSE_MS = 600  # the window inactive this long (not a web view taking the activation for a moment): pause
+TITLE = "GOODYS ARCADE"
 _fmt_time = fmt_time  # the old name
 
 __all__ = ["ArcadeWindow", "GamePage", "HomeScreen", "PauseMenu"]
@@ -174,7 +175,7 @@ class ArcadeWindow(QWidget):
 
     def __init__(self, store: SaveStore | None = None) -> None:
         super().__init__(None, Qt.WindowType.Window)
-        self.setWindowTitle("Break Room Arcade")
+        self.setWindowTitle(TITLE)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)  # never keeps the program running
         self.setStyleSheet("background: #07021a; color: white;")
         self.resize(1280, 780)
@@ -394,8 +395,14 @@ class ArcadeWindow(QWidget):
         super().changeEvent(event)
         if event.type() in (QEvent.Type.ActivationChange, QEvent.Type.WindowStateChange):
             if not self.isActiveWindow() and self.game is not None and not self.game.paused:
-                self.pause_game()  # alt-tab: the game waits (and the mouse is let go)
+                # alt-tab: the game waits (and the mouse is let go). Checked again a moment later: a web view
+                # starting (Ashworth Hall) takes the activation for a fraction of a second, which is no alt-tab
+                QTimer.singleShot(INACTIVE_PAUSE_MS, self._pause_if_inactive)
             self.home.update_music()  # the home screen's music only plays in the active window
+
+    def _pause_if_inactive(self) -> None:
+        if not self.isActiveWindow() and self.game is not None and not self.game.paused:
+            self.pause_game()
 
     def hideEvent(self, event) -> None:  # noqa: N802, ANN001
         self.home.stop_sounds()

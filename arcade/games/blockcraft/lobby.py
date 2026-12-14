@@ -18,7 +18,7 @@ from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import findmatch
 from app.arcade.games.blockcraft import gui as G
 from app.arcade.games.blockcraft.life import REALM_NAMES
-from app.arcade.games.blockcraft.render import Renderer, item_boxes, layers, mob_boxes
+from app.arcade.games.blockcraft.render import Renderer
 from app.arcade.games.blockcraft.screens import Widget
 
 _FIELD_MAX = {"f_addr": 64, "f_name": 16, "f_pass": 32, "f_hpass": 32, "chat": 120}

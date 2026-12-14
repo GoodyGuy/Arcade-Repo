@@ -496,7 +496,7 @@ class HostSession:
             a.credits, a.main, a.sidearm, a.armour, a.armour_max = kit[0], kit[1], kit[2], kit[3], kit[4]
             a.charges["C"], a.charges["Q"], a.ult = kit[5], kit[6], min(kit[7], a.agent.ability("X").points)
             a.kills, a.deaths, a.assists = rec
-            a.stats.update(zip(STAT_KEYS, st))
+            a.stats.update(zip(STAT_KEYS, st, strict=False))
             a.alive = alive or not ended  # (a replayed round: everybody alive, guns kept)
             if rid and j:
                 self.reserve[rid] = j
@@ -510,7 +510,7 @@ class HostSession:
         else:
             ults = [a.ult for a in m.actors]
             m._new_round()
-            for a, u in zip(m.actors, ults):  # (no round was played: no round's ultimate points)
+            for a, u in zip(m.actors, ults, strict=False):  # (no round was played: no round's ultimate points)
                 a.ult = u
         return m
 

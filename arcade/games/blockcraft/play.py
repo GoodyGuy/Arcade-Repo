@@ -168,7 +168,6 @@ class PlayMixin:
 
     def _enter_world(self) -> None:
         r = self.record
-        w = self.world
         sx, sy, sz = self.gen_spawn
         spawn = r.get("spawn")
         self.spawn = tuple(float(v) for v in spawn[:3]) if _is_vec(spawn) else (sx, sy, sz)

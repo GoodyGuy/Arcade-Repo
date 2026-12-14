@@ -685,7 +685,7 @@ def _piece(k: int) -> np.ndarray:
     for i, chord in enumerate(_CHORDS[k % len(_CHORDS)]):
         m = int((bar + 4.0) * RATE)
         t = np.arange(m) / RATE
-        pad = sum(np.sin(2 * np.pi * f * t * (1 + d) + p) for f, p in zip(chord, (0.0, 1.3, 2.1))
+        pad = sum(np.sin(2 * np.pi * f * t * (1 + d) + p) for f, p in zip(chord, (0.0, 1.3, 2.1), strict=False)
                   for d in (-0.0016, 0.0, 0.0019)) / 9
         pad = pad + 0.10 * sum(np.sin(2 * np.pi * 2 * f * t) for f in chord) / 3
         pad = pad * (1.0 + 0.07 * np.sin(2 * np.pi * 0.11 * t + i))  # it breathes

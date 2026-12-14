@@ -969,7 +969,7 @@ class _Router(threading.Thread):
             self._soap("AddPortMapping", f"<NewRemoteHost></NewRemoteHost><NewExternalPort>{self.port}</NewExternalPort>"
                        f"<NewProtocol>TCP</NewProtocol><NewInternalPort>{self.port}</NewInternalPort>"
                        f"<NewInternalClient>{local_ip()}</NewInternalClient><NewEnabled>1</NewEnabled>"
-                       "<NewPortMappingDescription>Break Room Arcade</NewPortMappingDescription>"
+                       "<NewPortMappingDescription>GOODYS ARCADE</NewPortMappingDescription>"
                        "<NewLeaseDuration>0</NewLeaseDuration>")
             reply = self._soap("GetExternalIPAddress", "")
             found = re.search(r"<NewExternalIPAddress>([^<]+)<", reply)

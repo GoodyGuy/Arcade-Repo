@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 SPLASHES = ("Also try Tank Design Studio!", "Now with 100% more blocks!", "Engineer approved!",
             "Hard hats required!", "Made of numpy!", "Now without edges!", "Punch trees!", "Coffee break certified!",
             "Seeds of change!", "Rated E for Excavation!", "Don't dig straight down!", "Block by block!",
-            "Torches beat darkness!", "Zombies burn at sunrise!", "Hello, break room!", "Square sun, square moon!",
+            "Torches beat darkness!", "Zombies burn at sunrise!", "Hello, Goodys Arcade!", "Square sun, square moon!",
             "Pixel perfect!", "Stack to 64!", "Diamonds below 12!", "Also has lava!", "Moo!", "Oink!",
             "One more block!", "Mind the gap!", "Works offline!", "Contains no creepers!", "Voxel-tastic!")
 RES_NAMES = {"auto": "Auto", "full": "Full", "half": "Half"}
@@ -256,7 +256,7 @@ class ScreensMixin:
             G.draw_text(p, 2, gh - 10, "BlockCraft 2.0 (Arcade)")
             if B.PACK_CREDIT:
                 G.draw_text(p, 2, gh - 20, B.PACK_CREDIT, G.GREY)
-            G.draw_text(p, gw - 2, gh - 10, "Break Room Arcade Edition. Not affiliated with Mojang.",
+            G.draw_text(p, gw - 2, gh - 10, "GOODYS ARCADE Edition. Not affiliated with Mojang.",
                         align="right")
         p.restore()
 
@@ -289,7 +289,7 @@ class ScreensMixin:
         lw = min(gw * 0.3, 72)
         lh = lw * logo.height() / logo.width()
         G.blit_scaled(p, logo, QRectF((gw - lw) / 2, gh / 2 - lh - 10, lw, lh))
-        G.draw_text(p, gw / 2, gh / 2 + 2, "BREAK ROOM STUDIOS", (235, 235, 235), False, scale=2, align="center")
+        G.draw_text(p, gw / 2, gh / 2 + 2, "GOODYS STUDIOS", (235, 235, 235), False, scale=2, align="center")
         bw = min(gw * 0.6, 200)
         r = QRectF((gw - bw) / 2, gh / 2 + 26, bw, 6)
         p.setPen(QPen(QColor(255, 255, 255), 1))

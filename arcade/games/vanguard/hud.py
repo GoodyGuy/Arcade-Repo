@@ -738,7 +738,7 @@ def scoreboard(p: QPainter, w: int, h: int, g, top: float = 0.2) -> None:  # noq
             text(p, QRectF(x0 + 180 * s, y, 110 * s, rowh), a.hero.name + (f"  ·  {tag}" if tag else ""), 14 * s,
                  QColor(255, 255, 255, 200), bold=False)
             st = a.stats
-            for (label, cx), v in zip(cols, (st.elims, st.assists, st.deaths, int(st.damage), int(st.healing)),
+            for (_label, cx), v in zip(cols, (st.elims, st.assists, st.deaths, int(st.damage), int(st.healing)),
                                       strict=True):
                 text(p, QRectF(x0 + (cx - 50) * s, y, 100 * s, rowh), f"{v:,}", 16 * s, QColor(255, 255, 255),
                      A.AlignCenter)

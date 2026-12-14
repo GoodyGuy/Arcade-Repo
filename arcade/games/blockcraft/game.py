@@ -1,4 +1,4 @@
-"""BlockCraft: a first-person voxel sandbox for the Break Room Arcade. Worlds (survival or creative) are endless,
+"""BlockCraft: a first-person voxel sandbox for GOODYS ARCADE. Worlds (survival or creative) are endless,
 generated from a seed around the player and saved as a compact diff; the graphics card draws them (render.py).
 
 The game widget is put together from mixins: screens.py (menus, the HUD, the container screens), book.py (recipes,
@@ -35,11 +35,10 @@ from app.arcade.games.blockcraft.online import OnlineMixin
 from app.arcade.games.blockcraft.phase2 import Phase2Mixin
 from app.arcade.games.blockcraft.play import PlayMixin
 from app.arcade.games.blockcraft.render import Env, Renderer, layers
-from app.arcade.games.blockcraft.screens import CONTAINERS, MAX_CHUNKS, MIN_CHUNKS, PANO_CHUNKS, SPLASHES, ScreensMixin
+from app.arcade.games.blockcraft.screens import CONTAINERS, MAX_CHUNKS, MIN_CHUNKS, SPLASHES, ScreensMixin
 from app.arcade.games.blockcraft.stage2 import Stage2Mixin
 from app.arcade.games.blockcraft.stage3 import Stage3Mixin
 from app.arcade.games.blockcraft.worldtype import RulesMixin
-from app.arcade.games.blockcraft.world import World
 
 PANO_SEED = 20261119  # the world turning behind the title screen
 _TITLE_SPAWN: list = []  # its start, found once (the search plans villages: about 3 s, so on the loading screen)
@@ -149,7 +148,8 @@ class BlockCraftGame(VideoMixin, CreativeMixin, RulesMixin, OnlineMixin, Stage3M
         if self.opts["res"] not in RES_MODES:
             self.opts["res"] = "auto"
         self.worlds = []
-        for r in data.get("worlds", []) or []:
+        worlds = data.get("worlds")
+        for r in worlds if isinstance(worlds, list) else []:  # a damaged save: no worlds rather than no game
             rec = _clean_record(r)
             if rec is not None:
                 self.worlds.append(rec)
@@ -208,7 +208,8 @@ class BlockCraftGame(VideoMixin, CreativeMixin, RulesMixin, OnlineMixin, Stage3M
 
     @classmethod
     def summary(cls, data: dict) -> str:
-        worlds = [w for w in (data or {}).get("worlds", []) or [] if isinstance(w, dict)]
+        raw = (data or {}).get("worlds") if isinstance(data, dict) else None
+        worlds = [w for w in raw if isinstance(w, dict)] if isinstance(raw, list) else []
         if not worlds:
             return "New game"
         last = max(worlds, key=lambda w: int(w.get("last", 0)) if isinstance(w.get("last", 0), (int, float)) else 0)

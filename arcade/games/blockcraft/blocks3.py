@@ -212,8 +212,8 @@ def _turn(k: int, p: tuple, vec: bool = False) -> tuple:
 def _quad(o: tuple, u: tuple, v: tuple, uv: tuple, shade: float, out: tuple) -> tuple:
     """A face, turned so that its drawn side (u x v) looks along ``out``."""
     n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
-    if sum(a * b for a, b in zip(n, out)) < 0:
-        o, u, uv = tuple(a + b for a, b in zip(o, u)), tuple(-a for a in u), (uv[0] + uv[2], uv[1], -uv[2], uv[3])
+    if sum(a * b for a, b in zip(n, out, strict=False)) < 0:
+        o, u, uv = tuple(a + b for a, b in zip(o, u, strict=False)), tuple(-a for a in u), (uv[0] + uv[2], uv[1], -uv[2], uv[3])
     return (tuple(round(a, 5) for a in o), tuple(round(a, 5) for a in u), tuple(round(a, 5) for a in v),
             tuple(round(a, 5) for a in uv), shade)
 
@@ -221,7 +221,7 @@ def _quad(o: tuple, u: tuple, v: tuple, uv: tuple, shade: float, out: tuple) -> 
 def _post(c: tuple, a: tuple, b: tuple, w: tuple, side_uv: tuple, top_uv: tuple, foot_uv: tuple) -> list:
     """A post: its foot the square about ``c`` with half sides ``a`` and ``b``, its length ``w`` (it may lean)."""
     def add(*vs: tuple) -> tuple:
-        return tuple(sum(t) for t in zip(*vs))
+        return tuple(sum(t) for t in zip(*vs, strict=False))
 
     def mul(s: float, v: tuple) -> tuple:
         return tuple(s * t for t in v)
@@ -269,7 +269,7 @@ def _wall_shapes() -> tuple[dict, dict, dict]:
             if sl:
                 slots[f"w{name}{k}"] = sl
             a, b = _turn(k, lo), _turn(k, hi)
-            boxes[(name, k)] = (tuple(min(p, q) for p, q in zip(a, b)), tuple(max(p, q) for p, q in zip(a, b)))
+            boxes[(name, k)] = (tuple(min(p, q) for p, q in zip(a, b, strict=False)), tuple(max(p, q) for p, q in zip(a, b, strict=False)))
     return shapes, slots, boxes
 
 
@@ -432,7 +432,7 @@ def _machine_shapes() -> tuple[dict, dict, dict]:
     for k in range(4):
         shapes[f"hatch_open{k}"] = [(_turn(k, o), _turn(k, u, True), _turn(k, v, True), uv, s) for o, u, v, uv, s in side]
         a, b = _turn(k, (0, 0, 0)), _turn(k, (3 * t, 1, 1))
-        boxes[f"hatch_open{k}"] = (tuple(min(p, q) for p, q in zip(a, b)), tuple(max(p, q) for p, q in zip(a, b)))
+        boxes[f"hatch_open{k}"] = (tuple(min(p, q) for p, q in zip(a, b, strict=False)), tuple(max(p, q) for p, q in zip(a, b, strict=False)))
     return shapes, slots, boxes
 
 
@@ -559,7 +559,7 @@ def _trade_textures(B) -> dict:  # noqa: ANN001
     # the fletching bench: birch boards on top, two arrows across them; the sides a bundle of shafts in a rack
     top = B._TEX["birch_planks"].copy()
     for k in range(10):  # two arrows, corner to corner
-        for off, y0 in ((0, 3), (0, 8)):
+        for _off, y0 in ((0, 3), (0, 8)):
             y, x = y0 + k // 2, 3 + k
             if y < 16 and x < 16:
                 top[y, x, :3] = hx("8a6a3a")
@@ -730,7 +730,7 @@ def _decor_shapes() -> tuple[dict, dict, dict]:
         for k in range(4):
             shapes[f"{name}{k}"] = [(_turn(k, o), _turn(k, u, True), _turn(k, v, True), uv, s) for o, u, v, uv, s in faces]
             a, b = _turn(k, lo), _turn(k, hi)
-            boxes[f"{name}{k}"] = (tuple(min(p, q) for p, q in zip(a, b)), tuple(max(p, q) for p, q in zip(a, b)))
+            boxes[f"{name}{k}"] = (tuple(min(p, q) for p, q in zip(a, b, strict=False)), tuple(max(p, q) for p, q in zip(a, b, strict=False)))
     board = _box6((7.25 * t, 7 * t, t), (8.75 * t, 15 * t, 15 * t), (t, 4 * t, 14 * t, 8 * t), (t, 4 * t, 1.5 * t, 14 * t),
                   (t, 4 * t, 1.5 * t, 8 * t))
     post = _box6((7 * t, 0, 7 * t), (9 * t, 7 * t, 9 * t), (7 * t, 0, 2 * t, 7 * t), (7 * t, 7 * t, 2 * t, 2 * t),
@@ -739,7 +739,7 @@ def _decor_shapes() -> tuple[dict, dict, dict]:
         shapes[name] = [(_turn(k, o), _turn(k, u, True), _turn(k, v, True), uv, s) for o, u, v, uv, s in board + post]
         slots[name] = [4] * 6 + [0] * 6  # (the post: the bark of a log)
         a, b = _turn(k, (7.25 * t, 0, t)), _turn(k, (8.75 * t, 15 * t, 15 * t))
-        boxes[name] = (tuple(min(p, q) for p, q in zip(a, b)), tuple(max(p, q) for p, q in zip(a, b)))
+        boxes[name] = (tuple(min(p, q) for p, q in zip(a, b, strict=False)), tuple(max(p, q) for p, q in zip(a, b, strict=False)))
     return shapes, slots, boxes
 
 

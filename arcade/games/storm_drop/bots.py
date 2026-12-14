@@ -159,7 +159,7 @@ class Brain:
                     near.append((d2, b.id, b))
         near.sort()
         self.visible = False
-        for d2, _i, b in near[:3]:
+        for _d2, _i, b in near[:3]:
             if m.structs.clear_line(ex, ey, ez, b.x, b.y + 1.15, b.z):
                 if b is not tgt:
                     self.first_seen = now
@@ -343,7 +343,7 @@ class Brain:
         return abs(d)
 
     def _travel(self, dt: float, shoot: bool = False) -> None:
-        m, a = self.m, self.a
+        a = self.a
         dx, dz = self.tx - a.x, self.tz - a.z
         d = math.hypot(dx, dz)
         tgt = self.target

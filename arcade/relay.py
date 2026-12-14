@@ -312,7 +312,7 @@ async def run(port: int = PORT, key: str = "") -> None:
 
 
 if __name__ == "__main__":
-    args = argparse.ArgumentParser(description="Break Room Arcade relay")
+    args = argparse.ArgumentParser(description="GOODYS ARCADE relay")
     args.add_argument("--port", type=int, default=int(os.environ.get("PORT", PORT)))
     args.add_argument("--key", default=os.environ.get("ARCADE_RELAY_KEY", ""),
                       help="a shared word every copy of the arcade must have in relay.txt")

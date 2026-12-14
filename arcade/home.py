@@ -417,7 +417,7 @@ class HomeScreen(QWidget):
             "mute": QRectF(w - 62 * u, 20 * u, 44 * u, 44 * u),
             "prizes": QRectF(w - 62 * u - 168 * u, 20 * u, 156 * u, 44 * u),
             "logo_top": h * 0.012,
-            "logo_h": min(h * 0.11, w * 0.08),  # the most: _fit_logo makes it fit the header
+            "logo_h": min(h * 0.11, w * 0.08),  # _fit_logo makes it fit the header (up to 1.2 times this)
             "carousel_top": h * 0.175,
             "floor": h * 0.765,
             "board": QRectF(w * 0.012, panels_top, w * 0.3, panels_bottom - panels_top),
@@ -468,9 +468,10 @@ class HomeScreen(QWidget):
         avail_w = 2 * min(w / 2 - lay["counter"].right(), lay["prizes"].left() - w / 2) - 2 * margin
         logo = TitleLogo(lay["logo_h"])
         b = logo.bounds(0.0, 0.0)
-        scale = min(1.0, avail_h / max(b.height(), 1.0), max(avail_w, 40.0) / max(b.width(), 1.0))
-        if scale < 0.999:
-            logo = TitleLogo(lay["logo_h"] * scale)
+        # up to a fifth bigger than logo_h where the header has the room
+        scale = min(1.2, avail_h / max(b.height(), 1.0), max(avail_w, 40.0) / max(b.width(), 1.0))
+        if abs(scale - 1.0) > 0.001:
+            logo = TitleLogo(lay["logo_h"] * scale * 0.99)
             b = logo.bounds(0.0, 0.0)
         self._logo = logo
         self._logo_at = QPointF(w / 2 - b.center().x(), margin - b.top())
@@ -1024,7 +1025,7 @@ class HomeScreen(QWidget):
         if self._caches.get("ticker") == key:
             return
         self._caches["ticker"] = key
-        msgs = [("★ WELCOME TO THE BREAK ROOM ARCADE ★", "#ffe14d")]
+        msgs = [("★ WELCOME TO GOODYS ARCADE ★", "#ffe14d")]
         total = 0.0
         for cls in self.games:
             played = self._played(cls)

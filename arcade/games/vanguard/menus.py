@@ -1081,7 +1081,7 @@ class Menu:
             icon(p, hero.role, QRectF(x + 150 * s, y + 6 * s, 14 * s, 14 * s), col(ROLE_RGB[hero.role]))
             tm = hs.get("time", 0.0) / 60.0
             kd = hs.get("elims", 0) / max(hs.get("deaths", 0), 1)
-            for (label, dx), v in zip(heads[1:], (hs.get("matches", 0), hs.get("wins", 0), f"{int(tm)} min",
+            for (_label, dx), v in zip(heads[1:], (hs.get("matches", 0), hs.get("wins", 0), f"{int(tm)} min",
                                                   hs.get("elims", 0), hs.get("deaths", 0), f"{kd:.1f}"),
                                       strict=True):
                 text(p, QRectF(x + dx * s, y, 150 * s, 26 * s), f"{v}", 15 * s, QColor(255, 255, 255, 225),

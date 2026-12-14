@@ -682,7 +682,7 @@ class Island:
                 t = i / 8
                 pts.append(((1 - t) ** 2 * ax + 2 * t * (1 - t) * mx + t * t * bx,
                             (1 - t) ** 2 * az + 2 * t * (1 - t) * mz + t * t * bz))
-            segs += [(*p0, *p1) for p0, p1 in zip(pts, pts[1:])]
+            segs += [(*p0, *p1) for p0, p1 in zip(pts, pts[1:], strict=False)]
         return segs
 
     # --- the painted ground -------------------------------------------------------------------------------------------
@@ -812,7 +812,7 @@ class Island:
         small = np.where((hs < 0)[..., None], water, small)
         roof_cols = {WOOD: (196, 120, 70), BRICK: (188, 92, 76), METAL: (130, 150, 170)}
         km = M / SIZE
-        for (kind, gx, gy, gz, _d, mat, _v, _a) in self.kit.pieces.values():
+        for (kind, gx, _gy, gz, _d, mat, _v, _a) in self.kit.pieces.values():
             if kind in (ROOF, FLOOR):
                 i0, i1 = int(gx * CELL * km), int((gx + 1) * CELL * km)
                 j0, j1 = int(gz * CELL * km), int((gz + 1) * CELL * km)

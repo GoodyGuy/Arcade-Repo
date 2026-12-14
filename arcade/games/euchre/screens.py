@@ -17,7 +17,7 @@ from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen
 from app.arcade.base import font
 
 from . import ai, avatar, cast, gfx
-from .hud import CREAM, DIM, GOLD, PANEL, RED, Button, rounded, serif, text
+from .hud import CREAM, DIM, GOLD, PANEL, Button, rounded, serif, text
 
 log = logging.getLogger(__name__)
 TABS = (("body", "Body"), ("face", "Face"), ("hair", "Hair"), ("hat", "Headwear"), ("clothes", "Clothes"),

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .config import EYE, PEN_POWER, ROOF, STEP, WALL
+from .config import EYE, ROOF, STEP, WALL
 
 # floors
 F_CONC, F_TILE, F_WOOD, F_PLATE, F_GRAVEL, F_SITE = 0, 1, 2, 3, 4, 5
@@ -449,7 +449,7 @@ class GameMap:
         out: list = []
         used = [0] * len(watch)
         for _ in range(2):  # first one spot per way in, then the best that are left
-            for score, x, y, wi in cand:
+            for _score, x, y, wi in cand:
                 if len(out) >= want:
                     break
                 if any(math.hypot(x - s.x, y - s.y) < 3.2 for s in out):

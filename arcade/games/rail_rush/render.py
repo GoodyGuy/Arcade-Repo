@@ -89,7 +89,7 @@ def _unit_meshes() -> tuple[np.ndarray, list[tuple[int, int]]]:
     # cylinder along y
     sides = 16
     ring = [(math.cos(i * math.tau / sides), math.sin(i * math.tau / sides)) for i in range(sides + 1)]
-    for (c0, s0), (c1, s1) in zip(ring, ring[1:]):
+    for (c0, s0), (c1, s1) in zip(ring, ring[1:], strict=False):
         n0, n1 = (c0, 0.0, s0), (c1, 0.0, s1)
         tri((c0, -1, s0), (c1, -1, s1), (c1, 1, s1), n0, n1, n1)
         tri((c0, -1, s0), (c1, 1, s1), (c0, 1, s0), n0, n1, n0)
@@ -117,7 +117,7 @@ def _unit_meshes() -> tuple[np.ndarray, list[tuple[int, int]]]:
     # cone
     sides = 10
     ring = [(math.cos(i * math.tau / sides), math.sin(i * math.tau / sides)) for i in range(sides + 1)]
-    for (c0, s0), (c1, s1) in zip(ring, ring[1:]):
+    for (c0, s0), (c1, s1) in zip(ring, ring[1:], strict=False):
         n0, n1 = (2 * k * c0, k, 2 * k * s0), (2 * k * c1, k, 2 * k * s1)
         nm = (k * (c0 + c1), k, k * (s0 + s1))
         tri((c0, -1, s0), (c1, -1, s1), top, n0, n1, nm)
@@ -580,7 +580,7 @@ class Renderer:
             f.glUniform3f(self._u(prog, name), float(v[0]), float(v[1]), float(v[2]))
         f.glUniform2f(self._u(prog, "u_fog"), float(env.fog[0]), float(env.fog[1]))
         tunnels = list(env.tunnels[:2]) + [(1.0, 0.0)] * 2
-        for name, (z0, z1) in zip(("u_tun0", "u_tun1"), tunnels):
+        for name, (z0, z1) in zip(("u_tun0", "u_tun1"), tunnels, strict=False):
             f.glUniform4f(self._u(prog, name), float(z0), float(z1), 0.0, 0.0)
         f.glUniform1f(self._u(prog, "u_time"), float(env.time))
         f.glUniform1f(self._u(prog, "u_night"), float(env.night))
@@ -620,8 +620,8 @@ def camera_basis(pitch: float, roll: float = 0.0) -> tuple[tuple, tuple, tuple]:
     right, up, fwd = (1.0, 0.0, 0.0), (0.0, cp, sp), (0.0, -sp, cp)
     if roll:
         c, s = math.cos(roll), math.sin(roll)
-        right, up = (tuple(r * c + u * s for r, u in zip(right, up)),
-                     tuple(u * c - r * s for r, u in zip(right, up)))
+        right, up = (tuple(r * c + u * s for r, u in zip(right, up, strict=False)),
+                     tuple(u * c - r * s for r, u in zip(right, up, strict=False)))
     return right, up, fwd
 
 

@@ -90,7 +90,7 @@ class Menu:
                                                      "Zombies menu."))
         else:
             items.append(Item("LEAVE MATCH", "end_game", "Quit the match (it counts as a loss)."))
-        items.append(Item("BACK TO ARCADE", "arcade", "Return to the Break Room Arcade."))
+        items.append(Item("BACK TO ARCADE", "arcade", "Return to GOODYS ARCADE."))
         self.stack = [Page("pause", "PAUSED", items)]
 
     def push(self, page: Page) -> None:
@@ -143,7 +143,7 @@ class Menu:
                                       "55 levels and prestige."),
             Item("SERVICE RECORD", "barracks", "Your combat record."),
             Item("OPTIONS", "options", "Controls, field of view, ADS sensitivity."),
-            Item("BACK TO ARCADE", "arcade", "Return to the Break Room Arcade."),
+            Item("BACK TO ARCADE", "arcade", "Return to GOODYS ARCADE."),
         ])
 
     def _zombies(self) -> Page:
@@ -728,7 +728,7 @@ class Menu:
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         if t < 1.2:
             a = int(255 * min(t / 0.4, 1.0) * min((1.2 - t) / 0.3, 1.0))
-            hud.text(p, QRectF(0, h * 0.45, w, 30 * s), "BREAK ROOM ARCADE  PRESENTS", 18 * s, QColor(200, 200, 200, a),
+            hud.text(p, QRectF(0, h * 0.45, w, 30 * s), "GOODYS ARCADE  PRESENTS", 18 * s, QColor(200, 200, 200, a),
                      Qt.AlignmentFlag.AlignHCenter, False)
             return
         k = min((t - 1.2) / 0.6, 1.0)

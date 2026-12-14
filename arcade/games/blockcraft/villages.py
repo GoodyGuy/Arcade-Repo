@@ -273,7 +273,7 @@ class Generator3(Generator2):
             px, pz = -az * side, ax * side  # from the road to the plot
             cand.append((s, a, side, ax, az, px, pz))
         pts = []
-        for s, a, side, ax, az, px, pz in cand:
+        for s, _a, _side, ax, az, px, pz in cand:
             front = 3 + stilts
             for du, dv in ((-4, 0), (4, 0), (-4, 6), (4, 6), (0, 3)):
                 pts.append((cx + ax * (s + du) + px * (front + dv), cz + az * (s + du) + pz * (front + dv)))
@@ -286,7 +286,7 @@ class Generator3(Generator2):
         rects = [(cx - 5, cz - 5, cx + 5, cz + 5)]
         buildings = []
         steep = 7 if style == "mountain" else 4
-        for (s, a, side, ax, az, px, pz), hs in zip(cand, hp):
+        for (s, a, _side, ax, az, px, pz), hs in zip(cand, hp, strict=False):
             if not want:
                 break
             kind, job = want[0]

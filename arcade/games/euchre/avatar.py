@@ -238,7 +238,7 @@ def _parts():  # noqa: ANN202
             with np.load(ASSETS / "parts.npz", allow_pickle=False) as z:
                 d = {k: z[k] for k in ("pos", "nrm", "col", "ao", "kind", "part", "chan", "names", "first", "count")}
                 meta = json.loads(str(z["meta"]))
-            index = {str(n): (int(f), int(c)) for n, f, c in zip(d["names"], d["first"], d["count"])}
+            index = {str(n): (int(f), int(c)) for n, f, c in zip(d["names"], d["first"], d["count"], strict=False)}
             _PARTS = {"pos": d["pos"].astype(F32), "nrm": d["nrm"].astype(F32) / 127.0,
                       "col": d["col"].astype(F32) / 255.0, "ao": d["ao"].astype(F32) / 255.0,
                       "kind": d["kind"].astype(F32), "part": d["part"].astype(F32), "chan": d["chan"],

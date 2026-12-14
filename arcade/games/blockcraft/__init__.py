@@ -1,4 +1,4 @@
-"""BlockCraft - a Minecraft-style voxel sandbox for the Break Room Arcade."""
+"""BlockCraft - a Minecraft-style voxel sandbox for GOODYS ARCADE."""
 
 __all__ = ["BlockCraftGame"]
 

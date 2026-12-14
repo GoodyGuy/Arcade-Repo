@@ -69,7 +69,7 @@ def light_at(distance: float) -> dict:
     out = {}
     for key, va in a.items():
         vb = b[key]
-        out[key] = (va + (vb - va) * k) if isinstance(va, float) else tuple(x + (y - x) * k for x, y in zip(va, vb))
+        out[key] = (va + (vb - va) * k) if isinstance(va, float) else tuple(x + (y - x) * k for x, y in zip(va, vb, strict=False))
     out["sun"] = _norm(out["sun"])
     return out
 

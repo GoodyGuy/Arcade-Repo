@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import random
 
-from .rules import JACK, eff_suit, is_left, is_right, legal_cards, partner, power, rank, suit, team, trick_winner
+from .rules import eff_suit, is_left, is_right, legal_cards, partner, power, rank, suit, team, trick_winner
 
 LEVELS = ("easy", "normal", "hard")
 LEVEL_NAMES = {"easy": "Easy", "normal": "Normal", "hard": "Hard"}

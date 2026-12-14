@@ -19,7 +19,6 @@ from PySide6.QtGui import QColor, QPainter
 
 from app.arcade.games.blockcraft import blocks as B
 from app.arcade.games.blockcraft import gui as G
-from app.arcade.games.blockcraft import items as I
 from app.arcade.games.blockcraft.blocks3 import SIGN_OUT, WALLS
 from app.arcade.games.blockcraft.render import BOX_FLOATS, F32, layers
 

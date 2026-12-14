@@ -1,5 +1,5 @@
-"""BREACH POINT - a five-against-five, round-based tactical shooter against and alongside bots for the Break Room
-Arcade: carry the charge to a site, plant it and hold, or stop the plant and defuse in time."""
+"""BREACH POINT - a five-against-five, round-based tactical shooter against and alongside bots for GOODYS
+ARCADE: carry the charge to a site, plant it and hold, or stop the plant and defuse in time."""
 
 __all__ = ["BreachPointGame"]
 

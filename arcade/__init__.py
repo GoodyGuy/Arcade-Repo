@@ -1,4 +1,4 @@
-"""The break room arcade: a hidden game menu (Ctrl + 6 + 7 + 9 held together anywhere in the program).
+"""GOODYS ARCADE: a hidden game menu (Ctrl + 6 + 7 + 9 held together anywhere in the program).
 
 Nothing here touches a project, the settings or the program's windows: the hotkey only watches the key presses (it never
 consumes one), the games load the first time the arcade opens, and their progress is kept in its own file

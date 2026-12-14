@@ -203,7 +203,7 @@ class VergeGenerator(_Realm):
             cells[tx, y + 1, tz + 2] = cells[tx, y + 2, tz + 2] = B.AIR  # the door
             if k == 0:
                 cells[tx, y + th - 1, tz] = B.OLD_CHEST
-        for (ax, az, ah), (bx, bz, bh) in zip(towers, towers[1:]):  # bridges from tower to tower, a third of the way up
+        for (ax, az, ah), (bx, bz, bh) in zip(towers, towers[1:], strict=False):  # bridges from tower to tower, a third of the way up
             hy = y + min(ah, bh) // 2
             steps = max(abs(bx - ax), abs(bz - az))
             for s in range(steps + 1):

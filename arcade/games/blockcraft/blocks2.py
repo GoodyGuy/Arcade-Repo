@@ -534,7 +534,7 @@ def _textures(B) -> dict:  # noqa: ANN001, C901, PLR0915 - one picture after the
 def _item_pictures(B) -> dict:  # noqa: ANN001
     """name -> a 16 x 16 picture for each new item."""
     A, S = _art, _shade
-    wood, dark, string, iron, grey = "8a6a40", "5a4426", "e8e8e8", "d8d8d8", "8a8a90"
+    wood, _dark, string, iron, grey = "8a6a40", "5a4426", "e8e8e8", "d8d8d8", "8a8a90"
     P: dict[str, np.ndarray] = {}
     P["BOW"] = S(A(["......www.......", "....ww..s.......", "...w....s.......", "..w.....s.......", "..w.....s.......",
                     ".w......s.......", ".w......s.......", ".w......s.......", ".w......s.......", "..w.....s.......",
@@ -647,7 +647,7 @@ def _thin_shapes() -> tuple[dict, dict]:
     for k, (o, u, v) in enumerate((((0, e, 1), (0, 0, -1), (1, 1, 0)), ((1, e, 0), (0, 0, 1), (-1, 1, 0)),
                                    ((0, e, 0), (1, 0, 0), (0, 1, 1)), ((1, e, 1), (-1, 0, 0), (0, 1, -1)))):
         uu = tuple(-c for c in u)
-        o2 = tuple(a + b for a, b in zip(o, u))
+        o2 = tuple(a + b for a, b in zip(o, u, strict=False))
         G[f"slope{k}"] = [(o, u, v, (0, 0, 1, 1), 0.9), (o2, uu, v, (1, 0, -1, 1), 0.6)]
     # a ladder on the wall behind it: the wall is at -x, +x, -z, +z
     t = 1 / 16
@@ -804,7 +804,7 @@ def register(B) -> None:  # noqa: ANN001, C901, PLR0915
             ("MAP_TABLE", "oak_planks", "map_table", None), ("SMITH_BLOCK", "smith_block", "iron_block", None),
             ("NOTE_BLOCK", "note_block", None, None), ("BELL", "bell", None, None)):
         F(BLOCKS[name], side, top, bottom)
-    for k, b in enumerate(B.VERGE_PORTALS):
+    for b in B.VERGE_PORTALS:
         F(b, "verge_portal0")
     for b in B.LADDERS:
         F(b, "ladder")

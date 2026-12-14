@@ -165,7 +165,7 @@ def _unit_meshes() -> tuple[np.ndarray, list[tuple[int, int]]]:
     close()
     sides = 14  # cylinder along y
     ring = [(math.cos(i * math.tau / sides), math.sin(i * math.tau / sides)) for i in range(sides + 1)]
-    for (c0, s0), (c1, s1) in zip(ring, ring[1:]):
+    for (c0, s0), (c1, s1) in zip(ring, ring[1:], strict=False):
         n0, n1 = (c0, 0.0, s0), (c1, 0.0, s1)
         tri((c0, -1, s0), (c1, -1, s1), (c1, 1, s1), n0, n1, n1)
         tri((c0, -1, s0), (c1, 1, s1), (c0, 1, s0), n0, n1, n0)
@@ -182,7 +182,7 @@ def _unit_meshes() -> tuple[np.ndarray, list[tuple[int, int]]]:
     close()
     sides = 9  # cone, a little faceted on purpose
     ring = [(math.cos(i * math.tau / sides), math.sin(i * math.tau / sides)) for i in range(sides + 1)]
-    for (c0, s0), (c1, s1) in zip(ring, ring[1:]):
+    for (c0, s0), (c1, s1) in zip(ring, ring[1:], strict=False):
         nm = (k * (c0 + c1), k, k * (s0 + s1))
         tri((c0, -1, s0), (c1, -1, s1), top, nm)
         tri((0, -1, 0), (c0, -1, s0), (c1, -1, s1), (0, -1, 0))
@@ -215,7 +215,7 @@ def _unit_meshes() -> tuple[np.ndarray, list[tuple[int, int]]]:
     close()
     sides = 120  # tube: the storm wall
     ring = [(math.cos(i * math.tau / sides), math.sin(i * math.tau / sides)) for i in range(sides + 1)]
-    for (c0, s0), (c1, s1) in zip(ring, ring[1:]):
+    for (c0, s0), (c1, s1) in zip(ring, ring[1:], strict=False):
         n0, n1 = (c0, 0.0, s0), (c1, 0.0, s1)
         tri((c0, -1, s0), (c1, -1, s1), (c1, 1, s1), n0, n1, n1)
         tri((c0, -1, s0), (c1, 1, s1), (c0, 1, s0), n0, n1, n0)

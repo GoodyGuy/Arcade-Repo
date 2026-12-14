@@ -271,7 +271,7 @@ class ArcadeGame(QWidget):
             self.sfx.stop_all()
         except Exception:  # noqa: BLE001
             pass
-        QTimer.singleShot(0, self.exit_requested.emit)
+        QTimer.singleShot(0, self, self.exit_requested.emit)  # dropped by Qt if the game is deleted first
 
     def _step(self) -> None:
         now = time.perf_counter()

@@ -8,9 +8,9 @@ import math
 import random
 import time
 
-import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtWidgets import QApplication
 
 from app.arcade.base import ArcadeGame
 

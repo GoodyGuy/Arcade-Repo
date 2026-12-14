@@ -728,11 +728,11 @@ class StormDropGame(ArcadeGame):
         except RuntimeError as exc:
             import os
 
+            p.end()  # first: a painter left open and freed later (the exception keeps it) crashes Qt
             if os.environ.get("TDS_ARCADE_STRICT"):
                 raise
             self.gl_error = str(exc)
             self.set_mouse_captured(False)
-            p.end()
             self.update()
             return
         p.drawImage(QRectF(0, 0, w, h), img)

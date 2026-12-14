@@ -163,7 +163,7 @@ def kit(gmap) -> list:  # noqa: ANN001
         n_line, n_run = (H, W) if across else (W, H)
 
         def flat(a: int, line: int) -> bool:
-            x, y = (a, line) if across else (line, a)
+            x, y = (a, line) if across else (line, a)  # noqa: B023 - called in this pass of the loop only
             return 0 <= x < W and 0 <= y < H and hl[y][x] <= 0.05
 
         def run(a: int, line: int) -> tuple | None:
@@ -175,7 +175,7 @@ def kit(gmap) -> list:  # noqa: ANN001
                 a0 -= 1
             while flat(a1 + 1, line):
                 a1 += 1
-            ends = ((a0 - 1, line), (a1 + 1, line)) if across else ((line, a0 - 1), (line, a1 + 1))
+            ends = ((a0 - 1, line), (a1 + 1, line)) if across else ((line, a0 - 1), (line, a1 + 1))  # noqa: B023 - called in this pass of the loop only
             return (a0, a1 + 1) if all(wall(*e) and 0 <= e[0] < W and 0 <= e[1] < H for e in ends) else None
 
         for line in range(1, n_line - 1):
@@ -192,7 +192,7 @@ def kit(gmap) -> list:  # noqa: ANN001
                 mid = (a0 + a1) // 2
 
                 def lid(ln: int) -> bool:
-                    x, y = (mid, ln) if across else (ln, mid)
+                    x, y = (mid, ln) if across else (ln, mid)  # noqa: B023 - called in this pass of the loop only
                     return bool(roofed[y][x])
 
                 first = run(mid, line - 1) != got
